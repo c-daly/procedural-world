@@ -40,6 +40,10 @@ namespace ProceduralWorld
         public bool autoCreatePlayer = true;
         public bool autoCreateLight = true;
 
+        [Header("Spawn override (e.g. the village valley)")]
+        public bool useSpawnOverride = false;
+        public Vector3 spawnOverride;
+
         WorldSampler sampler;
         readonly Dictionary<Vector2Int, TerrainChunk> chunks = new();
         readonly Queue<TerrainChunk> buildQueue = new();
@@ -94,8 +98,8 @@ namespace ProceduralWorld
             if (autoCreateLight) EnsureLight();
             if (viewer == null) EnsureViewer();
 
-            // Always drop the viewer onto good land for the current settings.
-            if (viewer != null) viewer.position = sampler.FindLandSpawn(Vector2.zero);
+            // Drop the viewer onto good land, or an explicit override (e.g. the village valley).
+            if (viewer != null) viewer.position = useSpawnOverride ? spawnOverride : sampler.FindLandSpawn(Vector2.zero);
 
             EnsureWater();
         }
