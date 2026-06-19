@@ -23,6 +23,11 @@ namespace ProceduralWorld
         public float eyeHeight   = 2.6f;
         public Transform cam;
 
+        [Header("View")]
+        public Transform playerModel;     // visible character; shown in third person, hidden in first
+        public bool thirdPerson = false;
+        public float tpDistance = 5f;     // how far the camera sits behind the player in third person
+
         [Header("Terraforming")]
         public float digRadius = 3f;
         public float digSpeed  = 14f;
@@ -134,6 +139,31 @@ namespace ProceduralWorld
                 bool locked = Cursor.lockState == CursorLockMode.Locked;
                 Cursor.lockState = locked ? CursorLockMode.None : CursorLockMode.Locked;
                 Cursor.visible = locked;
+            }
+
+            // First / third person (press V to toggle)
+            if (kb.vKey.wasPressedThisFrame)
+            {
+                thirdPerson = !thirdPerson;
+                if (playerModel != null)
+                    foreach (var r in playerModel.GetComponentsInChildren<Renderer>()) r.enabled = thirdPerson;
+            }
+            if (cam != null)
+            {
+                cam.localEulerAngles = new Vector3(pitch, 0f, 0f);
+                if (thirdPerson)
+                {
+                    Vector3 pivotW = transform.TransformPoint(new Vector3(0f, eyeHeight, 0f));
+                    Vector3 dir = cam.rotation * Vector3.back;           // behind the look direction
+                    float dist = tpDistance;
+                    if (Physics.Raycast(pivotW, dir, out var camHit, tpDistance) && !camHit.transform.IsChildOf(transform))
+                        dist = Mathf.Max(0.6f, camHit.distance - 0.3f);  // pull in if terrain/objects block
+                    cam.position = pivotW + dir * dist;
+                }
+                else
+                {
+                    cam.localPosition = new Vector3(0f, eyeHeight, 0f);
+                }
             }
         }
 
