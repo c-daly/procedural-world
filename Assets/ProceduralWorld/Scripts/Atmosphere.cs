@@ -1,0 +1,173 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace ProceduralWorld
+{
+    /// <summary>
+    /// Drives time-of-day (sun rotation, colour, sky, fog, ambient) and weather (cloudiness + rain).
+    /// The scene already uses a Procedural skybox with the directional light as its sun, so rotating
+    /// the sun shifts the sky through dawn/day/dusk/night automatically; we layer colour/exposure/fog
+    /// on top, and weather greys + dims everything and turns on rain.
+    /// Keys: hold T to fast-forward time, press G to cycle the weather.
+    /// </summary>
+    public class Atmosphere : MonoBehaviour
+    {
+        [Header("Time of day")]
+        public Light sun;
+        public float dayLengthSeconds = 600f;        // real seconds for a full 24h cycle
+        [Range(0f, 1f)] public float timeOfDay = 0.30f; // 0 = midnight, .25 sunrise, .5 noon, .75 sunset
+        public float sunYaw = 330f;
+        public bool autoAdvance = true;
+
+        [Header("Weather")]
+        [Range(0f, 1f)] public float cloudiness = 0f;  // 0 clear .. 1 overcast
+        [Range(0f, 1f)] public float rain = 0f;        // 0 dry .. 1 downpour
+        public bool autoWeather = true;
+        public Vector2 holdSeconds = new Vector2(35f, 80f);
+
+        Transform player;
+        ParticleSystem rainPS;
+        ParticleSystem.EmissionModule rainEmit;
+        Material skybox;
+        float targetCloud, targetRain, weatherTimer, weatherRng = 0.123f;
+
+        void Start()
+        {
+            if (sun == null)
+                foreach (var l in FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                    if (l.type == LightType.Directional) { sun = l; break; }
+            var fpc = FindFirstObjectByType<FirstPersonController>();
+            if (fpc != null) player = fpc.transform;
+            skybox = RenderSettings.skybox;
+            RenderSettings.fog = true;
+            BuildRain();
+            NextWeatherTarget();
+            cloudiness = targetCloud; rain = targetRain;
+        }
+
+        void BuildRain()
+        {
+            var go = new GameObject("Rain");
+            rainPS = go.AddComponent<ParticleSystem>();
+            var main = rainPS.main;
+            main.loop = true;
+            main.startLifetime = 1.3f;
+            main.startSpeed = 0f;
+            main.startSize = 0.07f;
+            main.startColor = new Color(0.72f, 0.80f, 0.92f, 0.45f);
+            main.gravityModifier = 0f;
+            main.maxParticles = 9000;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+
+            var sh = rainPS.shape;
+            sh.shapeType = ParticleSystemShapeType.Box;
+            sh.scale = new Vector3(48f, 1f, 48f);
+
+            var vel = rainPS.velocityOverLifetime;   // clean vertical fall, world space
+            vel.enabled = true;
+            vel.space = ParticleSystemSimulationSpace.World;
+            vel.y = new ParticleSystem.MinMaxCurve(-30f);
+
+            rainEmit = rainPS.emission;
+            rainEmit.rateOverTime = 0f;
+
+            var rend = go.GetComponent<ParticleSystemRenderer>();
+            rend.renderMode = ParticleSystemRenderMode.Stretch;
+            rend.lengthScale = 5f;
+            rend.velocityScale = 0.10f;
+            rend.material = new Material(Shader.Find("Sprites/Default"));
+            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+
+        void Update()
+        {
+            float dt = Time.deltaTime;
+            var kb = Keyboard.current;
+            bool fast = kb != null && kb.tKey.isPressed;
+            if (autoAdvance) timeOfDay = Mathf.Repeat(timeOfDay + dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f), 1f);
+
+            // Weather: ease toward a target, occasionally pick a new one (or G to advance now).
+            if (kb != null && kb.gKey.wasPressedThisFrame) NextWeatherTarget();
+            if (autoWeather && (weatherTimer -= dt) <= 0f) NextWeatherTarget();
+            cloudiness = Mathf.MoveTowards(cloudiness, targetCloud, dt * 0.08f);
+            rain = Mathf.MoveTowards(rain, targetRain, dt * 0.10f);
+
+            ApplySkyAndLight();
+            ApplyRain();
+        }
+
+        /// <summary>Set the weather target (and optionally snap to it). Pauses auto-weather briefly.</summary>
+        public void SetWeather(float cloud, float rainAmt, bool instant = false)
+        {
+            targetCloud = Mathf.Clamp01(cloud);
+            targetRain = Mathf.Clamp01(rainAmt);
+            weatherTimer = Mathf.Max(weatherTimer, 30f);
+            if (instant) { cloudiness = targetCloud; rain = targetRain; }
+        }
+
+        void NextWeatherTarget()
+        {
+            weatherRng = Mathf.Repeat(weatherRng * 9301f + 0.49297f, 1f);   // cheap deterministic-ish
+            float r = weatherRng;
+            if (r < 0.45f) { targetCloud = Random.Range(0f, 0.25f); targetRain = 0f; }        // clear-ish
+            else if (r < 0.75f) { targetCloud = Random.Range(0.4f, 0.7f); targetRain = 0f; }  // cloudy
+            else if (r < 0.9f) { targetCloud = Random.Range(0.8f, 1f); targetRain = 0f; }     // overcast
+            else { targetCloud = 1f; targetRain = Random.Range(0.5f, 1f); }                   // rain
+            weatherTimer = Random.Range(holdSeconds.x, holdSeconds.y);
+        }
+
+        void ApplySkyAndLight()
+        {
+            if (sun == null) return;
+            float pitch = timeOfDay * 360f - 90f;                 // .25->0 (sunrise), .5->90 (noon), .75->180 (sunset)
+            sun.transform.rotation = Quaternion.Euler(pitch, sunYaw, 0f);
+            float h = Mathf.Sin(pitch * Mathf.Deg2Rad);           // sun height: 1 noon, 0 horizon, <0 night
+            float day = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-0.08f, 0.22f, h));   // 0 night .. 1 day
+            float clear = 1f - cloudiness * 0.75f;
+
+            // Sun: warm + low at the horizon, bright white high; faint blue moonlight at night.
+            Color warm = new Color(1.0f, 0.50f, 0.25f);
+            Color noon = new Color(1.0f, 0.96f, 0.88f);
+            Color moon = new Color(0.45f, 0.55f, 0.80f);
+            if (h > 0f)
+            {
+                sun.color = Color.Lerp(warm, noon, Mathf.InverseLerp(0.02f, 0.45f, h));
+                sun.intensity = Mathf.Lerp(0.0f, 1.9f, day) * clear;
+            }
+            else
+            {
+                sun.color = moon;
+                sun.intensity = 0.12f * clear;
+            }
+
+            // Sky exposure: bright day, dark night; overcast pulls it grey/dim.
+            if (skybox != null && skybox.HasProperty("_Exposure"))
+                skybox.SetFloat("_Exposure", Mathf.Lerp(0.12f, 1.35f, day) * Mathf.Lerp(1f, 0.45f, cloudiness));
+            if (skybox != null && skybox.HasProperty("_AtmosphereThickness"))
+                skybox.SetFloat("_AtmosphereThickness", Mathf.Lerp(0.6f, 1.6f, 1f - Mathf.Abs(h)) ); // redder near horizon
+
+            // Fog: sky-tinted, greyer + thicker under cloud/rain.
+            Color nightFog = new Color(0.05f, 0.07f, 0.13f);
+            Color dayFog = new Color(0.62f, 0.72f, 0.82f);
+            Color duskFog = new Color(0.55f, 0.40f, 0.36f);
+            Color fc = Color.Lerp(nightFog, dayFog, day);
+            float dusk = Mathf.Clamp01(1f - Mathf.Abs(h) / 0.25f) * day;
+            fc = Color.Lerp(fc, duskFog, dusk * 0.6f);
+            Color overcast = Color.Lerp(new Color(0.55f, 0.58f, 0.62f), new Color(0.32f, 0.34f, 0.38f), rain);
+            fc = Color.Lerp(fc, overcast * Mathf.Lerp(0.4f, 1f, day), cloudiness);
+            RenderSettings.fogColor = Color.Lerp(RenderSettings.fogColor, fc, dt6());
+            RenderSettings.fogDensity = Mathf.Lerp(RenderSettings.fogDensity, Mathf.Lerp(0.0032f, 0.011f, Mathf.Max(cloudiness * 0.6f, rain)), dt6());
+            RenderSettings.ambientIntensity = Mathf.Lerp(0.28f, 1.15f, day) * Mathf.Lerp(1f, 0.7f, cloudiness);
+        }
+
+        float dt6() => 1f - Mathf.Exp(-Time.deltaTime * 1.5f);   // smooth follow
+
+        void ApplyRain()
+        {
+            if (rainPS == null) return;
+            if (player != null)
+                rainPS.transform.position = player.position + new Vector3(0f, 24f, 3f);
+            rainEmit.rateOverTime = rain * 6000f;
+        }
+    }
+}
