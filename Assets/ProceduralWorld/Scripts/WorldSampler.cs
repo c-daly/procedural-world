@@ -26,9 +26,9 @@ namespace ProceduralWorld
         public float coastHeight = 14f;      // rise from the shoreline inland
         public float hillScale = 190f;       // rolling-hill feature size
         public float hillHeight = 45f;       // how tall the hills get
-        public float mountainHeight = 130f;  // extra height in mountain regions
-        public float ridgeScale = 130f;      // craggy ridge feature size
-        public float ridgeHeight = 55f;      // height of sharp mountain ridges
+        public float mountainHeight = 165f;  // extra height in mountain regions
+        public float ridgeScale = 92f;       // craggy ridge feature size (smaller = more jagged)
+        public float ridgeHeight = 80f;      // height of sharp mountain ridges
 
         [Header("Sea")]
         [Range(0f, 1f)] public float seaLevel = 0.40f; // continent value below which is water
@@ -155,6 +155,15 @@ namespace ProceduralWorld
             float hd = HeightAt(x, z - e), hu = HeightAt(x, z + e);
             Vector3 n = new Vector3(hl - hr, 2f * e, hd - hu).normalized;
             return 1f - n.y; // 0 flat, 1 vertical
+        }
+
+        /// <summary>Surface normal of the height field — used to seat rocks flush on slopes.</summary>
+        public Vector3 NormalAt(float x, float z)
+        {
+            const float e = 2f;
+            float hl = HeightAt(x - e, z), hr = HeightAt(x + e, z);
+            float hd = HeightAt(x, z - e), hu = HeightAt(x, z + e);
+            return new Vector3(hl - hr, 2f * e, hd - hu).normalized;
         }
 
         /// <summary>

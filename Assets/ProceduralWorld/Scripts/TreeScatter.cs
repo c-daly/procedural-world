@@ -184,6 +184,15 @@ namespace ProceduralWorld
             float Noise(float lx, float lz, float sc, float off) => Mathf.PerlinNoise((ox + lx + off) / sc, (oz + lz - off) / sc);
             CombineInstance T(Mesh m, float lx, float y, float lz, float scale) => new()
             { mesh = m, transform = Matrix4x4.TRS(new Vector3(lx, y, lz), Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0), Vector3.one * scale) };
+            // Rock variant: seat the mesh flush on the terrain by aligning its up-axis to the
+            // surface normal (then random yaw around that), and sink the base in so boulders
+            // don't jut out of hillsides at impossible angles.
+            CombineInstance TR(Mesh m, float lx, float worldY, float lz, float sink, float scale)
+            {
+                Vector3 n = sampler.NormalAt(ox + lx, oz + lz);
+                Quaternion rot = Quaternion.AngleAxis((float)rng.NextDouble() * 360f, n) * Quaternion.FromToRotation(Vector3.up, n);
+                return new() { mesh = m, transform = Matrix4x4.TRS(new Vector3(lx, worldY - sink * scale, lz), rot, Vector3.one * scale) };
+            }
 
             // Trees (real models, normalised to height 1).
             if (mats.oakMesh || mats.pineMesh || mats.palmMesh)
@@ -238,7 +247,7 @@ namespace ProceduralWorld
                 if (p.height < 2.5f) return;
                 float chance = 0.06f + Slope(lx, lz) * 0.4f + Mathf.Clamp01((p.height - 40f) / 60f) * 0.15f;
                 if (rng.NextDouble() > chance) return;
-                if (haveRocks) { if (rocks.Count < 240) rocks.Add(T(mats.rockMeshes[rng.Next(mats.rockMeshes.Length)], lx, p.height - 0.25f, lz, Mathf.Lerp(1.0f, 2.6f, (float)rng.NextDouble()))); }
+                if (haveRocks) { if (rocks.Count < 240) { float sc = Mathf.Lerp(1.0f, 2.6f, (float)rng.NextDouble()); rocks.Add(TR(mats.rockMeshes[rng.Next(mats.rockMeshes.Length)], lx, p.height, lz, 0.35f, sc)); } }
                 else if (props.Count < 650) props.Add(T(RockMesh, lx, p.height - 0.3f, lz, Mathf.Lerp(1f, 3.5f, (float)rng.NextDouble())));
             });
             // Grass tufts

@@ -74,12 +74,19 @@ Shader "ProceduralWorld/VertexColorLit"
                 return OUT;
             }
 
+            float3 TriSample(float s, float3 p, float3 n)
+            {
+                return SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.zy * s).rgb * n.x
+                     + SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.xz * s).rgb * n.y
+                     + SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.xy * s).rgb * n.z;
+            }
             float3 TriRock(float3 p, float3 wn)
             {
                 float3 n = pow(abs(wn), 4.0); n /= (n.x + n.y + n.z + 1e-4);
-                return SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.zy * _TexScale).rgb * n.x
-                     + SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.xz * _TexScale).rgb * n.y
-                     + SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.xy * _TexScale).rgb * n.z;
+                // Blend two very different tiling scales so the rock face doesn't read as an
+                // obviously repeating texture on big cliffs.
+                float s = _TexScale * 0.5;
+                return TriSample(s, p, n) * 0.6 + TriSample(s * 0.34, p, n) * 0.4;
             }
 
             half4 frag (Varyings IN) : SV_Target
