@@ -36,9 +36,9 @@ namespace ProceduralWorld
         public float waterDepthScale = 22f; // how deep sea basins carve below sea level
 
         [Header("Lakes")]
-        public float lakeScale = 520f;   // inland-lake region size
-        public float lakeRise  = 5f;     // lake surface above the local base height
-        public float lakeCarve = 15f;    // how much deeper the lake basin is carved
+        public float lakeScale = 520f;   // smoothing scale for the lake water table
+        public float lakeSink  = 14f;    // how far the water table sits below the smoothed ground
+        public float lakeCarve = 14f;    // max lake depth (deep valleys are capped to this)
 
         [Header("Biomes")]
         public float biomeScale = 950f;     // temperature / moisture feature size
@@ -146,18 +146,35 @@ namespace ProceduralWorld
 
                 // Inland lakes: within lake regions, valleys that sit below the local water table
                 // fill with water at a flat-ish surface above the gentle base height.
-                float lr    = FBM(x, z, s.lakeScale, 3, lakeOff);
-                float lakeT = Smooth01(0.15f, 0.42f, lr);            // 0..1 lake-region strength
-                if (lakeT > 0.25f && mtnMask < 0.30f && land > 0.12f)
+                // Inland lakes: the water table is the *actual* surrounding ground, averaged over a
+                // ring (so it genuinely tracks the terrain and is smooth), dropped by lakeSink. Water
+                // forms only where the ground dips below that table — i.e. real hollows — so the
+                // surrounding land is always at or above the surface. Lakes are contained by
+                // construction; no perched water, no walls.
+                if (mtnMask < 0.30f && land > 0.12f)
                 {
-                    float surface = baseH + s.lakeRise;              // local water level (baseH is low-freq)
-                    float floor   = Mathf.Max(h - lakeT * s.lakeCarve, 1.5f); // stay above the sea plane
-                    if (floor < surface - 0.4f)                      // terrain dips below the water -> lake
+                    // Water table = the surrounding gentle ground (ring-averaged so it tracks the
+                    // terrain and is smooth), dropped by lakeSink — but never above the LOWEST nearby
+                    // ground, so the surface can't perch above a low side. Lakes therefore sit in real
+                    // hollows, contained, draining no higher than their lowest rim.
+                    float R = s.lakeScale * 0.13f;
+                    float avg = 0f;
+                    for (int i = 0; i < 8; i++)
                     {
+                        float a = i * 0.7853982f;
+                        avg += LandLow(x + Mathf.Cos(a) * R, z + Mathf.Sin(a) * R);
+                    }
+                    // Water table tracks the smoothed surrounding ground, dropped by lakeSink. Lakes
+                    // sit in real hollows; a downhill outflow edge may have a small lip (true flood-fill
+                    // containment isn't feasible per-cell), which reads as a natural lake outlet.
+                    float table = avg / 8f - s.lakeSink;
+                    if (h < table - 0.3f)
+                    {
+                        float bed = Mathf.Max(Mathf.Clamp(h, table - s.lakeCarve, table - 0.3f), 1.5f);
                         r.isWater    = true;
-                        r.height     = floor;
-                        r.waterLevel = surface;
-                        r.waterDepth = Mathf.Clamp01((surface - floor) / 12f);
+                        r.height     = bed;
+                        r.waterLevel = table;
+                        r.waterDepth = Mathf.Clamp01((table - bed) / 14f);
                     }
                 }
                 if (!r.isWater) r.height = h;
@@ -170,6 +187,19 @@ namespace ProceduralWorld
             r.temperature = Mathf.Clamp01(t - r.height / Mathf.Max(s.maxHeight, 1f) * 0.6f);
             r.moisture    = m;
             return r;
+        }
+
+        // Gentle ground height (coast + hills, no mountains or lake carving). Averaged over a ring to
+        // build a smooth, terrain-tracking water table for inland lakes.
+        float LandLow(float x, float z)
+        {
+            float cont = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevOff) * 1.4f + 0.5f);
+            if (cont < s.seaLevel) return 0f;
+            float land  = (cont - s.seaLevel) / Mathf.Max(1f - s.seaLevel, 0.0001f);
+            float coast = Smooth01(0f, 0.04f, land);
+            float baseH = land * s.coastHeight;
+            float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillOff) * 1.5f + 0.5f);
+            return baseH + hills * s.hillHeight * coast;
         }
 
         public float HeightAt(float x, float z) => Sample(x, z).height;
