@@ -38,6 +38,7 @@ namespace ProceduralWorld
 
         CharacterController cc;
         InfiniteWorld world;
+        Animator modelAnim;
         float pitch;
         float verticalVelocity;
         bool flying;
@@ -53,6 +54,7 @@ namespace ProceduralWorld
             if (cam == null && Camera.main != null) cam = Camera.main.transform;
             if (cam != null) cam.localPosition = new Vector3(0f, eyeHeight, 0f);
             world = FindFirstObjectByType<InfiniteWorld>();
+            if (playerModel != null) modelAnim = playerModel.GetComponentInChildren<Animator>();
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
         }
@@ -118,6 +120,14 @@ namespace ProceduralWorld
                     Vector3 p = transform.position; p.y = ground + 0.1f; transform.position = p;
                     verticalVelocity = 0f;
                 }
+            }
+
+            // Drive the character animation (idle/walk/run blend) from movement.
+            if (modelAnim != null)
+            {
+                modelAnim.SetFloat("Speed", new Vector2(cc.velocity.x, cc.velocity.z).magnitude);
+                modelAnim.SetFloat("MotionSpeed", 1f);
+                modelAnim.SetBool("Grounded", true);
             }
 
             // Dig / raise terrain (left = dig, right = raise)
