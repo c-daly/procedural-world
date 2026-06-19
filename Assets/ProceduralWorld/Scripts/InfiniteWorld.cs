@@ -82,7 +82,7 @@ namespace ProceduralWorld
             radius  = Mathf.Max(1, Mathf.CeilToInt(viewDistance / settings.chunkSize));
 
             // Bake the imported tree models once for use by the chunk scatter.
-            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab, mountainModel = mountainModel, waterMaterial = lakeMaterial != null ? lakeMaterial : waterMaterial };
+            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab, mountainModel = mountainModel, waterMaterial = waterMaterial };
             if (oakModel   && TreeScatter.BakeModelMulti(oakModel,   out var ob)) treeMats.oak   = ob;
             if (pineModel  && TreeScatter.BakeModelMulti(pineModel,  out var pb)) treeMats.pine  = pb;
             if (palmModel  && TreeScatter.BakeModelMulti(palmModel,  out var lb)) treeMats.palm  = lb;
@@ -104,24 +104,7 @@ namespace ProceduralWorld
 
             // Drop the viewer onto good land, or an explicit override (e.g. the village valley).
             if (viewer != null) viewer.position = useSpawnOverride ? spawnOverride : sampler.FindLandSpawn(Vector2.zero);
-
-            EnsureWater();
-        }
-
-        void EnsureWater()
-        {
-            if (waterMaterial == null) return;
-            var go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            go.name = "Water";
-            var col = go.GetComponent<Collider>(); if (col) Destroy(col);
-            go.transform.SetParent(transform, false);
-            go.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-            float size = viewDistance * 3f;
-            go.transform.localScale = new Vector3(size, size, 1f);
-            var mr = go.GetComponent<MeshRenderer>();
-            mr.sharedMaterial = waterMaterial;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            waterPlane = go.transform;
+            // Sea + lakes are now rendered per-chunk (TerrainChunk.BuildWater) with baked depth.
         }
 
         void Start()
@@ -149,9 +132,6 @@ namespace ProceduralWorld
         void Update()
         {
             if (viewer == null) return;
-
-            if (waterPlane != null)
-                waterPlane.position = new Vector3(viewer.position.x, seaLevelY, viewer.position.z);
 
             Vector2Int coord = WorldToCoord(viewer.position);
             if (coord != lastCoord)
