@@ -30,6 +30,8 @@ namespace ProceduralWorld
         ParticleSystem.EmissionModule rainEmit;
         Material skybox;
         float targetCloud, targetRain, weatherTimer, weatherRng = 0.123f;
+        LineRenderer bolt;
+        float flash, strikeTimer = 8f, boltShow;
 
         void Start()
         {
@@ -41,8 +43,24 @@ namespace ProceduralWorld
             skybox = RenderSettings.skybox;
             RenderSettings.fog = true;
             BuildRain();
+            BuildBolt();
             NextWeatherTarget();
             cloudiness = targetCloud; rain = targetRain;
+        }
+
+        void BuildBolt()
+        {
+            var go = new GameObject("Lightning");
+            bolt = go.AddComponent<LineRenderer>();
+            bolt.useWorldSpace = true;
+            bolt.material = new Material(Shader.Find("Sprites/Default"));
+            var c = new Color(0.85f, 0.92f, 1f, 1f);
+            bolt.startColor = c; bolt.endColor = c;
+            bolt.widthMultiplier = 1.5f;
+            bolt.numCapVertices = 2;
+            bolt.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            bolt.positionCount = 0;
+            bolt.enabled = false;
         }
 
         void BuildRain()
@@ -53,8 +71,8 @@ namespace ProceduralWorld
             main.loop = true;
             main.startLifetime = 1.3f;
             main.startSpeed = 0f;
-            main.startSize = 0.07f;
-            main.startColor = new Color(0.72f, 0.80f, 0.92f, 0.45f);
+            main.startSize = 0.03f;
+            main.startColor = new Color(0.74f, 0.82f, 0.93f, 0.40f);
             main.gravityModifier = 0f;
             main.maxParticles = 9000;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
@@ -73,8 +91,8 @@ namespace ProceduralWorld
 
             var rend = go.GetComponent<ParticleSystemRenderer>();
             rend.renderMode = ParticleSystemRenderMode.Stretch;
-            rend.lengthScale = 5f;
-            rend.velocityScale = 0.10f;
+            rend.lengthScale = 1.8f;
+            rend.velocityScale = 0.04f;
             rend.material = new Material(Shader.Find("Sprites/Default"));
             rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         }
@@ -94,6 +112,7 @@ namespace ProceduralWorld
 
             ApplySkyAndLight();
             ApplyRain();
+            ApplyLightning(dt);
         }
 
         /// <summary>Set the weather target (and optionally snap to it). Pauses auto-weather briefly.</summary>
@@ -167,7 +186,52 @@ namespace ProceduralWorld
             if (rainPS == null) return;
             if (player != null)
                 rainPS.transform.position = player.position + new Vector3(0f, 24f, 3f);
-            rainEmit.rateOverTime = rain * 6000f;
+            rainEmit.rateOverTime = rain * 4500f;
+        }
+
+        void ApplyLightning(float dt)
+        {
+            // Strikes during heavier rain; flash brightens the whole sky for a moment.
+            if (rain > 0.5f)
+            {
+                strikeTimer -= dt;
+                if (strikeTimer <= 0f) Strike();
+            }
+            flash = Mathf.MoveTowards(flash, 0f, dt * 5f);   // ~0.2s flash
+            boltShow -= dt;
+            if (bolt != null) bolt.enabled = boltShow > 0f;
+
+            if (flash > 0.001f)
+            {
+                RenderSettings.ambientIntensity += flash * 1.7f;
+                if (sun != null) sun.intensity += flash * 1.3f;
+            }
+        }
+
+        public Vector3 LastBolt { get; private set; }
+        public void ForceStrike() => Strike();
+
+        void Strike()
+        {
+            strikeTimer = Random.Range(4f, 14f);
+            flash = 1f;
+            boltShow = 0.16f;
+            if (bolt == null) return;
+
+            Vector3 b = player != null ? player.position : Vector3.zero;
+            float bx = b.x + Random.Range(-150f, 150f);
+            float bz = b.z + Random.Range(-150f, 150f);
+            LastBolt = new Vector3(bx, 187f, bz);
+            const int n = 11;
+            bolt.positionCount = n;
+            for (int i = 0; i < n; i++)
+            {
+                float f = i / (float)(n - 1);
+                float jx = (i == 0) ? 0f : Random.Range(-14f, 14f);
+                float jz = (i == 0) ? 0f : Random.Range(-14f, 14f);
+                bolt.SetPosition(i, new Vector3(bx + jx, Mathf.Lerp(300f, 75f, f), bz + jz));
+            }
+            bolt.enabled = true;
         }
     }
 }
