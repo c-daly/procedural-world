@@ -61,8 +61,8 @@ Material:
     - _AmbientScale: 1
     - _BiomeTint: 0.22
     - _BumpStrength: 1.2
-    - _RockSlope: 0.42
-    - _SnowLine: 72
+    - _RockSlope: 0.3
+    - _SnowLine: 60
     - _TexScale: 0.18
     - _Warp: 9
     m_Colors: []

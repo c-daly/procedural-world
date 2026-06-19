@@ -14,8 +14,8 @@ namespace ProceduralWorld
     [RequireComponent(typeof(CharacterController))]
     public class FirstPersonController : MonoBehaviour
     {
-        public float moveSpeed   = 7f;
-        public float sprintSpeed = 14f;
+        public float moveSpeed   = 10f;
+        public float sprintSpeed = 22f;
         public float jumpHeight  = 1.5f;
         public float gravity     = -20f;
         public float lookSpeed   = 0.08f;
@@ -28,14 +28,23 @@ namespace ProceduralWorld
         public float digSpeed  = 14f;
         public float digReach  = 10f;
 
+        public float flyVerticalSpeed = 12f;
+        public float flyBoost = 2.4f;    // flight is this much faster than walking (Shift boosts it more)
+
         CharacterController cc;
         InfiniteWorld world;
         float pitch;
         float verticalVelocity;
+        bool flying;
+        float lastSpaceTime = -1f;
+
+        public float slopeLimit = 55f;   // steeper terrain than this is an unclimbable wall (mountains)
 
         void Start()
         {
             cc = GetComponent<CharacterController>();
+            cc.slopeLimit = slopeLimit;  // the capsule now rests on / is blocked by the terrain collider
+            cc.stepOffset = 0.4f;
             if (cam == null && Camera.main != null) cam = Camera.main.transform;
             if (cam != null) cam.localPosition = new Vector3(0f, eyeHeight, 0f);
             world = FindFirstObjectByType<InfiniteWorld>();
@@ -58,41 +67,52 @@ namespace ProceduralWorld
                 if (cam != null) cam.localEulerAngles = new Vector3(pitch, 0f, 0f);
             }
 
-            // Ground height from the terrain function (always available, instantly).
-            float waterLine = world != null ? world.seaLevelY : 0f;
-            float ground = world != null ? world.Sampler.HeightAt(transform.position.x, transform.position.z) : 0f;
-            ground = Mathf.Max(ground, waterLine - 0.4f); // don't sink below the water surface
-            bool grounded = transform.position.y <= ground + 0.15f;
-
-            // Move (relative to body yaw only)
+            // Move input (relative to body yaw only)
             float ix = (kb.aKey.isPressed ? -1f : 0f) + (kb.dKey.isPressed ? 1f : 0f);
             float iz = (kb.sKey.isPressed ? -1f : 0f) + (kb.wKey.isPressed ? 1f : 0f);
             Vector3 move = transform.right * ix + transform.forward * iz;
             if (move.sqrMagnitude > 1f) move.Normalize();
-
             float speed = kb.leftShiftKey.isPressed ? sprintSpeed : moveSpeed;
 
-            if (grounded)
+            // Double-tap Space toggles flight.
+            if (kb.spaceKey.wasPressedThisFrame)
             {
-                if (verticalVelocity < 0f) verticalVelocity = 0f;
-                if (kb.spaceKey.wasPressedThisFrame)
-                    verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
+                if (Time.time - lastSpaceTime < 0.3f) { flying = !flying; verticalVelocity = 0f; lastSpaceTime = -1f; }
+                else lastSpaceTime = Time.time;
             }
-            verticalVelocity += gravity * Time.deltaTime;
 
-            Vector3 velocity = move * speed;
-            velocity.y = verticalVelocity;
-            cc.Move(velocity * Time.deltaTime);
-
-            // Hard floor: never sink below the terrain surface (or the water surface).
-            ground = world != null ? world.Sampler.HeightAt(transform.position.x, transform.position.z) : 0f;
-            ground = Mathf.Max(ground, waterLine - 0.4f);
-            if (transform.position.y < ground)
+            if (flying)
             {
-                Vector3 p = transform.position;
-                p.y = ground;
-                transform.position = p;
-                if (verticalVelocity < 0f) verticalVelocity = 0f;
+                // Free flight: WASD horizontal, Space up, Ctrl down, no gravity. Faster than walking,
+                // Shift makes it faster still. Still collides with terrain, so fly up and over peaks.
+                float climb = (kb.spaceKey.isPressed ? 1f : 0f) - (kb.leftCtrlKey.isPressed ? 1f : 0f);
+                float vBoost = kb.leftShiftKey.isPressed ? 2f : 1f;
+                cc.Move((move * speed * flyBoost + Vector3.up * (climb * flyVerticalSpeed * vBoost)) * Time.deltaTime);
+            }
+            else
+            {
+                // Walk: the capsule rests on / is blocked by the terrain collider, so steep mountain
+                // faces are real walls (slopeLimit). Gravity + jump from the ground.
+                if (cc.isGrounded)
+                {
+                    if (verticalVelocity < 0f) verticalVelocity = -2f;
+                    if (kb.spaceKey.wasPressedThisFrame)
+                        verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
+                }
+                verticalVelocity += gravity * Time.deltaTime;
+                Vector3 velocity = move * speed; velocity.y = verticalVelocity;
+                cc.Move(velocity * Time.deltaTime);
+
+                // Safety net only (not a per-frame clamp, so steep collider walls still block us):
+                // if we've dropped well below the surface — e.g. a chunk collider that hasn't baked
+                // yet, or under the water — pop back up.
+                float waterLine = world != null ? world.seaLevelY : 0f;
+                float ground = world != null ? Mathf.Max(world.Sampler.HeightAt(transform.position.x, transform.position.z), waterLine - 0.4f) : 0f;
+                if (transform.position.y < ground - 1.5f)
+                {
+                    Vector3 p = transform.position; p.y = ground + 0.1f; transform.position = p;
+                    verticalVelocity = 0f;
+                }
             }
 
             // Dig / raise terrain (left = dig, right = raise)
