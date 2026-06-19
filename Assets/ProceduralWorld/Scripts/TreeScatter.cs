@@ -28,7 +28,8 @@ namespace ProceduralWorld
             public Material rockMat;
             public Mesh bushMesh;                                // baked store bush
             public Material bushMat;
-            public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat;
+            public GameObject wolfPrefab;                        // animated animal, instantiated (not combined)
+            public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat || wolfPrefab;
         }
 
         /// <summary>Bake an imported model into one normalised mesh (base at y=0, height 1) + its material.</summary>
@@ -350,6 +351,30 @@ namespace ProceduralWorld
                 if (rng.NextDouble() > (m > 0.25f ? 0.8f : 0.25f)) return;
                 grass.Add(T(GrassMesh, lx, p.height - 0.05f, lz, Mathf.Lerp(0.6f, 1.3f, (float)rng.NextDouble())));
             });
+
+            // Wolves — sparse, instantiated as live prefabs so they keep their Animator (not combined).
+            // Forest/plains only, on gentle ground; parented to the chunk so they unload with it.
+            if (mats.wolfPrefab != null)
+            {
+                int wolves = 0;
+                Scatter(55f, (p, lx, lz) =>
+                {
+                    if (wolves >= 2 || p.height < 4f || p.height > 58f || Slope(lx, lz) > 0.30f) return;
+                    if (p.temperature > 0.70f && p.moisture < 0.32f) return;     // skip hot desert
+                    if (rng.NextDouble() > 0.05) return;
+                    var w = Object.Instantiate(mats.wolfPrefab, root);
+                    w.transform.localPosition = new Vector3(lx, p.height, lz);
+                    w.transform.localRotation = Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0);
+                    var rends = w.GetComponentsInChildren<Renderer>();
+                    if (rends.Length > 0)                                         // seat feet on the ground
+                    {
+                        Bounds b = rends[0].bounds;
+                        for (int i = 1; i < rends.Length; i++) b.Encapsulate(rends[i].bounds);
+                        w.transform.position += new Vector3(0, p.height - b.min.y, 0);
+                    }
+                    wolves++;
+                });
+            }
 
             foreach (var kv in treeByMat) MakeChild(root, kv.Key.name, kv.Value, kv.Key);
             MakeChild(root, "Props", props, mats.prop);

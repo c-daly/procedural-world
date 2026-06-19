@@ -631,6 +631,7 @@ MonoBehaviour:
   - {fileID: 1844511393940878295, guid: a5344b98eb8749b48bd7eff8a8c3adae, type: 3}
   - {fileID: 1654020625963138219, guid: 32a25aaeb263423438ea72cc904f7910, type: 3}
   bushModel: {fileID: 1845186741148988, guid: cf8caeea3d1893e4aaa47bd95d17bb2a, type: 3}
+  wolfPrefab: {fileID: 8867960657160430145, guid: 2c201f6401314d44d8ae94ca75376bab, type: 3}
   seaLevelY: 0
   enableTrees: 1
   generateColliders: 1

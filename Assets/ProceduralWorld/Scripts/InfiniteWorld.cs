@@ -24,6 +24,7 @@ namespace ProceduralWorld
         [Header("Prop models (store prefabs; optional)")]
         public GameObject[] rockModels;   // boulders — a random variant is placed per instance
         public GameObject bushModel;      // bush
+        public GameObject wolfPrefab;     // animated animal, scattered sparsely as live instances
         TreeScatter.Mats treeMats;
         public float seaLevelY = 0f;
         public bool enableTrees = true;
@@ -78,7 +79,7 @@ namespace ProceduralWorld
             radius  = Mathf.Max(1, Mathf.CeilToInt(viewDistance / settings.chunkSize));
 
             // Bake the imported tree models once for use by the chunk scatter.
-            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial };
+            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab };
             if (oakModel   && TreeScatter.BakeModelMulti(oakModel,   out var ob)) treeMats.oak   = ob;
             if (pineModel  && TreeScatter.BakeModelMulti(pineModel,  out var pb)) treeMats.pine  = pb;
             if (palmModel  && TreeScatter.BakeModelMulti(palmModel,  out var lb)) treeMats.palm  = lb;
