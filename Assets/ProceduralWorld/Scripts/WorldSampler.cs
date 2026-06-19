@@ -26,9 +26,9 @@ namespace ProceduralWorld
         public float coastHeight = 14f;      // rise from the shoreline inland
         public float hillScale = 190f;       // rolling-hill feature size
         public float hillHeight = 45f;       // how tall the hills get
-        public float mountainHeight = 165f;  // extra height in mountain regions
-        public float ridgeScale = 92f;       // craggy ridge feature size (smaller = more jagged)
-        public float ridgeHeight = 80f;      // height of sharp mountain ridges
+        public float mountainHeight = 215f;  // extra height in mountain regions
+        public float ridgeScale = 76f;       // craggy ridge feature size (smaller = more jagged)
+        public float ridgeHeight = 110f;     // height of sharp mountain ridges
 
         [Header("Sea")]
         [Range(0f, 1f)] public float seaLevel = 0.40f; // continent value below which is water
@@ -37,10 +37,10 @@ namespace ProceduralWorld
 
         [Header("Biomes")]
         public float biomeScale = 950f;     // temperature / moisture feature size
-        public float mountainScale = 700f;  // mountain-range feature size
+        public float mountainScale = 820f;  // mountain-range feature size
 
         [Header("Surface")]
-        public float snowHeight = 78f;   // world-height snow line (lower where cold)
+        public float snowHeight = 66f;   // world-height snow line (lower where cold)
         [Range(0f, 1f)] public float rockSlope = 0.62f;
     }
 
