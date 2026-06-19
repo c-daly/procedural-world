@@ -10,6 +10,10 @@ Shader "ProceduralWorld/WaterSurface"
         _RippleSpeed ("Ripple Speed", Float) = 0.35
         _RippleStrength ("Ripple Strength", Float) = 0.22
         _Refraction ("Refraction", Float) = 0.03
+        _FoamColor ("Foam Color", Color) = (0.92, 0.96, 0.98, 1)
+        _FoamWidth ("Foam Width", Float) = 2.2
+        _FoamSpeed ("Foam Speed", Float) = 0.5
+        _SpecPower ("Specular Power", Float) = 500
     }
     SubShader
     {
@@ -34,8 +38,9 @@ Shader "ProceduralWorld/WaterSurface"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
-            float4 _ShallowColor, _DeepColor;
+            float4 _ShallowColor, _DeepColor, _FoamColor;
             float _DepthFade, _EdgeFade, _RippleScale, _RippleSpeed, _RippleStrength, _Refraction;
+            float _FoamWidth, _FoamSpeed, _SpecPower;
 
             float hash21(float2 p){ p = frac(p*float2(123.34,345.45)); p += dot(p,p+34.345); return frac(p.x*p.y); }
             float vnoise(float2 p){ float2 i=floor(p),f=frac(p),u=f*f*(3-2*f);
@@ -98,11 +103,21 @@ Shader "ProceduralWorld/WaterSurface"
                 // Sun specular glint.
                 Light L = GetMainLight();
                 float3 H = normalize(L.direction + V);
-                float spec = pow(saturate(dot(N, H)), 500.0);
+                float spec = pow(saturate(dot(N, H)), _SpecPower);
                 col += spec * L.color * 3.0;
+
+                // Shore foam (sea only — calm lakes set width 0): bright animated band + edge crest.
+                float shoreF = _FoamWidth > 0.01 ? saturate(1.0 - waterDepth / _FoamWidth) : 0.0;
+                float ft = _Time.y * _FoamSpeed;
+                float fn = vnoise(IN.wp.xz * 0.6 + ft) * 0.6 + vnoise(IN.wp.xz * 1.7 - ft * 1.2) * 0.4;
+                float foam = smoothstep(0.30, 0.75, shoreF) * (0.55 + 0.45 * fn);  // broken band
+                foam = max(foam, smoothstep(0.82, 1.0, shoreF));                    // bright crest at the edge
+                foam = saturate(foam);
+                col = lerp(col, _FoamColor.rgb, foam);
 
                 float alpha = saturate(waterDepth / _EdgeFade);     // transparent at the shoreline
                 alpha = max(alpha, fres * 0.6);
+                alpha = max(alpha, foam);                            // foam stays opaque
                 col = MixFog(col, IN.fog);
                 return half4(col, alpha);
             }

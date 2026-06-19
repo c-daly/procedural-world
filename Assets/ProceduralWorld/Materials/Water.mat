@@ -25,14 +25,18 @@ Material:
     m_TexEnvs: []
     m_Ints: []
     m_Floats:
-    - _DepthFade: 7
-    - _EdgeFade: 2
+    - _DepthFade: 9
+    - _EdgeFade: 2.5
+    - _FoamSpeed: 0.6
+    - _FoamWidth: 8
     - _Refraction: 0.03
-    - _RippleScale: 0.12
-    - _RippleSpeed: 0.35
-    - _RippleStrength: 0.22
+    - _RippleScale: 0.08
+    - _RippleSpeed: 0.4
+    - _RippleStrength: 0.35
+    - _SpecPower: 400
     m_Colors:
-    - _DeepColor: {r: 0.02, g: 0.10999996, b: 0.19999996, a: 1}
-    - _ShallowColor: {r: 0.17999998, g: 0.45, b: 0.52, a: 1}
+    - _DeepColor: {r: 0.02, g: 0.09, b: 0.22, a: 1}
+    - _FoamColor: {r: 0.95, g: 0.98, b: 1, a: 1}
+    - _ShallowColor: {r: 0.13, g: 0.4, b: 0.5, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

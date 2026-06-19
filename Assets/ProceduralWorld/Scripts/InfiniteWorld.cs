@@ -15,7 +15,8 @@ namespace ProceduralWorld
         public Material terrainMaterial;
         public Material propMaterial;   // procedural props (PropLit, vertex-coloured)
         public Material grassMaterial;  // grass billboards (TreeCutout)
-        public Material waterMaterial;
+        public Material waterMaterial;  // open sea (global plane): deeper, wavier
+        public Material lakeMaterial;   // inland lakes (per-chunk): calmer, clearer
         [Header("Tree models")]
         public GameObject oakModel;
         public GameObject pineModel;
@@ -81,7 +82,7 @@ namespace ProceduralWorld
             radius  = Mathf.Max(1, Mathf.CeilToInt(viewDistance / settings.chunkSize));
 
             // Bake the imported tree models once for use by the chunk scatter.
-            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab, mountainModel = mountainModel, waterMaterial = waterMaterial };
+            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab, mountainModel = mountainModel, waterMaterial = lakeMaterial != null ? lakeMaterial : waterMaterial };
             if (oakModel   && TreeScatter.BakeModelMulti(oakModel,   out var ob)) treeMats.oak   = ob;
             if (pineModel  && TreeScatter.BakeModelMulti(pineModel,  out var pb)) treeMats.pine  = pb;
             if (palmModel  && TreeScatter.BakeModelMulti(palmModel,  out var lb)) treeMats.palm  = lb;

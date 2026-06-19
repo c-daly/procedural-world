@@ -233,7 +233,7 @@ Transform:
   m_GameObject: {fileID: 70840725}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -49.250916, y: 26.854513, z: 135.31573}
+  m_LocalPosition: {x: -26, y: 31.503725, z: -1446}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
@@ -1386,6 +1386,9 @@ MonoBehaviour:
     seaLevel: 0.4
     beachHeight: 1.2
     waterDepthScale: 16
+    lakeScale: 480
+    lakeSink: 5
+    lakeCarve: 10
     biomeScale: 950
     mountainScale: 820
     snowHeight: 66
@@ -1394,6 +1397,7 @@ MonoBehaviour:
   propMaterial: {fileID: 2100000, guid: 738b6ef300c59044fae2ae62030566bf, type: 2}
   grassMaterial: {fileID: 2100000, guid: 1d2496ed6c6901b42ba5c88b4d12ce12, type: 2}
   waterMaterial: {fileID: 2100000, guid: 3d1b7c1cdd2f38d499e08e938f66f6ea, type: 2}
+  lakeMaterial: {fileID: 2100000, guid: 9aec7f6fdc6690b4483c6486426d619a, type: 2}
   oakModel: {fileID: 1521319932559390546, guid: 915ac35a5aca31d4c9575633be0f6b82, type: 3}
   pineModel: {fileID: -8098169881513260187, guid: cfd0609df3ec17e4fb004c951d1e520f, type: 3}
   palmModel: {fileID: 3140268069909680672, guid: d61c18d95a7535b499c03764f90dc01d, type: 3}
