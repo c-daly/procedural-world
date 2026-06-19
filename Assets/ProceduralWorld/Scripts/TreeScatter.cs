@@ -291,23 +291,26 @@ namespace ProceduralWorld
             }
 
             if (mats.oak.Valid || mats.pine.Valid || mats.palm.Valid || mats.birch.Valid)
-            Scatter(10f, (p, lx, lz) =>
+            Scatter(5.5f, (p, lx, lz) =>
             {
-                if (treeCount >= 480 || p.height < 2.5f || p.height > 68f || Slope(lx, lz) > 0.42f) return;
-                float forest = Noise(lx, lz, 240f, 9000f);
+                if (treeCount >= 700 || p.height < 2.5f || p.height > 68f || Slope(lx, lz) > 0.44f) return;
+                // Trees concentrated into small, tight groves where the forest noise peaks; fewer and
+                // smaller stands (high threshold + small scale), open ground everywhere else.
+                float forest = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.60f, 0.74f, Noise(lx, lz, 120f, 9000f)));
+                if (forest <= 0.001f) return;
                 float t = p.temperature, m = p.moisture;
-                BakedTree bt; float lo, hi, prob;
-                if (t < 0.34f)      { bt = mats.pine; lo = 8; hi = 14; prob = m * 0.9f * forest; }
+                BakedTree bt; float lo, hi, biome;
+                if (t < 0.34f)      { bt = mats.pine; lo = 8; hi = 14; biome = Mathf.Clamp01(m + 0.35f); }   // dense boreal
                 else if (t < 0.66f) {
                     if (p.height > 46f)        { bt = mats.pine; lo = 8; hi = 14; }
                     else if (mats.birch.Valid && Noise(lx, lz, 120f, 500f) > 0.6f) { bt = mats.birch; lo = 7; hi = 11; }
                     else if (mats.oak.Valid)   { bt = mats.oak;  lo = 7; hi = 11; }
                     else                       { bt = mats.pine; lo = 8; hi = 14; }
-                    prob = (m > 0.4f ? 0.95f : 0.3f) * forest;
+                    biome = m > 0.4f ? 1f : 0.45f;
                 }
-                else if (m > 0.5f)  { bt = mats.palm; lo = 7; hi = 11; prob = m * 0.7f * forest; }
+                else if (m > 0.45f) { bt = mats.palm; lo = 7; hi = 11; biome = m; }
                 else return;
-                if (!bt.Valid || rng.NextDouble() > Mathf.Clamp01(prob) * 0.8f) return;
+                if (!bt.Valid || rng.NextDouble() > biome * forest) return;   // ~full density in moist stands
                 PlaceTree(bt, lx, p.height - 0.2f, lz, Mathf.Lerp(lo, hi, (float)rng.NextDouble()));
             });
 

@@ -32,6 +32,9 @@ namespace ProceduralWorld
         float targetCloud, targetRain, weatherTimer, weatherRng = 0.123f;
         LineRenderer bolt;
         float flash, strikeTimer = 8f, boltShow;
+        WorldSampler sampler;
+        public int maxFires = 20;
+        int activeFires;
 
         void Start()
         {
@@ -40,6 +43,8 @@ namespace ProceduralWorld
                     if (l.type == LightType.Directional) { sun = l; break; }
             var fpc = FindFirstObjectByType<FirstPersonController>();
             if (fpc != null) player = fpc.transform;
+            var world = FindFirstObjectByType<InfiniteWorld>();
+            if (world != null) sampler = world.Sampler;
             skybox = RenderSettings.skybox;
             RenderSettings.fog = true;
             BuildRain();
@@ -221,6 +226,16 @@ namespace ProceduralWorld
             Vector3 b = player != null ? player.position : Vector3.zero;
             float bx = b.x + Random.Range(-150f, 150f);
             float bz = b.z + Random.Range(-150f, 150f);
+
+            // ~45% of strikes reach the ground (and may ignite a wooded area).
+            float botY = 75f;
+            if (sampler != null && Random.value < 0.45f)
+            {
+                botY = sampler.HeightAt(bx, bz);
+                Vector3 gp = new Vector3(bx, botY, bz);
+                if (Vegetated(gp)) StartFire(gp, Random.Range(18f, 30f));
+            }
+
             LastBolt = new Vector3(bx, 187f, bz);
             const int n = 11;
             bolt.positionCount = n;
@@ -229,9 +244,48 @@ namespace ProceduralWorld
                 float f = i / (float)(n - 1);
                 float jx = (i == 0) ? 0f : Random.Range(-14f, 14f);
                 float jz = (i == 0) ? 0f : Random.Range(-14f, 14f);
-                bolt.SetPosition(i, new Vector3(bx + jx, Mathf.Lerp(300f, 75f, f), bz + jz));
+                bolt.SetPosition(i, new Vector3(bx + jx, Mathf.Lerp(300f, botY, f), bz + jz));
             }
             bolt.enabled = true;
         }
+
+        public bool Vegetated(Vector3 p)
+        {
+            if (sampler == null) return false;
+            var s = sampler.Sample(p.x, p.z);
+            if (s.isWater || s.height < 2.5f || s.height > 66f) return false;
+            float forest = Mathf.PerlinNoise((p.x + 9000f) / 240f, (p.z - 9000f) / 240f);
+            return s.moisture > 0.33f && forest > 0.42f;
+        }
+
+        public void StartFire(Vector3 groundPos, float lifeSeconds)
+        {
+            if (activeFires >= maxFires) return;
+            var go = new GameObject("Fire");
+            go.transform.position = groundPos + Vector3.up * 0.3f;
+            float damp = Mathf.Lerp(1f, 0.45f, rain);   // rain shortens the burn
+            go.AddComponent<Fire>().Init(this, lifeSeconds * damp, Random.Range(1, 4));
+            activeFires++;
+        }
+
+        public bool TrySpreadFrom(Vector3 pos)
+        {
+            if (activeFires >= maxFires || sampler == null) return false;
+            if (rain > 0.6f && Random.value < 0.5f) return false;   // heavy rain dampens spread
+            for (int i = 0; i < 4; i++)
+            {
+                float a = Random.value * 6.28318f, d = Random.Range(4.5f, 9f);
+                Vector3 np = pos + new Vector3(Mathf.Cos(a) * d, 0f, Mathf.Sin(a) * d);
+                if (Vegetated(np))
+                {
+                    np.y = sampler.HeightAt(np.x, np.z);
+                    StartFire(np, Random.Range(14f, 24f));
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public void OnFireDied() => activeFires = Mathf.Max(0, activeFires - 1);
     }
 }
