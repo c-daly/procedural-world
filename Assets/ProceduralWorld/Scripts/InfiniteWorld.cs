@@ -81,7 +81,7 @@ namespace ProceduralWorld
             radius  = Mathf.Max(1, Mathf.CeilToInt(viewDistance / settings.chunkSize));
 
             // Bake the imported tree models once for use by the chunk scatter.
-            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab, mountainModel = mountainModel };
+            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial, wolfPrefab = wolfPrefab, mountainModel = mountainModel, waterMaterial = waterMaterial };
             if (oakModel   && TreeScatter.BakeModelMulti(oakModel,   out var ob)) treeMats.oak   = ob;
             if (pineModel  && TreeScatter.BakeModelMulti(pineModel,  out var pb)) treeMats.pine  = pb;
             if (palmModel  && TreeScatter.BakeModelMulti(palmModel,  out var lb)) treeMats.palm  = lb;

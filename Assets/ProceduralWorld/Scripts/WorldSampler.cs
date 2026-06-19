@@ -33,7 +33,12 @@ namespace ProceduralWorld
         [Header("Sea")]
         [Range(0f, 1f)] public float seaLevel = 0.40f; // continent value below which is water
         public float beachHeight = 1.2f;
-        public float waterDepthScale = 16f; // how deep lake/sea basins carve below sea level
+        public float waterDepthScale = 22f; // how deep sea basins carve below sea level
+
+        [Header("Lakes")]
+        public float lakeScale = 520f;   // inland-lake region size
+        public float lakeRise  = 5f;     // lake surface above the local base height
+        public float lakeCarve = 15f;    // how much deeper the lake basin is carved
 
         [Header("Biomes")]
         public float biomeScale = 950f;     // temperature / moisture feature size
@@ -52,6 +57,7 @@ namespace ProceduralWorld
         public float moisture;     // 0..1
         public bool  isWater;
         public float waterDepth;   // 0..1
+        public float waterLevel;   // world-Y of the water surface (0 = sea, higher = inland lake)
     }
 
     /// <summary>
@@ -61,7 +67,7 @@ namespace ProceduralWorld
     public class WorldSampler
     {
         readonly WorldSettings s;
-        readonly Vector2 elevOff, tempOff, moistOff, mtnOff, hillOff;
+        readonly Vector2 elevOff, tempOff, moistOff, mtnOff, hillOff, lakeOff;
 
         public WorldSettings Settings => s;
 
@@ -75,6 +81,7 @@ namespace ProceduralWorld
             moistOff = Off();
             mtnOff   = Off();
             hillOff  = Off();
+            lakeOff  = Off();
         }
 
         // GLSL-style smoothstep: maps x in [edge0,edge1] to a smooth 0..1.
@@ -118,6 +125,7 @@ namespace ProceduralWorld
                 r.waterDepth = Mathf.Clamp01((s.seaLevel - cont) / Mathf.Max(s.seaLevel, 0.0001f));
                 r.height     = -r.waterDepth * s.waterDepthScale; // carve a real basin below sea level
                 r.isWater    = true;
+                r.waterLevel = 0f;   // global sea surface
             }
             else
             {
@@ -134,7 +142,25 @@ namespace ProceduralWorld
                 ridged = Mathf.Pow(Mathf.Clamp01(ridged), 2.2f);
                 mtnH += mtnMask * ridged * s.ridgeHeight * coast;
 
-                r.height = baseH + hillH + mtnH;
+                float h = baseH + hillH + mtnH;
+
+                // Inland lakes: within lake regions, valleys that sit below the local water table
+                // fill with water at a flat-ish surface above the gentle base height.
+                float lr    = FBM(x, z, s.lakeScale, 3, lakeOff);
+                float lakeT = Smooth01(0.15f, 0.42f, lr);            // 0..1 lake-region strength
+                if (lakeT > 0.25f && mtnMask < 0.30f && land > 0.12f)
+                {
+                    float surface = baseH + s.lakeRise;              // local water level (baseH is low-freq)
+                    float floor   = Mathf.Max(h - lakeT * s.lakeCarve, 1.5f); // stay above the sea plane
+                    if (floor < surface - 0.4f)                      // terrain dips below the water -> lake
+                    {
+                        r.isWater    = true;
+                        r.height     = floor;
+                        r.waterLevel = surface;
+                        r.waterDepth = Mathf.Clamp01((surface - floor) / 12f);
+                    }
+                }
+                if (!r.isWater) r.height = h;
             }
 
             // Player terraforming (dig/raise) on top of the procedural height.

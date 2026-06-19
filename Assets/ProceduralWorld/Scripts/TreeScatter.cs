@@ -30,6 +30,7 @@ namespace ProceduralWorld
             public Material bushMat;
             public GameObject wolfPrefab;                        // animated animal, instantiated (not combined)
             public GameObject mountainModel;                     // rocky outcrop mesh placed on high, steep ground
+            public Material   waterMaterial;                     // lake surface material (per-chunk water mesh)
             public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat || wolfPrefab || mountainModel;
         }
 

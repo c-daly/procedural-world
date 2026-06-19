@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -18,6 +19,9 @@ namespace ProceduralWorld
         readonly MeshCollider meshCollider;
         readonly TreeScatter.Mats mats;
         Mesh mesh;
+        GameObject waterGO;
+        MeshFilter waterFilter;
+        Mesh waterMesh;
 
         public TerrainChunk(Vector2Int coord, Transform parent, Material material, bool addCollider,
                             TreeScatter.Mats mats = default)
@@ -115,6 +119,64 @@ namespace ProceduralWorld
 
             meshFilter.sharedMesh = mesh;
             if (meshCollider != null) meshCollider.sharedMesh = mesh;
+
+            BuildWater(grid, gs, vpl, res, step);
+        }
+
+        // A flat surface mesh over inland-lake cells at their water level. The open sea is still
+        // drawn by the single global plane (level 0); this only covers lakes that sit above it.
+        void BuildWater(WorldSample[] grid, int gs, int vpl, int res, float step)
+        {
+            if (mats.waterMaterial == null) return;
+            var wv = new List<Vector3>();
+            var wt = new List<int>();
+            for (int z = 0; z < res; z++)
+            {
+                for (int x = 0; x < res; x++)
+                {
+                    // four corners of this cell (grid is offset by one border cell)
+                    WorldSample a = grid[(z + 1) * gs + (x + 1)];
+                    WorldSample b = grid[(z + 1) * gs + (x + 2)];
+                    WorldSample c = grid[(z + 2) * gs + (x + 1)];
+                    WorldSample d = grid[(z + 2) * gs + (x + 2)];
+                    float lvl = 0f; int n = 0;
+                    if (a.isWater && a.waterLevel > 2f) { lvl += a.waterLevel; n++; }
+                    if (b.isWater && b.waterLevel > 2f) { lvl += b.waterLevel; n++; }
+                    if (c.isWater && c.waterLevel > 2f) { lvl += c.waterLevel; n++; }
+                    if (d.isWater && d.waterLevel > 2f) { lvl += d.waterLevel; n++; }
+                    if (n == 0) continue;               // no lake corner -> global sea plane handles it
+                    lvl /= n;
+                    int bi = wv.Count;
+                    wv.Add(new Vector3(x * step,       lvl, z * step));
+                    wv.Add(new Vector3((x + 1) * step, lvl, z * step));
+                    wv.Add(new Vector3(x * step,       lvl, (z + 1) * step));
+                    wv.Add(new Vector3((x + 1) * step, lvl, (z + 1) * step));
+                    wt.Add(bi); wt.Add(bi + 2); wt.Add(bi + 3);
+                    wt.Add(bi + 3); wt.Add(bi + 1); wt.Add(bi);
+                }
+            }
+
+            if (wv.Count == 0) { if (waterGO != null) waterGO.SetActive(false); return; }
+
+            if (waterGO == null)
+            {
+                waterGO = new GameObject("LakeWater");
+                waterGO.transform.SetParent(gameObject.transform, false);
+                waterFilter = waterGO.AddComponent<MeshFilter>();
+                var wmr = waterGO.AddComponent<MeshRenderer>();
+                wmr.sharedMaterial = mats.waterMaterial;
+                wmr.shadowCastingMode = ShadowCastingMode.Off;
+            }
+            waterGO.SetActive(true);
+
+            if (waterMesh == null) waterMesh = new Mesh { name = $"LakeWater {coord.x},{coord.y}" };
+            waterMesh.Clear();
+            waterMesh.indexFormat = wv.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16;
+            waterMesh.SetVertices(wv);
+            waterMesh.SetTriangles(wt, 0);
+            waterMesh.RecalculateNormals();
+            waterMesh.RecalculateBounds();
+            waterFilter.sharedMesh = waterMesh;
         }
 
         public void SetActive(bool active)
@@ -125,6 +187,7 @@ namespace ProceduralWorld
         public void Destroy()
         {
             if (mesh != null) Object.Destroy(mesh);
+            if (waterMesh != null) Object.Destroy(waterMesh);
             if (gameObject != null) Object.Destroy(gameObject);
             gameObject = null;
         }
