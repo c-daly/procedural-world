@@ -139,18 +139,28 @@ namespace ProceduralWorld
                     WorldSample b = grid[(z + 1) * gs + (x + 2)];
                     WorldSample c = grid[(z + 2) * gs + (x + 1)];
                     WorldSample d = grid[(z + 2) * gs + (x + 2)];
-                    float lvl = 0f; int n = 0;
-                    if (a.isWater && a.waterLevel > 2f) { lvl += a.waterLevel; n++; }
-                    if (b.isWater && b.waterLevel > 2f) { lvl += b.waterLevel; n++; }
-                    if (c.isWater && c.waterLevel > 2f) { lvl += c.waterLevel; n++; }
-                    if (d.isWater && d.waterLevel > 2f) { lvl += d.waterLevel; n++; }
-                    if (n == 0) continue;               // no lake corner -> global sea plane handles it
-                    lvl /= n;
+
+                    // Render a CONTINUOUS sheet at the per-vertex water level over the basin plus a
+                    // small margin (so a bumpy lakebed doesn't break into separate tiles); the opaque
+                    // terrain clips it at the shoreline. A corner counts if it has a lake table and the
+                    // ground there is at/just above that level.
+                    const float margin = 2.5f;
+                    bool wa = a.waterLevel > 2f && a.height < a.waterLevel + margin;
+                    bool wb = b.waterLevel > 2f && b.height < b.waterLevel + margin;
+                    bool wc = c.waterLevel > 2f && c.height < c.waterLevel + margin;
+                    bool wd = d.waterLevel > 2f && d.height < d.waterLevel + margin;
+                    if (!(wa || wb || wc || wd)) continue;
+
+                    float maxL = Mathf.Max(Mathf.Max(a.waterLevel, b.waterLevel), Mathf.Max(c.waterLevel, d.waterLevel));
+                    float ya = a.waterLevel > 2f ? a.waterLevel : maxL;
+                    float yb = b.waterLevel > 2f ? b.waterLevel : maxL;
+                    float yc = c.waterLevel > 2f ? c.waterLevel : maxL;
+                    float yd = d.waterLevel > 2f ? d.waterLevel : maxL;
                     int bi = wv.Count;
-                    wv.Add(new Vector3(x * step,       lvl, z * step));
-                    wv.Add(new Vector3((x + 1) * step, lvl, z * step));
-                    wv.Add(new Vector3(x * step,       lvl, (z + 1) * step));
-                    wv.Add(new Vector3((x + 1) * step, lvl, (z + 1) * step));
+                    wv.Add(new Vector3(x * step,       ya, z * step));
+                    wv.Add(new Vector3((x + 1) * step, yb, z * step));
+                    wv.Add(new Vector3(x * step,       yc, (z + 1) * step));
+                    wv.Add(new Vector3((x + 1) * step, yd, (z + 1) * step));
                     wt.Add(bi); wt.Add(bi + 2); wt.Add(bi + 3);
                     wt.Add(bi + 3); wt.Add(bi + 1); wt.Add(bi);
                 }

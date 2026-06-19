@@ -168,12 +168,13 @@ namespace ProceduralWorld
                     // sit in real hollows; a downhill outflow edge may have a small lip (true flood-fill
                     // containment isn't feasible per-cell), which reads as a natural lake outlet.
                     float table = avg / 8f - s.lakeSink;
+                    r.waterLevel = table;   // surface height for the mesh, set on shore cells too so the
+                                            // water surface is continuous (one level *per vertex*)
                     if (h < table - 0.3f)
                     {
                         float bed = Mathf.Max(Mathf.Clamp(h, table - s.lakeCarve, table - 0.3f), 1.5f);
                         r.isWater    = true;
                         r.height     = bed;
-                        r.waterLevel = table;
                         r.waterDepth = Mathf.Clamp01((table - bed) / 14f);
                     }
                 }
