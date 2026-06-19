@@ -21,6 +21,9 @@ namespace ProceduralWorld
         public GameObject pineModel;
         public GameObject palmModel;
         public GameObject birchModel;
+        [Header("Prop models (store prefabs; optional)")]
+        public GameObject[] rockModels;   // boulders — a random variant is placed per instance
+        public GameObject bushModel;      // bush
         TreeScatter.Mats treeMats;
         public float seaLevelY = 0f;
         public bool enableTrees = true;
@@ -76,6 +79,17 @@ namespace ProceduralWorld
             if (pineModel  && TreeScatter.BakeModel(pineModel,  out var pm, out var pmat)) { treeMats.pineMesh = pm;  treeMats.pineMat = pmat; }
             if (palmModel  && TreeScatter.BakeModel(palmModel,  out var lm, out var lmat)) { treeMats.palmMesh = lm;  treeMats.palmMat = lmat; }
             if (birchModel && TreeScatter.BakeModel(birchModel, out var bm, out var bmat)) { treeMats.birchMesh = bm; treeMats.birchMat = bmat; }
+
+            // Bake store prop prefabs (boulders + bush) for the scatter, if assigned.
+            if (rockModels != null && rockModels.Length > 0)
+            {
+                var rmeshes = new List<Mesh>(); Material rmat = null;
+                foreach (var rmodel in rockModels)
+                    if (rmodel && TreeScatter.BakeModel(rmodel, out var rmesh, out var rm)) { rmeshes.Add(rmesh); if (rmat == null) rmat = rm; }
+                if (rmeshes.Count > 0) { treeMats.rockMeshes = rmeshes.ToArray(); treeMats.rockMat = rmat; }
+            }
+            if (bushModel && TreeScatter.BakeModel(bushModel, out var bushM, out var bushMat)) { treeMats.bushMesh = bushM; treeMats.bushMat = bushMat; }
+
             EnsureMaterial();
             if (autoCreateLight) EnsureLight();
             if (viewer == null) EnsureViewer();

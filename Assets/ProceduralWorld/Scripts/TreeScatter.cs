@@ -16,7 +16,11 @@ namespace ProceduralWorld
             public Material prop, grass;                          // procedural props + grass billboards
             public Mesh oakMesh, pineMesh, palmMesh, birchMesh;  // baked, normalised (base y=0, height 1)
             public Material oakMat, pineMat, palmMat, birchMat;
-            public bool Any => prop || grass || oakMesh || pineMesh || palmMesh || birchMesh;
+            public Mesh[] rockMeshes;                            // baked store boulders (random variant per instance)
+            public Material rockMat;
+            public Mesh bushMesh;                                // baked store bush
+            public Material bushMat;
+            public bool Any => prop || grass || oakMesh || pineMesh || palmMesh || birchMesh || rockMat || bushMat;
         }
 
         /// <summary>Bake an imported model into one normalised mesh (base at y=0, height 1) + its material.</summary>
@@ -164,6 +168,7 @@ namespace ProceduralWorld
             var props = new List<CombineInstance>(); var grass = new List<CombineInstance>();
             var oak = new List<CombineInstance>(); var pine = new List<CombineInstance>();
             var palm = new List<CombineInstance>(); var birch = new List<CombineInstance>();
+            var rocks = new List<CombineInstance>(); var bushes = new List<CombineInstance>();
 
             void Scatter(float step, System.Action<WorldSample, float, float> place)
             {
@@ -216,21 +221,25 @@ namespace ProceduralWorld
                 if (!(p.temperature < 0.36f && p.moisture < 0.45f) || rng.NextDouble() > 0.3 * Noise(lx, lz, 100f, 2000f)) return;
                 props.Add(T(DeadMesh, lx, p.height - 0.05f, lz, Mathf.Lerp(1.2f, 2.2f, (float)rng.NextDouble())));
             });
-            // Bushes
-            if (mats.prop)
+            // Bushes (real store bush if one is assigned, else the procedural blob)
+            bool haveBush = mats.bushMesh != null;
+            if (haveBush || mats.prop)
             Scatter(8f, (p, lx, lz) => {
-                if (props.Count >= 500 || p.height < 2.5f || p.height > 60f || Slope(lx, lz) > 0.5f) return;
+                if (p.height < 2.5f || p.height > 60f || Slope(lx, lz) > 0.5f) return;
                 float m = p.moisture, t = p.temperature; if (t > 0.66f && m < 0.35f) return;
                 if (rng.NextDouble() > (m > 0.3f ? 0.45f : 0.16f) * Noise(lx, lz, 90f, -3000f)) return;
-                props.Add(T(BushMesh, lx, p.height - 0.1f, lz, Mathf.Lerp(1.0f, 2.2f, (float)rng.NextDouble())));
+                if (haveBush) { if (bushes.Count < 300) bushes.Add(T(mats.bushMesh, lx, p.height - 0.1f, lz, Mathf.Lerp(1.0f, 2.0f, (float)rng.NextDouble()))); }
+                else if (props.Count < 500) props.Add(T(BushMesh, lx, p.height - 0.1f, lz, Mathf.Lerp(1.0f, 2.2f, (float)rng.NextDouble())));
             });
-            // Boulders
-            if (mats.prop)
+            // Boulders (real store rocks if assigned, else the procedural blob)
+            bool haveRocks = mats.rockMeshes != null && mats.rockMeshes.Length > 0;
+            if (haveRocks || mats.prop)
             Scatter(13f, (p, lx, lz) => {
-                if (props.Count >= 650 || p.height < 2.5f) return;
+                if (p.height < 2.5f) return;
                 float chance = 0.06f + Slope(lx, lz) * 0.4f + Mathf.Clamp01((p.height - 40f) / 60f) * 0.15f;
                 if (rng.NextDouble() > chance) return;
-                props.Add(T(RockMesh, lx, p.height - 0.3f, lz, Mathf.Lerp(1f, 3.5f, (float)rng.NextDouble())));
+                if (haveRocks) { if (rocks.Count < 240) rocks.Add(T(mats.rockMeshes[rng.Next(mats.rockMeshes.Length)], lx, p.height - 0.25f, lz, Mathf.Lerp(1.0f, 2.6f, (float)rng.NextDouble()))); }
+                else if (props.Count < 650) props.Add(T(RockMesh, lx, p.height - 0.3f, lz, Mathf.Lerp(1f, 3.5f, (float)rng.NextDouble())));
             });
             // Grass tufts
             if (mats.grass)
@@ -246,6 +255,8 @@ namespace ProceduralWorld
             MakeChild(root, "Palm", palm, mats.palmMat);
             MakeChild(root, "Birch", birch, mats.birchMat);
             MakeChild(root, "Props", props, mats.prop);
+            MakeChild(root, "Rocks", rocks, mats.rockMat);
+            MakeChild(root, "Bushes", bushes, mats.bushMat);
             MakeChild(root, "Grass", grass, mats.grass);
         }
 
