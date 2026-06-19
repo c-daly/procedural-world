@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__coplay-mcp__get_unity_editor_state"
+    ]
+  }
+}

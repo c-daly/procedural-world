@@ -1,0 +1,248 @@
+using UnityEngine;
+
+namespace ProceduralWorld
+{
+    /// <summary>
+    /// All tunable parameters for world generation. Sampled in world space so that
+    /// neighbouring chunks line up seamlessly and the world is deterministic per seed.
+    /// </summary>
+    [System.Serializable]
+    public class WorldSettings
+    {
+        public int seed = 1337;
+
+        [Header("Chunk")]
+        public float chunkSize = 120f;
+        [Range(2, 200)] public int resolution = 64;   // quads per chunk side
+
+        [Header("Elevation")]
+        public float maxHeight = 150f;       // reference height used for snow/temperature falloff
+        public float elevationScale = 1300f; // continent (land vs sea) feature size
+        [Range(1, 8)] public int elevationOctaves = 3;
+        [Range(0f, 1f)] public float persistence = 0.5f;
+        public float lacunarity = 2f;
+
+        [Header("Relief")]
+        public float coastHeight = 14f;      // rise from the shoreline inland
+        public float hillScale = 190f;       // rolling-hill feature size
+        public float hillHeight = 45f;       // how tall the hills get
+        public float mountainHeight = 130f;  // extra height in mountain regions
+        public float ridgeScale = 130f;      // craggy ridge feature size
+        public float ridgeHeight = 55f;      // height of sharp mountain ridges
+
+        [Header("Sea")]
+        [Range(0f, 1f)] public float seaLevel = 0.40f; // continent value below which is water
+        public float beachHeight = 1.2f;
+        public float waterDepthScale = 16f; // how deep lake/sea basins carve below sea level
+
+        [Header("Biomes")]
+        public float biomeScale = 950f;     // temperature / moisture feature size
+        public float mountainScale = 700f;  // mountain-range feature size
+
+        [Header("Surface")]
+        public float snowHeight = 78f;   // world-height snow line (lower where cold)
+        [Range(0f, 1f)] public float rockSlope = 0.62f;
+    }
+
+    /// <summary>Result of sampling the world at a single point.</summary>
+    public struct WorldSample
+    {
+        public float height;       // world-space Y
+        public float temperature;  // 0..1
+        public float moisture;     // 0..1
+        public bool  isWater;
+        public float waterDepth;   // 0..1
+    }
+
+    /// <summary>
+    /// Stateless (per-seed) world function. Everything is derived from world coordinates,
+    /// so any chunk can be generated independently and still match its neighbours exactly.
+    /// </summary>
+    public class WorldSampler
+    {
+        readonly WorldSettings s;
+        readonly Vector2 elevOff, tempOff, moistOff, mtnOff, hillOff;
+
+        public WorldSettings Settings => s;
+
+        public WorldSampler(WorldSettings settings)
+        {
+            s = settings;
+            var rng = new System.Random(s.seed);
+            Vector2 Off() => new Vector2(rng.Next(-10000, 10000), rng.Next(-10000, 10000));
+            elevOff  = Off();
+            tempOff  = Off();
+            moistOff = Off();
+            mtnOff   = Off();
+            hillOff  = Off();
+        }
+
+        // GLSL-style smoothstep: maps x in [edge0,edge1] to a smooth 0..1.
+        // (Unity's Mathf.SmoothStep is a smoothed Lerp, NOT this — don't use it here.)
+        static float Smooth01(float edge0, float edge1, float x)
+        {
+            float t = Mathf.Clamp01((x - edge0) / (edge1 - edge0));
+            return t * t * (3f - 2f * t);
+        }
+
+        // Fractal Brownian motion in world space, returns roughly -1..1.
+        float FBM(float x, float z, float scale, int octaves, Vector2 off)
+        {
+            float amp = 1f, freq = 1f, sum = 0f, max = 0f;
+            for (int i = 0; i < octaves; i++)
+            {
+                float sx = (x + off.x) / scale * freq;
+                float sz = (z + off.y) / scale * freq;
+                sum += (Mathf.PerlinNoise(sx, sz) * 2f - 1f) * amp;
+                max += amp;
+                amp  *= s.persistence;
+                freq *= s.lacunarity;
+            }
+            return sum / Mathf.Max(max, 0.0001f);
+        }
+
+        public WorldSample Sample(float x, float z)
+        {
+            WorldSample r = default;
+
+            // Perlin clusters around 0.5, so widen the deviation before mapping to 0..1.
+            float cont  = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevOff) * 1.4f + 0.5f);
+            float t     = FBM(x, z, s.biomeScale, 4, tempOff)  * 0.5f + 0.5f;
+            float m     = FBM(x, z, s.biomeScale, 4, moistOff) * 0.5f + 0.5f;
+            // Same widening as the continent so hills/mountains use their full range.
+            float mtn   = Mathf.Clamp01(FBM(x, z, s.mountainScale, 4, mtnOff) * 1.5f + 0.5f); // 0..1
+            float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillOff)   * 1.5f + 0.5f);  // 0..1
+
+            if (cont < s.seaLevel)
+            {
+                r.waterDepth = Mathf.Clamp01((s.seaLevel - cont) / Mathf.Max(s.seaLevel, 0.0001f));
+                r.height     = -r.waterDepth * s.waterDepthScale; // carve a real basin below sea level
+                r.isWater    = true;
+            }
+            else
+            {
+                float land  = (cont - s.seaLevel) / Mathf.Max(1f - s.seaLevel, 0.0001f); // 0..1
+                float coast = Smooth01(0f, 0.04f, land); // brief ease-in at the shoreline only
+
+                float baseH = land * s.coastHeight;
+                float hillH = hills * s.hillHeight * coast;
+                float mtnMask = Mathf.Clamp01((mtn - 0.45f) / 0.55f);
+                float mtnH = Mathf.Pow(mtnMask, 1.4f) * s.mountainHeight * coast;
+
+                // Ridged noise carves craggy peaks where the mountain mask is strong.
+                float ridged = 1f - Mathf.Abs(FBM(x, z, s.ridgeScale, 5, mtnOff));
+                ridged = Mathf.Pow(Mathf.Clamp01(ridged), 2.2f);
+                mtnH += mtnMask * ridged * s.ridgeHeight * coast;
+
+                r.height = baseH + hillH + mtnH;
+            }
+
+            // Player terraforming (dig/raise) on top of the procedural height.
+            r.height += TerrainEdits.Delta(x, z);
+
+            // Higher ground reads colder, so snow caps appear on peaks regardless of latitude noise.
+            r.temperature = Mathf.Clamp01(t - r.height / Mathf.Max(s.maxHeight, 1f) * 0.6f);
+            r.moisture    = m;
+            return r;
+        }
+
+        public float HeightAt(float x, float z) => Sample(x, z).height;
+
+        public float SlopeAt(float x, float z)
+        {
+            const float e = 2f;
+            float hl = HeightAt(x - e, z), hr = HeightAt(x + e, z);
+            float hd = HeightAt(x, z - e), hu = HeightAt(x, z + e);
+            Vector3 n = new Vector3(hl - hr, 2f * e, hd - hu).normalized;
+            return 1f - n.y; // 0 flat, 1 vertical
+        }
+
+        /// <summary>
+        /// Spiral outward from <paramref name="from"/> until a pleasant patch of land is found
+        /// (above water, not too high), so the player never starts marooned in open ocean.
+        /// </summary>
+        public Vector3 FindLandSpawn(Vector2 from)
+        {
+            const float step = 24f;
+            for (int ring = 0; ring < 300; ring++)
+            {
+                float rad = ring * step;
+                int count = Mathf.Max(1, ring * 6);
+                for (int i = 0; i < count; i++)
+                {
+                    float ang = i / (float)count * Mathf.PI * 2f;
+                    float x = from.x + Mathf.Cos(ang) * rad;
+                    float z = from.y + Mathf.Sin(ang) * rad;
+                    WorldSample p = Sample(x, z);
+                    if (!p.isWater && p.height > 20f && p.height < 55f)
+                        return new Vector3(x, p.height + 2f, z);
+                }
+            }
+            return new Vector3(from.x, HeightAt(from.x, from.y) + 3f, from.y);
+        }
+
+        // ---------- biome palette ----------
+        static readonly Color Tundra       = new Color(0.52f, 0.51f, 0.44f);
+        static readonly Color Taiga        = new Color(0.26f, 0.36f, 0.24f);
+        static readonly Color Plains       = new Color(0.46f, 0.54f, 0.26f);
+        static readonly Color Grass        = new Color(0.33f, 0.50f, 0.22f);
+        static readonly Color Forest       = new Color(0.20f, 0.38f, 0.18f);
+        static readonly Color Desert       = new Color(0.74f, 0.66f, 0.42f);
+        static readonly Color Savanna      = new Color(0.58f, 0.55f, 0.28f);
+        static readonly Color Jungle       = new Color(0.16f, 0.36f, 0.16f);
+        static readonly Color Sand         = new Color(0.70f, 0.64f, 0.46f);
+        static readonly Color Rock         = new Color(0.38f, 0.36f, 0.34f);
+        static readonly Color Snow         = new Color(0.83f, 0.85f, 0.88f);
+        static readonly Color WaterDeep    = new Color(0.04f, 0.13f, 0.28f);
+        static readonly Color WaterShallow = new Color(0.10f, 0.34f, 0.46f);
+
+        // Whittaker-style lookup: temperature (cold->hot) x moisture (dry->wet).
+        static Color Biome(float t, float m)
+        {
+            if (t < 0.33f)
+                return m < 0.45f ? Tundra : Taiga;
+            if (t < 0.66f)
+            {
+                if (m < 0.33f) return Plains;
+                if (m < 0.66f) return Grass;
+                return Forest;
+            }
+            if (m < 0.33f) return Desert;
+            if (m < 0.60f) return Savanna;
+            return Jungle;
+        }
+
+        public Color ColorAt(in WorldSample p, Vector3 normal)
+        {
+            if (p.isWater)
+            {
+                // Sandy/muddy lakebed (a real water surface is rendered separately above it).
+                Color bed = Color.Lerp(Sand, new Color(0.26f, 0.28f, 0.22f), p.waterDepth);
+                bed.a = 0f;
+                return bed;
+            }
+
+            Color col = Biome(p.temperature, p.moisture);
+
+            // Sandy beaches just above the waterline.
+            if (p.height < s.beachHeight)
+            {
+                float bf = Mathf.InverseLerp(s.beachHeight, 0f, p.height);
+                col = Color.Lerp(col, Sand, bf);
+            }
+
+            // Exposed rock on steep slopes.
+            float slope = 1f - Mathf.Clamp01(normal.y);
+            float rockF = Smooth01(s.rockSlope - 0.08f, s.rockSlope + 0.08f, slope);
+            col = Color.Lerp(col, Rock, rockF);
+
+            // Snow at altitude, descending lower where it is cold.
+            float snowStart = s.snowHeight * Mathf.Lerp(1.2f, 0.6f, 1f - p.temperature);
+            float snowF = Smooth01(snowStart, snowStart + 8f, p.height) * (1f - rockF * 0.5f);
+            col = Color.Lerp(col, Snow, snowF);
+
+            col.a = 0f;              // land
+            return col;
+        }
+    }
+}

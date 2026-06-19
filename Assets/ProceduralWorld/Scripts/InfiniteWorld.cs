@@ -1,0 +1,267 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ProceduralWorld
+{
+    /// <summary>
+    /// Streams terrain chunks around a viewer. Chunks within the view radius are created
+    /// (built a few per frame to avoid hitches) and chunks left far behind are destroyed,
+    /// so the world keeps generating outward as you travel toward the edges.
+    /// </summary>
+    public class InfiniteWorld : MonoBehaviour
+    {
+        [Header("World")]
+        public WorldSettings settings = new WorldSettings();
+        public Material terrainMaterial;
+        public Material propMaterial;   // procedural props (PropLit, vertex-coloured)
+        public Material grassMaterial;  // grass billboards (TreeCutout)
+        public Material waterMaterial;
+        [Header("Tree models")]
+        public GameObject oakModel;
+        public GameObject pineModel;
+        public GameObject palmModel;
+        public GameObject birchModel;
+        TreeScatter.Mats treeMats;
+        public float seaLevelY = 0f;
+        public bool enableTrees = true;
+        public bool generateColliders = true;
+
+        Transform waterPlane;
+
+        [Header("Streaming")]
+        public Transform viewer;
+        public float viewDistance = 480f;
+        [Range(1, 8)] public int chunksBuiltPerFrame = 3;
+
+        [Header("Auto setup (runtime fallback)")]
+        public bool autoCreatePlayer = true;
+        public bool autoCreateLight = true;
+
+        WorldSampler sampler;
+        readonly Dictionary<Vector2Int, TerrainChunk> chunks = new();
+        readonly Queue<TerrainChunk> buildQueue = new();
+        Vector2Int lastCoord = new Vector2Int(int.MaxValue, int.MaxValue);
+        int radius;
+
+        public WorldSampler Sampler => sampler ??= new WorldSampler(settings);
+
+        // Guarantees a world exists on Play, even on an empty/unsaved scene — no menu needed.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Bootstrap()
+        {
+            if (FindFirstObjectByType<InfiniteWorld>() == null)
+            {
+                var go = new GameObject("Procedural World (auto)");
+                go.AddComponent<InfiniteWorld>(); // defaults auto-create player, light, material
+                Debug.Log("[PW] Bootstrap created a Procedural World automatically.");
+            }
+        }
+
+        void Awake()
+        {
+            // During visual tuning, always use the latest code defaults so editor-baked
+            // values can't override them. (Revert to inspector-driven settings later.)
+            settings = new WorldSettings();
+
+            // Player floor is handled by the height function, so terrain colliders aren't
+            // needed for walking and only cause the capsule to snag — skip them.
+            generateColliders = false;
+
+            sampler = new WorldSampler(settings);
+            radius  = Mathf.Max(1, Mathf.CeilToInt(viewDistance / settings.chunkSize));
+
+            // Bake the imported tree models once for use by the chunk scatter.
+            treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial };
+            if (oakModel   && TreeScatter.BakeModel(oakModel,   out var om, out var omat)) { treeMats.oakMesh = om;   treeMats.oakMat = omat; }
+            if (pineModel  && TreeScatter.BakeModel(pineModel,  out var pm, out var pmat)) { treeMats.pineMesh = pm;  treeMats.pineMat = pmat; }
+            if (palmModel  && TreeScatter.BakeModel(palmModel,  out var lm, out var lmat)) { treeMats.palmMesh = lm;  treeMats.palmMat = lmat; }
+            if (birchModel && TreeScatter.BakeModel(birchModel, out var bm, out var bmat)) { treeMats.birchMesh = bm; treeMats.birchMat = bmat; }
+            EnsureMaterial();
+            if (autoCreateLight) EnsureLight();
+            if (viewer == null) EnsureViewer();
+
+            // Always drop the viewer onto good land for the current settings.
+            if (viewer != null) viewer.position = sampler.FindLandSpawn(Vector2.zero);
+
+            EnsureWater();
+        }
+
+        void EnsureWater()
+        {
+            if (waterMaterial == null) return;
+            var go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            go.name = "Water";
+            var col = go.GetComponent<Collider>(); if (col) Destroy(col);
+            go.transform.SetParent(transform, false);
+            go.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+            float size = viewDistance * 3f;
+            go.transform.localScale = new Vector3(size, size, 1f);
+            var mr = go.GetComponent<MeshRenderer>();
+            mr.sharedMaterial = waterMaterial;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            waterPlane = go.transform;
+        }
+
+        void Start()
+        {
+            if (viewer == null) return;
+
+            // Build the chunks around the spawn immediately (with colliders) so the
+            // player has solid ground on frame 0 and doesn't fall through.
+            Vector2Int coord = WorldToCoord(viewer.position);
+            UpdateChunks(coord);
+            lastCoord = coord;
+
+            int immediate = 9; // the ~3x3 nearest chunks
+            while (buildQueue.Count > 0 && immediate-- > 0)
+            {
+                TerrainChunk c = buildQueue.Dequeue();
+                if (c.gameObject != null && !c.Built) { c.Build(sampler); c.SetActive(true); }
+            }
+
+            // Settle the viewer onto the freshly built surface.
+            float h = sampler.HeightAt(viewer.position.x, viewer.position.z);
+            viewer.position = new Vector3(viewer.position.x, h + 2f, viewer.position.z);
+        }
+
+        void Update()
+        {
+            if (viewer == null) return;
+
+            if (waterPlane != null)
+                waterPlane.position = new Vector3(viewer.position.x, seaLevelY, viewer.position.z);
+
+            Vector2Int coord = WorldToCoord(viewer.position);
+            if (coord != lastCoord)
+            {
+                lastCoord = coord;
+                UpdateChunks(coord);
+            }
+
+            int built = 0;
+            while (buildQueue.Count > 0 && built < chunksBuiltPerFrame)
+            {
+                TerrainChunk c = buildQueue.Dequeue();
+                if (c.gameObject != null && !c.Built)
+                {
+                    c.Build(sampler);
+                    c.SetActive(true);
+                    built++;
+                }
+            }
+        }
+
+        /// <summary>Dig (amount &lt; 0) or raise (amount &gt; 0) the terrain and rebuild affected chunks.</summary>
+        public void ModifyTerrain(float wx, float wz, float radius, float amount)
+        {
+            TerrainEdits.Modify(wx, wz, radius, amount);
+
+            float pad = radius + 2f;
+            int minX = Mathf.FloorToInt((wx - pad) / settings.chunkSize);
+            int maxX = Mathf.FloorToInt((wx + pad) / settings.chunkSize);
+            int minZ = Mathf.FloorToInt((wz - pad) / settings.chunkSize);
+            int maxZ = Mathf.FloorToInt((wz + pad) / settings.chunkSize);
+            for (int cz = minZ; cz <= maxZ; cz++)
+                for (int cx = minX; cx <= maxX; cx++)
+                    if (chunks.TryGetValue(new Vector2Int(cx, cz), out var ch) && ch.Built)
+                        ch.RebuildTerrain(sampler);
+        }
+
+        Vector2Int WorldToCoord(Vector3 p) => new Vector2Int(
+            Mathf.FloorToInt(p.x / settings.chunkSize),
+            Mathf.FloorToInt(p.z / settings.chunkSize));
+
+        void UpdateChunks(Vector2Int center)
+        {
+            var needed = new List<Vector2Int>();
+            for (int z = -radius; z <= radius; z++)
+                for (int x = -radius; x <= radius; x++)
+                {
+                    var c = new Vector2Int(center.x + x, center.y + z);
+                    needed.Add(c);
+                    if (!chunks.ContainsKey(c))
+                    {
+                        var chunk = new TerrainChunk(c, transform, terrainMaterial, generateColliders,
+                            enableTrees ? treeMats : default);
+                        chunk.SetActive(false);
+                        chunks.Add(c, chunk);
+                    }
+                }
+
+            // Build nearest chunks first.
+            needed.Sort((a, b) => (a - center).sqrMagnitude.CompareTo((b - center).sqrMagnitude));
+            buildQueue.Clear();
+            foreach (var c in needed)
+            {
+                var chunk = chunks[c];
+                if (!chunk.Built) buildQueue.Enqueue(chunk);
+            }
+
+            // Drop chunks well outside the view radius.
+            var toRemove = new List<Vector2Int>();
+            foreach (var kv in chunks)
+            {
+                if (Mathf.Abs(kv.Key.x - center.x) > radius + 1 ||
+                    Mathf.Abs(kv.Key.y - center.y) > radius + 1)
+                    toRemove.Add(kv.Key);
+            }
+            foreach (var k in toRemove) { chunks[k].Destroy(); chunks.Remove(k); }
+        }
+
+        // ---------- runtime auto-setup (used when no scene wiring exists) ----------
+
+        void EnsureMaterial()
+        {
+            if (terrainMaterial != null) return;
+            Shader sh = Shader.Find("ProceduralWorld/VertexColorLit");
+            if (sh == null) sh = Shader.Find("Universal Render Pipeline/Lit");
+            terrainMaterial = new Material(sh);
+        }
+
+        void EnsureLight()
+        {
+            if (FindFirstObjectByType<Light>() != null) return;
+            var go = new GameObject("Directional Light");
+            var l = go.AddComponent<Light>();
+            l.type = LightType.Directional;
+            l.color = new Color(1f, 0.96f, 0.88f);
+            l.intensity = 1.1f;
+            l.shadows = LightShadows.Soft;
+            go.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
+        }
+
+        void EnsureViewer()
+        {
+            var existing = FindFirstObjectByType<FirstPersonController>();
+            if (existing != null) { viewer = existing.transform; return; }
+
+            var player = new GameObject("Player");
+            player.transform.position = Sampler.FindLandSpawn(Vector2.zero);
+
+            var cc = player.AddComponent<CharacterController>();
+            cc.height = 2f; cc.radius = 0.4f; cc.center = new Vector3(0f, 1f, 0f);
+            var fpc = player.AddComponent<FirstPersonController>();
+
+            Camera cam = Camera.main;
+            GameObject camGo;
+            if (cam != null)
+            {
+                camGo = cam.gameObject;
+            }
+            else
+            {
+                camGo = new GameObject("PlayerCamera");
+                cam = camGo.AddComponent<Camera>();
+                camGo.AddComponent<AudioListener>();
+                camGo.tag = "MainCamera";
+            }
+            camGo.transform.SetParent(player.transform);
+            camGo.transform.localPosition = new Vector3(0f, 1.7f, 0f);
+            camGo.transform.localRotation = Quaternion.identity;
+            cam.farClipPlane = Mathf.Max(cam.farClipPlane, viewDistance + settings.chunkSize * 2f);
+
+            fpc.cam = camGo.transform;
+            viewer = player.transform;
+        }
+    }
+}

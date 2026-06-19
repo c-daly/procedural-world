@@ -1,0 +1,66 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: TerrainVertexColor
+  m_Shader: {fileID: 4800000, guid: 58803c03155382249a5dc3bcfef27c1a, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _GrassTex:
+        m_Texture: {fileID: 2800000, guid: ed0db65211631484e83fbe8834d7a3c4, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _JungleTex:
+        m_Texture: {fileID: 2800000, guid: 11f81d409295f4848948e0e7ea03783c, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _RockTex:
+        m_Texture: {fileID: 2800000, guid: 41474c3235da5eb47a2a7175f2388bf7, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _SandTex:
+        m_Texture: {fileID: 2800000, guid: a2602e2de0e7b2e418765458049f4df8, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _SavannaTex:
+        m_Texture: {fileID: 2800000, guid: 6b9cd3f455726dd4c865fafe80b691e2, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _SnowTex:
+        m_Texture: {fileID: 2800000, guid: af897e68af34e574490301d576ff098b, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _TundraTex:
+        m_Texture: {fileID: 2800000, guid: a3a99eac489c9cb40bef7088e0fa96bc, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _AmbientBoost: 0.15
+    - _AmbientScale: 1
+    - _BiomeTint: 0.22
+    - _BumpStrength: 1.2
+    - _RockSlope: 0.42
+    - _SnowLine: 72
+    - _TexScale: 0.18
+    - _Warp: 9
+    m_Colors: []
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1
