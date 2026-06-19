@@ -384,13 +384,21 @@ namespace ProceduralWorld
                     o.transform.localPosition = new Vector3(lx, p.height, lz);
                     o.transform.localRotation = Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0);
                     o.transform.localScale = Vector3.one * Mathf.Lerp(0.7f, 1.8f, (float)rng.NextDouble());
-                    sampler.SeatOnGround(o.transform);
                     var orends = o.GetComponentsInChildren<Renderer>();
-                    if (orends.Length > 0)                                        // embed ~35% so the base merges in
+                    if (orends.Length > 0)
                     {
                         Bounds b = orends[0].bounds;
                         for (int i = 1; i < orends.Length; i++) b.Encapsulate(orends[i].bounds);
-                        o.transform.position += new Vector3(0, -b.size.y * 0.35f, 0);
+                        // Seat to the LOWEST terrain across the mesh's actual footprint (its bounds
+                        // centre, not the possibly-offset pivot) and bury the base ~30% of its height,
+                        // so it can never float on the downhill side of a slope.
+                        float cx = b.center.x, cz = b.center.z, ex = b.size.x * 0.5f, ez = b.size.z * 0.5f;
+                        float minH = sampler.HeightAt(cx, cz);
+                        minH = Mathf.Min(minH, sampler.HeightAt(cx - ex, cz - ez));
+                        minH = Mathf.Min(minH, sampler.HeightAt(cx + ex, cz - ez));
+                        minH = Mathf.Min(minH, sampler.HeightAt(cx - ex, cz + ez));
+                        minH = Mathf.Min(minH, sampler.HeightAt(cx + ex, cz + ez));
+                        o.transform.position += new Vector3(0, (minH - b.size.y * 0.30f) - b.min.y, 0);
                     }
                     var omf = o.GetComponentInChildren<MeshFilter>();
                     if (omf != null && omf.GetComponent<Collider>() == null)
