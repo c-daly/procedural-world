@@ -27,6 +27,7 @@ namespace ProceduralWorld
         public Transform playerModel;     // visible character; shown in third person, hidden in first
         public bool thirdPerson = false;
         public float tpDistance = 5f;     // how far the camera sits behind the player in third person
+        public float tpPivotHeight = 1.5f; // chest-height pivot the third-person camera frames
 
         [Header("Terraforming")]
         public float digRadius = 3f;
@@ -39,7 +40,7 @@ namespace ProceduralWorld
         CharacterController cc;
         InfiniteWorld world;
         Animator modelAnim;
-        float pitch;
+        float yaw, pitch;
         float verticalVelocity;
         bool flying;
         float lastSpaceTime = -1f;
@@ -51,10 +52,15 @@ namespace ProceduralWorld
             cc = GetComponent<CharacterController>();
             cc.slopeLimit = slopeLimit;  // the capsule now rests on / is blocked by the terrain collider
             cc.stepOffset = 0.4f;
+            yaw = transform.eulerAngles.y;
             if (cam == null && Camera.main != null) cam = Camera.main.transform;
             if (cam != null) cam.localPosition = new Vector3(0f, eyeHeight, 0f);
             world = FindFirstObjectByType<InfiniteWorld>();
-            if (playerModel != null) modelAnim = playerModel.GetComponentInChildren<Animator>();
+            if (playerModel != null)
+            {
+                modelAnim = playerModel.GetComponentInChildren<Animator>();
+                foreach (var r in playerModel.GetComponentsInChildren<Renderer>()) r.enabled = thirdPerson;
+            }
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
         }
@@ -65,21 +71,33 @@ namespace ProceduralWorld
             var mouse = Mouse.current;
             if (kb == null) return;
 
-            // Look
+            // Look — the mouse drives the camera yaw/pitch; the body is turned separately below.
             if (mouse != null && Cursor.lockState == CursorLockMode.Locked)
             {
                 Vector2 d = mouse.delta.ReadValue() * lookSpeed;
-                transform.Rotate(0f, d.x, 0f);
+                yaw += d.x;
                 pitch = Mathf.Clamp(pitch - d.y, -pitchLimit, pitchLimit);
-                if (cam != null) cam.localEulerAngles = new Vector3(pitch, 0f, 0f);
             }
 
-            // Move input (relative to body yaw only)
+            // Move input — camera-relative (W = away from camera, etc.)
             float ix = (kb.aKey.isPressed ? -1f : 0f) + (kb.dKey.isPressed ? 1f : 0f);
             float iz = (kb.sKey.isPressed ? -1f : 0f) + (kb.wKey.isPressed ? 1f : 0f);
-            Vector3 move = transform.right * ix + transform.forward * iz;
+            Quaternion camYaw = Quaternion.Euler(0f, yaw, 0f);
+            Vector3 move = camYaw * new Vector3(ix, 0f, iz);
             if (move.sqrMagnitude > 1f) move.Normalize();
             float speed = kb.leftShiftKey.isPressed ? sprintSpeed : moveSpeed;
+
+            // Facing: first person locks the body to the camera; third person turns the character
+            // toward the way it's moving, so you actually turn instead of strafing.
+            if (thirdPerson)
+            {
+                if (move.sqrMagnitude > 0.01f)
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(move), 720f * Time.deltaTime);
+            }
+            else
+            {
+                transform.rotation = camYaw;
+            }
 
             // Double-tap Space toggles flight.
             if (kb.spaceKey.wasPressedThisFrame)
@@ -160,10 +178,10 @@ namespace ProceduralWorld
             }
             if (cam != null)
             {
-                cam.localEulerAngles = new Vector3(pitch, 0f, 0f);
+                cam.rotation = Quaternion.Euler(pitch, yaw, 0f);
                 if (thirdPerson)
                 {
-                    Vector3 pivotW = transform.TransformPoint(new Vector3(0f, eyeHeight, 0f));
+                    Vector3 pivotW = transform.position + Vector3.up * tpPivotHeight;  // chest height
                     Vector3 dir = cam.rotation * Vector3.back;           // behind the look direction
                     float dist = tpDistance;
                     if (Physics.Raycast(pivotW, dir, out var camHit, tpDistance) && !camHit.transform.IsChildOf(transform))
@@ -172,7 +190,7 @@ namespace ProceduralWorld
                 }
                 else
                 {
-                    cam.localPosition = new Vector3(0f, eyeHeight, 0f);
+                    cam.position = transform.position + Vector3.up * eyeHeight;
                 }
             }
         }

@@ -190,8 +190,9 @@ MonoBehaviour:
   eyeHeight: 2.6
   cam: {fileID: 330585546}
   playerModel: {fileID: 1578406598}
-  thirdPerson: 0
+  thirdPerson: 1
   tpDistance: 5
+  tpPivotHeight: 1.5
   digRadius: 3
   digSpeed: 14
   digReach: 10
