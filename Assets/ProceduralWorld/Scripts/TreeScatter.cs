@@ -29,7 +29,8 @@ namespace ProceduralWorld
             public Mesh bushMesh;                                // baked store bush
             public Material bushMat;
             public GameObject wolfPrefab;                        // animated animal, instantiated (not combined)
-            public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat || wolfPrefab;
+            public GameObject mountainModel;                     // rocky outcrop mesh placed on high, steep ground
+            public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat || wolfPrefab || mountainModel;
         }
 
         /// <summary>Bake an imported model into one normalised mesh (base at y=0, height 1) + its material.</summary>
@@ -367,6 +368,34 @@ namespace ProceduralWorld
                     w.transform.localRotation = Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0);
                     sampler.SeatOnGround(w.transform);                            // one ground API
                     wolves++;
+                });
+            }
+
+            // Rocky mountain outcrops (Mountain Terrain mesh) on high, steep ground — solid, craggy
+            // geometry the smooth procedural surface lacks; embedded into the slope and collidable.
+            if (mats.mountainModel != null)
+            {
+                int outcrops = 0;
+                Scatter(58f, (p, lx, lz) =>
+                {
+                    if (outcrops >= 2 || p.height < 72f || Slope(lx, lz) < 0.20f) return;
+                    if (rng.NextDouble() > 0.22) return;
+                    var o = Object.Instantiate(mats.mountainModel, root);
+                    o.transform.localPosition = new Vector3(lx, p.height, lz);
+                    o.transform.localRotation = Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0);
+                    o.transform.localScale = Vector3.one * Mathf.Lerp(0.7f, 1.8f, (float)rng.NextDouble());
+                    sampler.SeatOnGround(o.transform);
+                    var orends = o.GetComponentsInChildren<Renderer>();
+                    if (orends.Length > 0)                                        // embed ~35% so the base merges in
+                    {
+                        Bounds b = orends[0].bounds;
+                        for (int i = 1; i < orends.Length; i++) b.Encapsulate(orends[i].bounds);
+                        o.transform.position += new Vector3(0, -b.size.y * 0.35f, 0);
+                    }
+                    var omf = o.GetComponentInChildren<MeshFilter>();
+                    if (omf != null && omf.GetComponent<Collider>() == null)
+                        omf.gameObject.AddComponent<MeshCollider>();
+                    outcrops++;
                 });
             }
 

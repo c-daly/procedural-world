@@ -160,6 +160,9 @@ MonoBehaviour:
   digRadius: 3
   digSpeed: 14
   digReach: 10
+  flyVerticalSpeed: 10
+  flyBoost: 2.4
+  slopeLimit: 55
 --- !u!143 &70840727
 CharacterController:
   m_ObjectHideFlags: 0
@@ -731,15 +734,15 @@ MonoBehaviour:
     coastHeight: 14
     hillScale: 190
     hillHeight: 45
-    mountainHeight: 130
-    ridgeScale: 130
-    ridgeHeight: 55
+    mountainHeight: 255
+    ridgeScale: 68
+    ridgeHeight: 145
     seaLevel: 0.4
     beachHeight: 1.2
     waterDepthScale: 16
     biomeScale: 950
-    mountainScale: 700
-    snowHeight: 78
+    mountainScale: 820
+    snowHeight: 66
     rockSlope: 0.62
   terrainMaterial: {fileID: 2100000, guid: 344d49a3d6646c64abede53ef2891bb3, type: 2}
   propMaterial: {fileID: 2100000, guid: 738b6ef300c59044fae2ae62030566bf, type: 2}
@@ -756,6 +759,7 @@ MonoBehaviour:
   - {fileID: 1654020625963138219, guid: 32a25aaeb263423438ea72cc904f7910, type: 3}
   bushModel: {fileID: 1845186741148988, guid: cf8caeea3d1893e4aaa47bd95d17bb2a, type: 3}
   wolfPrefab: {fileID: 8867960657160430145, guid: 2c201f6401314d44d8ae94ca75376bab, type: 3}
+  mountainModel: {fileID: 3018393105581225436, guid: 9b2e1ea347f77fb4b936e3d12b09c0be, type: 3}
   seaLevelY: 0
   enableTrees: 1
   generateColliders: 1
