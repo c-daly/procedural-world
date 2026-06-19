@@ -166,6 +166,36 @@ namespace ProceduralWorld
             return new Vector3(hl - hr, 2f * e, hd - hu).normalized;
         }
 
+        // ---------- one ground API ----------
+        // Everything that needs to touch the ground (player floor, animals, scattered props,
+        // placed buildings) should go through these instead of re-deriving heights itself.
+
+        /// <summary>Canonical ground query: the world-space surface point and normal at (x,z).</summary>
+        public void GroundAt(float x, float z, out Vector3 point, out Vector3 normal)
+        {
+            float h = HeightAt(x, z);
+            point = new Vector3(x, h, z);
+            normal = NormalAt(x, z);
+        }
+
+        /// <summary>
+        /// Seat an instantiated object so its lowest rendered point rests on the ground at its x/z.
+        /// Optionally tilt it to lie flush with the slope (rocks) — leave off for upright things
+        /// (trees, animals, buildings).
+        /// </summary>
+        public void SeatOnGround(Transform t, bool alignToSlope = false)
+        {
+            GroundAt(t.position.x, t.position.z, out var p, out var n);
+            if (alignToSlope)
+                t.rotation = Quaternion.FromToRotation(Vector3.up, n) * Quaternion.Euler(0f, t.eulerAngles.y, 0f);
+            t.position = new Vector3(t.position.x, p.y, t.position.z);
+            var rends = t.GetComponentsInChildren<Renderer>();
+            if (rends.Length == 0) return;
+            Bounds b = rends[0].bounds;
+            for (int i = 1; i < rends.Length; i++) b.Encapsulate(rends[i].bounds);
+            t.position += new Vector3(0f, p.y - b.min.y, 0f);
+        }
+
         /// <summary>
         /// Spiral outward from <paramref name="from"/> until a pleasant patch of land is found
         /// (above water, not too high), so the player never starts marooned in open ocean.

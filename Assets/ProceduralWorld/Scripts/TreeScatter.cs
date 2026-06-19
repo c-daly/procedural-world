@@ -365,13 +365,7 @@ namespace ProceduralWorld
                     var w = Object.Instantiate(mats.wolfPrefab, root);
                     w.transform.localPosition = new Vector3(lx, p.height, lz);
                     w.transform.localRotation = Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0);
-                    var rends = w.GetComponentsInChildren<Renderer>();
-                    if (rends.Length > 0)                                         // seat feet on the ground
-                    {
-                        Bounds b = rends[0].bounds;
-                        for (int i = 1; i < rends.Length; i++) b.Encapsulate(rends[i].bounds);
-                        w.transform.position += new Vector3(0, p.height - b.min.y, 0);
-                    }
+                    sampler.SeatOnGround(w.transform);                            // one ground API
                     wolves++;
                 });
             }

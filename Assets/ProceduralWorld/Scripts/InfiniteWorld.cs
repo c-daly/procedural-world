@@ -71,9 +71,10 @@ namespace ProceduralWorld
             // values can't override them. (Revert to inspector-driven settings later.)
             settings = new WorldSettings();
 
-            // Player floor is handled by the height function, so terrain colliders aren't
-            // needed for walking and only cause the capsule to snag — skip them.
-            generateColliders = false;
+            // Terrain chunks now carry MeshColliders so models, rigidbodies, raycasts and the
+            // player's capsule physically interact with the ground. The player additionally keeps
+            // a height-function floor (below) as a safety net for chunks that haven't baked yet.
+            generateColliders = true;
 
             sampler = new WorldSampler(settings);
             radius  = Mathf.Max(1, Mathf.CeilToInt(viewDistance / settings.chunkSize));

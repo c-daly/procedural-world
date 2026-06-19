@@ -94,9 +94,12 @@ namespace ProceduralWorld
 
                     if (x < res && z < res)
                     {
+                        // Wound so the surface faces UP — the renderer used Cull Off to hide the old
+                        // inside-out winding, but the MeshCollider needs the solid side up so objects
+                        // and rays don't pass straight through from above.
                         int v = vi;
-                        tris[ti++] = v;            tris[ti++] = v + vpl + 1; tris[ti++] = v + vpl;
-                        tris[ti++] = v + vpl + 1;  tris[ti++] = v;           tris[ti++] = v + 1;
+                        tris[ti++] = v;            tris[ti++] = v + vpl;     tris[ti++] = v + vpl + 1;
+                        tris[ti++] = v + vpl + 1;  tris[ti++] = v + 1;       tris[ti++] = v;
                     }
                 }
             }
