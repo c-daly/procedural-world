@@ -75,10 +75,10 @@ namespace ProceduralWorld
 
             // Bake the imported tree models once for use by the chunk scatter.
             treeMats = new TreeScatter.Mats { prop = propMaterial, grass = grassMaterial };
-            if (oakModel   && TreeScatter.BakeModel(oakModel,   out var om, out var omat)) { treeMats.oakMesh = om;   treeMats.oakMat = omat; }
-            if (pineModel  && TreeScatter.BakeModel(pineModel,  out var pm, out var pmat)) { treeMats.pineMesh = pm;  treeMats.pineMat = pmat; }
-            if (palmModel  && TreeScatter.BakeModel(palmModel,  out var lm, out var lmat)) { treeMats.palmMesh = lm;  treeMats.palmMat = lmat; }
-            if (birchModel && TreeScatter.BakeModel(birchModel, out var bm, out var bmat)) { treeMats.birchMesh = bm; treeMats.birchMat = bmat; }
+            if (oakModel   && TreeScatter.BakeModelMulti(oakModel,   out var ob)) treeMats.oak   = ob;
+            if (pineModel  && TreeScatter.BakeModelMulti(pineModel,  out var pb)) treeMats.pine  = pb;
+            if (palmModel  && TreeScatter.BakeModelMulti(palmModel,  out var lb)) treeMats.palm  = lb;
+            if (birchModel && TreeScatter.BakeModelMulti(birchModel, out var bb)) treeMats.birch = bb;
 
             // Bake store prop prefabs (boulders + bush) for the scatter, if assigned.
             if (rockModels != null && rockModels.Length > 0)

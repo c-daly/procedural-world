@@ -520,10 +520,10 @@ MonoBehaviour:
   propMaterial: {fileID: 2100000, guid: 738b6ef300c59044fae2ae62030566bf, type: 2}
   grassMaterial: {fileID: 2100000, guid: 1d2496ed6c6901b42ba5c88b4d12ce12, type: 2}
   waterMaterial: {fileID: 2100000, guid: 3d1b7c1cdd2f38d499e08e938f66f6ea, type: 2}
-  oakModel: {fileID: 1905605002707554, guid: c5fa94f9ebb29bd478295e8701712698, type: 3}
-  pineModel: {fileID: 6996386398228375342, guid: bcf48f638168fa643b5ed9fd912d595b, type: 3}
-  palmModel: {fileID: 1246221467480138, guid: 47a80870cceb48b408dd661a8f1a7764, type: 3}
-  birchModel: {fileID: 1242553701839910, guid: af8a3b23c35a0794ebbde20b219374b1, type: 3}
+  oakModel: {fileID: 1521319932559390546, guid: 915ac35a5aca31d4c9575633be0f6b82, type: 3}
+  pineModel: {fileID: -8098169881513260187, guid: cfd0609df3ec17e4fb004c951d1e520f, type: 3}
+  palmModel: {fileID: 3140268069909680672, guid: d61c18d95a7535b499c03764f90dc01d, type: 3}
+  birchModel: {fileID: 1521319932559390546, guid: 915ac35a5aca31d4c9575633be0f6b82, type: 3}
   rockModels:
   - {fileID: 2881479668610909691, guid: c67ed6360e72a9848a4bc876f41e5c51, type: 3}
   - {fileID: 7833923683500900003, guid: 11ef6c955fb624a4aaf3b18597db22df, type: 3}

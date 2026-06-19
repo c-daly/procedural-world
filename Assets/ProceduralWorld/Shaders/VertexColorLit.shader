@@ -8,6 +8,7 @@ Shader "ProceduralWorld/VertexColorLit"
         _SandTex ("Sand", 2D)       = "white" {}
         _TundraTex ("Tundra", 2D)   = "white" {}
         _RockTex ("Rock", 2D)       = "grey" {}
+        _RockTex2 ("Rock 2 (blend)", 2D) = "grey" {}
         _SnowTex ("Snow", 2D)       = "white" {}
         _TexScale ("Texture Scale", Float) = 0.18
         _Warp ("UV Warp", Float) = 9
@@ -43,6 +44,7 @@ Shader "ProceduralWorld/VertexColorLit"
             TEXTURE2D(_SandTex);    SAMPLER(sampler_SandTex);
             TEXTURE2D(_TundraTex);  SAMPLER(sampler_TundraTex);
             TEXTURE2D(_RockTex);    SAMPLER(sampler_RockTex);
+            TEXTURE2D(_RockTex2);   SAMPLER(sampler_RockTex2);
             TEXTURE2D(_SnowTex);    SAMPLER(sampler_SnowTex);
             float _TexScale, _Warp, _SnowLine, _RockSlope, _AmbientScale, _BumpStrength;
 
@@ -74,19 +76,25 @@ Shader "ProceduralWorld/VertexColorLit"
                 return OUT;
             }
 
-            float3 TriSample(float s, float3 p, float3 n)
+            float3 TriSample(TEXTURE2D_PARAM(tex, samp), float s, float3 p, float3 n)
             {
-                return SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.zy * s).rgb * n.x
-                     + SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.xz * s).rgb * n.y
-                     + SAMPLE_TEXTURE2D(_RockTex, sampler_RockTex, p.xy * s).rgb * n.z;
+                return SAMPLE_TEXTURE2D(tex, samp, p.zy * s).rgb * n.x
+                     + SAMPLE_TEXTURE2D(tex, samp, p.xz * s).rgb * n.y
+                     + SAMPLE_TEXTURE2D(tex, samp, p.xy * s).rgb * n.z;
             }
             float3 TriRock(float3 p, float3 wn)
             {
                 float3 n = pow(abs(wn), 4.0); n /= (n.x + n.y + n.z + 1e-4);
-                // Blend two very different tiling scales so the rock face doesn't read as an
-                // obviously repeating texture on big cliffs.
                 float s = _TexScale * 0.5;
-                return TriSample(s, p, n) * 0.6 + TriSample(s * 0.34, p, n) * 0.4;
+                // Primary rock, sampled at two scales to soften its own repeat.
+                float3 a = TriSample(TEXTURE2D_ARGS(_RockTex, sampler_RockTex), s, p, n) * 0.6
+                         + TriSample(TEXTURE2D_ARGS(_RockTex, sampler_RockTex), s * 0.34, p, n) * 0.4;
+                // A second, different rock texture.
+                float3 b = TriSample(TEXTURE2D_ARGS(_RockTex2, sampler_RockTex2), s * 0.78, p, n);
+                // Large-scale noise makes the two rock types meander across the cliff, so the
+                // eye never locks onto a single repeating tile.
+                float mask = smoothstep(0.32, 0.68, vnoise(p.xz * 0.006) * 0.6 + vnoise(p.zy * 0.013) * 0.4);
+                return lerp(a, b, mask);
             }
 
             half4 frag (Varyings IN) : SV_Target

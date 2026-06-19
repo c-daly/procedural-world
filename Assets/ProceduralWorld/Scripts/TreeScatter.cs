@@ -11,16 +11,24 @@ namespace ProceduralWorld
     /// </summary>
     public static class TreeScatter
     {
+        /// <summary>One tree species, baked to normalised (base y=0, height 1) parts — one combined
+        /// mesh per material so multi-material store trees (bark + alpha-cut leaves) render correctly.</summary>
+        public struct BakedTree
+        {
+            public Mesh[] meshes;
+            public Material[] mats;
+            public bool Valid => meshes != null && meshes.Length > 0;
+        }
+
         public struct Mats
         {
             public Material prop, grass;                          // procedural props + grass billboards
-            public Mesh oakMesh, pineMesh, palmMesh, birchMesh;  // baked, normalised (base y=0, height 1)
-            public Material oakMat, pineMat, palmMat, birchMat;
+            public BakedTree oak, pine, palm, birch;             // baked tree species (multi-material capable)
             public Mesh[] rockMeshes;                            // baked store boulders (random variant per instance)
             public Material rockMat;
             public Mesh bushMesh;                                // baked store bush
             public Material bushMat;
-            public bool Any => prop || grass || oakMesh || pineMesh || palmMesh || birchMesh || rockMat || bushMat;
+            public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat;
         }
 
         /// <summary>Bake an imported model into one normalised mesh (base at y=0, height 1) + its material.</summary>
@@ -76,6 +84,77 @@ namespace ProceduralWorld
             mesh.vertices = verts;
             mesh.RecalculateBounds();
             return mat != null;
+        }
+
+        /// <summary>Bake an imported model into one normalised mesh PER MATERIAL (base y=0, height 1),
+        /// keeping bark/leaf/etc. on their own materials so multi-material trees render correctly.
+        /// LOD0 only; all parts share one normalisation so they stay aligned.</summary>
+        public static bool BakeModelMulti(GameObject model, out BakedTree baked)
+        {
+            baked = default;
+            if (model == null) return false;
+            var inst = Object.Instantiate(model);
+            inst.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            inst.transform.localScale = Vector3.one;
+
+            HashSet<Renderer> lod0 = null;
+            var lodGroup = inst.GetComponentInChildren<LODGroup>();
+            if (lodGroup != null)
+            {
+                var lods = lodGroup.GetLODs();
+                if (lods.Length > 0 && lods[0].renderers != null)
+                {
+                    lod0 = new HashSet<Renderer>();
+                    foreach (var r in lods[0].renderers) if (r != null) lod0.Add(r);
+                }
+            }
+
+            // Group every sub-mesh by its material.
+            var byMat = new Dictionary<Material, List<CombineInstance>>();
+            var order = new List<Material>();
+            foreach (var mf in inst.GetComponentsInChildren<MeshFilter>())
+            {
+                if (mf.sharedMesh == null) continue;
+                var mr = mf.GetComponent<MeshRenderer>();
+                if (mr == null) continue;
+                if (lod0 != null && !lod0.Contains(mr)) continue;
+                var sm = mr.sharedMaterials;
+                var src = mf.sharedMesh;
+                var mtx = inst.transform.worldToLocalMatrix * mf.transform.localToWorldMatrix;
+                for (int s = 0; s < src.subMeshCount; s++)
+                {
+                    Material mat = (sm != null && s < sm.Length) ? sm[s] : (sm != null && sm.Length > 0 ? sm[0] : null);
+                    if (mat == null) continue;
+                    if (!byMat.TryGetValue(mat, out var lst)) { lst = new List<CombineInstance>(); byMat[mat] = lst; order.Add(mat); }
+                    lst.Add(new CombineInstance { mesh = src, subMeshIndex = s, transform = mtx });
+                }
+            }
+            Object.DestroyImmediate(inst);
+            if (order.Count == 0) return false;
+
+            var meshes = new List<Mesh>(); var mats = new List<Material>();
+            foreach (var mat in order)
+            {
+                var m = new Mesh { indexFormat = IndexFormat.UInt32 };
+                m.CombineMeshes(byMat[mat].ToArray(), true, true);
+                meshes.Add(m); mats.Add(mat);
+            }
+
+            // Normalise every part by the whole tree's bounds so they stay aligned (base y=0, height 1).
+            Bounds total = meshes[0].bounds;
+            for (int i = 1; i < meshes.Count; i++) total.Encapsulate(meshes[i].bounds);
+            float h = Mathf.Max(total.size.y, 0.001f);
+            var off = new Vector3(total.center.x, total.min.y, total.center.z);
+            foreach (var m in meshes)
+            {
+                var verts = m.vertices;
+                for (int i = 0; i < verts.Length; i++) verts[i] = (verts[i] - off) / h;
+                m.vertices = verts;
+                m.RecalculateBounds();
+            }
+
+            baked = new BakedTree { meshes = meshes.ToArray(), mats = mats.ToArray() };
+            return true;
         }
 
         // ---------- procedural prop meshes ----------
@@ -166,9 +245,9 @@ namespace ProceduralWorld
             float ox = coord.x * s.chunkSize, oz = coord.y * s.chunkSize;
 
             var props = new List<CombineInstance>(); var grass = new List<CombineInstance>();
-            var oak = new List<CombineInstance>(); var pine = new List<CombineInstance>();
-            var palm = new List<CombineInstance>(); var birch = new List<CombineInstance>();
             var rocks = new List<CombineInstance>(); var bushes = new List<CombineInstance>();
+            var treeByMat = new Dictionary<Material, List<CombineInstance>>();
+            int treeCount = 0;
 
             void Scatter(float step, System.Action<WorldSample, float, float> place)
             {
@@ -194,26 +273,39 @@ namespace ProceduralWorld
                 return new() { mesh = m, transform = Matrix4x4.TRS(new Vector3(lx, worldY - sink * scale, lz), rot, Vector3.one * scale) };
             }
 
-            // Trees (real models, normalised to height 1).
-            if (mats.oakMesh || mats.pineMesh || mats.palmMesh)
+            // Trees (real models, normalised to height 1; combined per material per chunk so
+            // multi-material species like the beech bake correctly).
+            void PlaceTree(BakedTree bt, float lx, float y, float lz, float scale)
+            {
+                var mtx = Matrix4x4.TRS(new Vector3(lx, y, lz), Quaternion.Euler(0, (float)rng.NextDouble() * 360f, 0), Vector3.one * scale);
+                for (int i = 0; i < bt.meshes.Length; i++)
+                {
+                    var mat = bt.mats[i]; if (mat == null || bt.meshes[i] == null) continue;
+                    if (!treeByMat.TryGetValue(mat, out var lst)) { lst = new List<CombineInstance>(); treeByMat[mat] = lst; }
+                    lst.Add(new CombineInstance { mesh = bt.meshes[i], transform = mtx });
+                }
+                treeCount++;
+            }
+
+            if (mats.oak.Valid || mats.pine.Valid || mats.palm.Valid || mats.birch.Valid)
             Scatter(10f, (p, lx, lz) =>
             {
-                if (p.height < 2.5f || p.height > 68f || Slope(lx, lz) > 0.42f) return;
+                if (treeCount >= 480 || p.height < 2.5f || p.height > 68f || Slope(lx, lz) > 0.42f) return;
                 float forest = Noise(lx, lz, 240f, 9000f);
                 float t = p.temperature, m = p.moisture;
-                List<CombineInstance> list; Mesh mesh; float lo, hi, prob;
-                if (t < 0.34f)      { list = pine; mesh = mats.pineMesh; lo = 8; hi = 14; prob = m * 0.9f * forest; }
+                BakedTree bt; float lo, hi, prob;
+                if (t < 0.34f)      { bt = mats.pine; lo = 8; hi = 14; prob = m * 0.9f * forest; }
                 else if (t < 0.66f) {
-                    if (p.height > 46f)        { list = pine;  mesh = mats.pineMesh;  lo = 8; hi = 14; }
-                    else if (mats.birchMesh && Noise(lx, lz, 120f, 500f) > 0.6f) { list = birch; mesh = mats.birchMesh; lo = 7; hi = 11; }
-                    else if (mats.oakMesh)     { list = oak;   mesh = mats.oakMesh;   lo = 7; hi = 11; }
-                    else                       { list = pine;  mesh = mats.pineMesh;  lo = 8; hi = 14; } // fallback
+                    if (p.height > 46f)        { bt = mats.pine; lo = 8; hi = 14; }
+                    else if (mats.birch.Valid && Noise(lx, lz, 120f, 500f) > 0.6f) { bt = mats.birch; lo = 7; hi = 11; }
+                    else if (mats.oak.Valid)   { bt = mats.oak;  lo = 7; hi = 11; }
+                    else                       { bt = mats.pine; lo = 8; hi = 14; }
                     prob = (m > 0.4f ? 0.95f : 0.3f) * forest;
                 }
-                else if (m > 0.5f)  { list = palm; mesh = mats.palmMesh; lo = 7; hi = 11; prob = m * 0.7f * forest; }
+                else if (m > 0.5f)  { bt = mats.palm; lo = 7; hi = 11; prob = m * 0.7f * forest; }
                 else return;
-                if (mesh == null || list.Count >= 220 || rng.NextDouble() > Mathf.Clamp01(prob) * 0.8f) return;
-                list.Add(T(mesh, lx, p.height - 0.2f, lz, Mathf.Lerp(lo, hi, (float)rng.NextDouble())));
+                if (!bt.Valid || rng.NextDouble() > Mathf.Clamp01(prob) * 0.8f) return;
+                PlaceTree(bt, lx, p.height - 0.2f, lz, Mathf.Lerp(lo, hi, (float)rng.NextDouble()));
             });
 
             // Cacti (hot, dry)
@@ -259,10 +351,7 @@ namespace ProceduralWorld
                 grass.Add(T(GrassMesh, lx, p.height - 0.05f, lz, Mathf.Lerp(0.6f, 1.3f, (float)rng.NextDouble())));
             });
 
-            MakeChild(root, "Oak", oak, mats.oakMat);
-            MakeChild(root, "Pine", pine, mats.pineMat);
-            MakeChild(root, "Palm", palm, mats.palmMat);
-            MakeChild(root, "Birch", birch, mats.birchMat);
+            foreach (var kv in treeByMat) MakeChild(root, kv.Key.name, kv.Value, kv.Key);
             MakeChild(root, "Props", props, mats.prop);
             MakeChild(root, "Rocks", rocks, mats.rockMat);
             MakeChild(root, "Bushes", bushes, mats.bushMat);
