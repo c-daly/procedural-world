@@ -12,5 +12,5 @@ EditorBuildSettings:
     path: Assets/Scenes/Demo.unity
     guid: 23d8661265deed742959416ea58475f7
   m_configObjects:
+    com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 57aa1a4c82454616bed26f7b365eb456, type: 3}
-  m_UseUCBPForAssetBundles: 0

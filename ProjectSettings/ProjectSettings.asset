@@ -4,7 +4,7 @@
 PlayerSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 29
-  productGUID: 00000000000000000000000000000000
+  productGUID: d8639b90a11d9b448b7b85e9ecfd01c5
   AndroidProfiler: 0
   AndroidFilterTouchesWhenObscured: 0
   AndroidEnableSustainedPerformanceMode: 0
@@ -884,7 +884,7 @@ PlayerSettings:
   webEnableSubmoduleStrippingCompatibility: 0
   scriptingDefineSymbols:
     Nintendo Switch: UNITY_SWITCH_FIXED_MAX_QUEUED_FRAMES
-    Standalone: 
+    Standalone: APP_UI_EDITOR_ONLY;SENTIS_ANALYTICS_ENABLED
   additionalCompilerArguments: {}
   platformArchitecture: {}
   scriptingBackend:
@@ -1003,7 +1003,7 @@ PlayerSettings:
   cloudProjectId: 3618298d-a0e2-40e9-8c32-149bec5e8d4c
   framebufferDepthMemorylessMode: 0
   qualitySettingsNames: []
-  projectName: 
+  projectName: game prototype
   organizationId: chris_unity453-09f3d21a-da3c-413d-9a09-7ec4e3b72928
   cloudEnabled: 0
   legacyClampBlendShapeWeights: 0
