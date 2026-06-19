@@ -28,12 +28,31 @@ namespace ProceduralWorld
             inst.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             inst.transform.localScale = Vector3.one;
 
+            // Imported store prefabs (e.g. Fantasy Kingdom trees/bushes) ship as LODGroups:
+            // several LOD meshes plus a billboard, all overlapping in space. Bake only the
+            // highest-detail LOD0 renderers — otherwise every LOD stacks into one bloated mesh.
+            // LOD0 of these assets uses a single atlas material, so the single-material combine
+            // below stays correct.
+            HashSet<Renderer> lod0 = null;
+            var lodGroup = inst.GetComponentInChildren<LODGroup>();
+            if (lodGroup != null)
+            {
+                var lods = lodGroup.GetLODs();
+                if (lods.Length > 0 && lods[0].renderers != null)
+                {
+                    lod0 = new HashSet<Renderer>();
+                    foreach (var r in lods[0].renderers) if (r != null) lod0.Add(r);
+                }
+            }
+
             var combines = new List<CombineInstance>();
             foreach (var mf in inst.GetComponentsInChildren<MeshFilter>())
             {
                 if (mf.sharedMesh == null) continue;
                 var mr = mf.GetComponent<MeshRenderer>();
-                if (mr != null && mat == null) mat = mr.sharedMaterial;
+                if (mr == null) continue;
+                if (lod0 != null && !lod0.Contains(mr)) continue;   // skip lower LODs + billboard
+                if (mat == null) mat = mr.sharedMaterial;
                 combines.Add(new CombineInstance
                 {
                     mesh = mf.sharedMesh,

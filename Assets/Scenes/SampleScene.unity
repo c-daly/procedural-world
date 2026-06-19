@@ -15,9 +15,9 @@ RenderSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 10
   m_Fog: 1
-  m_FogColor: {r: 0.74, g: 0.81, b: 0.88, a: 1}
-  m_FogMode: 3
-  m_FogDensity: 0.0009
+  m_FogColor: {r: 0.62, g: 0.72, b: 0.82, a: 1}
+  m_FogMode: 2
+  m_FogDensity: 0.0035
   m_LinearFogStart: 0
   m_LinearFogEnd: 300
   m_AmbientSkyColor: {r: 0.212, g: 0.227, b: 0.259, a: 1}
@@ -260,7 +260,7 @@ Camera:
     width: 1
     height: 1
   near clip plane: 0.3
-  far clip plane: 1200
+  far clip plane: 720
   field of view: 60
   orthographic: 0
   orthographic size: 5
@@ -520,10 +520,10 @@ MonoBehaviour:
   propMaterial: {fileID: 2100000, guid: 738b6ef300c59044fae2ae62030566bf, type: 2}
   grassMaterial: {fileID: 2100000, guid: 1d2496ed6c6901b42ba5c88b4d12ce12, type: 2}
   waterMaterial: {fileID: 2100000, guid: 3d1b7c1cdd2f38d499e08e938f66f6ea, type: 2}
-  oakModel: {fileID: 0}
-  pineModel: {fileID: -8098169881513260187, guid: a6a13c6ce49cbbd45a683732c7cb192f, type: 3}
-  palmModel: {fileID: -8098169881513260187, guid: cdf981f605783c7408e36f15fb640e7d, type: 3}
-  birchModel: {fileID: 0}
+  oakModel: {fileID: 1905605002707554, guid: c5fa94f9ebb29bd478295e8701712698, type: 3}
+  pineModel: {fileID: 6996386398228375342, guid: bcf48f638168fa643b5ed9fd912d595b, type: 3}
+  palmModel: {fileID: 1246221467480138, guid: 47a80870cceb48b408dd661a8f1a7764, type: 3}
+  birchModel: {fileID: 1242553701839910, guid: af8a3b23c35a0794ebbde20b219374b1, type: 3}
   seaLevelY: 0
   enableTrees: 1
   generateColliders: 1
