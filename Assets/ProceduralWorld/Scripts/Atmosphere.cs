@@ -37,6 +37,8 @@ namespace ProceduralWorld
         Material skybox;
         float targetCloud, targetRain, weatherTimer, weatherRng = 0.123f;
         float worldTimeDays;
+        public float WorldDays => worldTimeDays;   // for HUD / stats
+        public Vector2 Wind => windWorld;
         Vector2 windWorld;
         float climateTemp = 0.5f, sunHeight;
         public float CurrentTemperature { get; private set; } = 0.5f;   // felt temp (climate + day/night + weather)
