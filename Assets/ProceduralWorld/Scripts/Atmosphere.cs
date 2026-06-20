@@ -28,8 +28,13 @@ namespace ProceduralWorld
         Transform player;
         ParticleSystem rainPS;
         ParticleSystem.EmissionModule rainEmit;
+        ParticleSystem.VelocityOverLifetimeModule rainVel;
         Material skybox;
         float targetCloud, targetRain, weatherTimer, weatherRng = 0.123f;
+        float worldTimeDays;
+        Vector2 windWorld;
+        float climateTemp = 0.5f, sunHeight;
+        public float CurrentTemperature { get; private set; } = 0.5f;   // felt temp (climate + day/night + weather)
         LineRenderer bolt;
         float flash, strikeTimer = 8f, boltShow;
         WorldSampler sampler;
@@ -90,6 +95,7 @@ namespace ProceduralWorld
             vel.enabled = true;
             vel.space = ParticleSystemSimulationSpace.World;
             vel.y = new ParticleSystem.MinMaxCurve(-30f);
+            rainVel = vel;                           // x/z driven by wind each frame
 
             rainEmit = rainPS.emission;
             rainEmit.rateOverTime = 0f;
@@ -109,15 +115,36 @@ namespace ProceduralWorld
             bool fast = kb != null && kb.tKey.isPressed;
             if (autoAdvance) timeOfDay = Mathf.Repeat(timeOfDay + dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f), 1f);
 
-            // Weather: ease toward a target, occasionally pick a new one (or G to advance now).
-            if (kb != null && kb.gKey.wasPressedThisFrame) NextWeatherTarget();
-            if (autoWeather && (weatherTimer -= dt) <= 0f) NextWeatherTarget();
-            cloudiness = Mathf.MoveTowards(cloudiness, targetCloud, dt * 0.08f);
-            rain = Mathf.MoveTowards(rain, targetRain, dt * 0.10f);
+            // Weather EMERGES from the climate (humidity + drifting pressure) at the player's spot; it's
+            // only held manually when autoWeather is off (for testing).
+            worldTimeDays += dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f);
+            if (autoWeather && sampler != null && player != null)
+            {
+                var w = sampler.WeatherAt(player.position.x, player.position.z, worldTimeDays);
+                targetCloud = w.cloud; targetRain = w.rain; windWorld = w.wind; climateTemp = w.temperature;
+            }
+            cloudiness = Mathf.MoveTowards(cloudiness, targetCloud, dt * 0.12f);
+            rain = Mathf.MoveTowards(rain, targetRain, dt * 0.15f);
 
             ApplySkyAndLight();
             ApplyRain();
             ApplyLightning(dt);
+
+            // Felt temperature: climate baseline + a day/night swing (damped under cloud) - cooling from
+            // cloud cover and rain. Separate from the biome climate so biomes stay stable.
+            float diurnal = sunHeight * 0.12f * Mathf.Lerp(1f, 0.4f, cloudiness);
+            CurrentTemperature = Mathf.Clamp01(climateTemp + diurnal - (cloudiness * 0.04f + rain * 0.09f));
+        }
+
+        /// <summary>Testing: jump the weather clock to a given day so a chosen front is overhead.</summary>
+        public void DebugWeatherAt(Vector3 pos, float days)
+        {
+            worldTimeDays = days;
+            if (sampler == null) return;
+            var w = sampler.WeatherAt(pos.x, pos.z, days);
+            targetCloud = cloudiness = w.cloud;
+            targetRain = rain = w.rain;
+            windWorld = w.wind; climateTemp = w.temperature;
         }
 
         /// <summary>Set the weather target (and optionally snap to it). Pauses auto-weather briefly.</summary>
@@ -146,6 +173,7 @@ namespace ProceduralWorld
             float pitch = timeOfDay * 360f - 90f;                 // .25->0 (sunrise), .5->90 (noon), .75->180 (sunset)
             sun.transform.rotation = Quaternion.Euler(pitch, sunYaw, 0f);
             float h = Mathf.Sin(pitch * Mathf.Deg2Rad);           // sun height: 1 noon, 0 horizon, <0 night
+            sunHeight = h;
             float day = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-0.08f, 0.22f, h));   // 0 night .. 1 day
             float clear = 1f - cloudiness * 0.75f;
 
@@ -190,8 +218,10 @@ namespace ProceduralWorld
         {
             if (rainPS == null) return;
             if (player != null)
-                rainPS.transform.position = player.position + new Vector3(0f, 24f, 3f);
+                rainPS.transform.position = player.position + new Vector3(-windWorld.x * 0.25f, 24f, -windWorld.y * 0.25f);
             rainEmit.rateOverTime = rain * 4500f;
+            rainVel.x = new ParticleSystem.MinMaxCurve(windWorld.x * 0.6f);   // rain slants with the wind
+            rainVel.z = new ParticleSystem.MinMaxCurve(windWorld.y * 0.6f);
         }
 
         void ApplyLightning(float dt)

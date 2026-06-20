@@ -52,6 +52,12 @@ namespace ProceduralWorld
         public float poleDistance = 8000f;   // equator-to-pole distance; climate LOOPS past poles (no edge)
         [Range(0f, 1f)] public float latitudeWeight = 0.8f;  // latitude vs noise share of temperature
 
+        [Header("Weather")]
+        public float frontScale  = 5000f;    // size of drifting pressure systems (highs/lows)
+        public float frontDrift  = 9000f;    // units the fronts drift per game-day (prevailing wind)
+        public float windStrength = 14000f;  // wind speed scale from the pressure gradient
+        public Vector2 prevailingWind = new Vector2(1f, 0.2f);  // steady wind that casts rain shadows
+
         [Header("Surface")]
         public float snowHeight = 66f;   // world-height snow line (lower where cold)
         [Range(0f, 1f)] public float rockSlope = 0.62f;
@@ -68,6 +74,14 @@ namespace ProceduralWorld
         public float waterLevel;   // world-Y of the water surface (0 = sea, higher = inland lake)
     }
 
+    /// <summary>Local weather derived from the climate values at a point and time.</summary>
+    public struct Weather
+    {
+        public float temperature, humidity, pressure;  // negative pressure = a low (stormy)
+        public float cloud, rain;                       // 0..1
+        public Vector2 wind;                            // world-space wind on the xz plane
+    }
+
     /// <summary>
     /// Stateless (per-seed) world function. Everything is derived from world coordinates,
     /// so any chunk can be generated independently and still match its neighbours exactly.
@@ -75,7 +89,7 @@ namespace ProceduralWorld
     public class WorldSampler
     {
         readonly WorldSettings s;
-        readonly int elevSeed, tempSeed, moistSeed, mtnSeed, hillSeed;
+        readonly int elevSeed, tempSeed, moistSeed, mtnSeed, hillSeed, frontSeed;
 
         public WorldSettings Settings => s;
 
@@ -89,6 +103,7 @@ namespace ProceduralWorld
             moistSeed = Seed();
             mtnSeed   = Seed();
             hillSeed  = Seed();
+            frontSeed = Seed();
         }
 
         // GLSL-style smoothstep: maps x in [edge0,edge1] to a smooth 0..1.
@@ -247,6 +262,81 @@ namespace ProceduralWorld
         }
 
         public float HeightAt(float x, float z) => Sample(x, z).height;
+
+        // ---------- climate / weather ----------
+        // Emergent weather: humidity (moisture + evaporation off water) and a drifting pressure field
+        // (fronts that move with time, plus a thermal low over warm latitudes) combine into clouds,
+        // rain and wind. Cheap enough to query per-frame at the player.
+
+        float Humidity(float x, float z, in WorldSample sm)
+        {
+            if (sm.isWater) return 0.92f;
+            float coast = 0f;
+            for (int i = 0; i < 6; i++)
+            {
+                float a = i * 1.0471976f;
+                if (Sample(x + Mathf.Cos(a) * 90f, z + Mathf.Sin(a) * 90f).isWater) coast += 1f / 6f;
+            }
+            float h = Mathf.Clamp01(sm.moisture * 0.7f + coast * 0.7f);
+            h = Mathf.Clamp01(h * Mathf.Lerp(0.65f, 1.1f, sm.temperature));   // warm air carries more
+
+            // Orographic effect: tall terrain UPWIND (of the steady PREVAILING wind, so shadows are
+            // coherent) wrings the moisture out — a dry rain-shadow on the lee side — while rising into
+            // the wind (a windward slope) squeezes out extra rain.
+            Vector2 dir = s.prevailingWind.sqrMagnitude > 0.0001f ? s.prevailingWind.normalized : new Vector2(1f, 0f);
+            float barrier = 0f, nearUpwind = sm.height;
+            for (int i = 1; i <= 6; i++)
+            {
+                float d = i * 220f;
+                float uh = HeightAt(x - dir.x * d, z - dir.y * d);
+                barrier = Mathf.Max(barrier, uh - sm.height);
+                if (i <= 2) nearUpwind = Mathf.Min(nearUpwind, uh);
+            }
+            float shadow  = Mathf.Clamp01(barrier / 130f);                  // dry, leeward of a barrier
+            float upslope = Mathf.Clamp01((sm.height - nearUpwind) / 90f);  // wet, climbing into the wind
+            return Mathf.Clamp01(h * (1f - shadow * 0.75f) + upslope * 0.35f);
+        }
+
+        float Pressure(float x, float z, float temp, float timeDays)
+        {
+            float drift  = timeDays * s.frontDrift;                            // fronts march downwind over time
+            float fronts = FBM(x - drift, z, s.frontScale, 3, frontSeed) * 2.4f; // deepen the highs/lows
+            float thermal = -(temp - 0.5f) * 0.3f;                             // warm latitudes run a touch low
+            return fronts + thermal;                                           // negative = low (stormy)
+        }
+
+        Vector2 Wind(float x, float z, float timeDays)
+        {
+            const float e = 60f;
+            float drift = timeDays * s.frontDrift;
+            float pxm = FBM(x - e - drift, z, s.frontScale, 3, frontSeed);
+            float pxp = FBM(x + e - drift, z, s.frontScale, 3, frontSeed);
+            float pzm = FBM(x - drift, z - e, s.frontScale, 3, frontSeed);
+            float pzp = FBM(x - drift, z + e, s.frontScale, 3, frontSeed);
+            // wind blows from high to low pressure (-gradient), rotated slightly for a swirling feel
+            Vector2 g = new Vector2(pxp - pxm, pzp - pzm) / (2f * e);
+            Vector2 w = new Vector2(-g.x, -g.y) * (s.windStrength * 2.4f);
+            return new Vector2(w.x - w.y * 0.3f, w.y + w.x * 0.3f);
+        }
+
+        /// <summary>Local weather at a point and game-time (days), derived from the climate values.</summary>
+        public Weather WeatherAt(float x, float z, float timeDays)
+        {
+            var sm = Sample(x, z);
+            Vector2 wind = Wind(x, z, timeDays);
+            float humidity = Humidity(x, z, sm);
+            float pressure = Pressure(x, z, sm.temperature, timeDays);
+            float lowP = Mathf.Clamp01(-pressure * 1.2f);   // 0 high-pressure .. 1 deep low
+            float wet  = lowP * humidity;
+            Weather w;
+            w.temperature = sm.temperature;
+            w.humidity = humidity;
+            w.pressure = pressure;
+            w.cloud = Mathf.Clamp01(wet * 2.4f);
+            w.rain  = Mathf.Clamp01((wet - 0.22f) * 3.0f);
+            w.wind  = wind;
+            return w;
+        }
 
         public float SlopeAt(float x, float z)
         {
