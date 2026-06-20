@@ -564,8 +564,8 @@ MonoBehaviour:
     chunkSize: 120
     resolution: 64
     maxHeight: 150
-    elevationScale: 1300
-    elevationOctaves: 3
+    elevationScale: 7000
+    elevationOctaves: 2
     persistence: 0.5
     lacunarity: 2
     coastHeight: 14
@@ -574,7 +574,7 @@ MonoBehaviour:
     mountainHeight: 255
     ridgeScale: 68
     ridgeHeight: 145
-    seaLevel: 0.4
+    seaLevel: 0.46
     beachHeight: 1.2
     waterDepthScale: 22
     lakeScale: 520

@@ -17,8 +17,8 @@ namespace ProceduralWorld
 
         [Header("Elevation")]
         public float maxHeight = 150f;       // reference height used for snow/temperature falloff
-        public float elevationScale = 1300f; // continent (land vs sea) feature size
-        [Range(1, 8)] public int elevationOctaves = 3;
+        public float elevationScale = 7000f; // continent feature size; LARGE forces real ocean basins (not scattered ponds)
+        [Range(1, 8)] public int elevationOctaves = 2;
         [Range(0f, 1f)] public float persistence = 0.5f;
         public float lacunarity = 2f;
 
@@ -31,7 +31,7 @@ namespace ProceduralWorld
         public float ridgeHeight = 145f;     // height of sharp mountain ridges
 
         [Header("Sea")]
-        [Range(0f, 1f)] public float seaLevel = 0.40f; // continent value below which is water
+        [Range(0f, 1f)] public float seaLevel = 0.46f; // continent value below which is water (ocean fraction)
         public float beachHeight = 1.2f;
         public float waterDepthScale = 22f; // how deep sea basins carve below sea level
 
