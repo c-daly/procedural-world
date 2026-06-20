@@ -324,7 +324,7 @@ namespace ProceduralWorld
             if (mats.prop)
             Scatter(11f, (p, lx, lz) => {
                 if (p.height < 2.5f || p.height > 50f || Slope(lx, lz) > 0.38f) return;
-                if (!(p.temperature > 0.62f && p.moisture < 0.32f) || rng.NextDouble() > 0.14) return;
+                if (!(p.temperature > 0.62f && p.moisture < 0.32f && p.height < 40f) || rng.NextDouble() > 0.14) return;  // hot LOWLAND desert only
                 props.Add(T(CactusMesh, lx, p.height - 0.1f, lz, Mathf.Lerp(2f, 4f, (float)rng.NextDouble())));
             });
             // Dead shrubs (cold, dry)

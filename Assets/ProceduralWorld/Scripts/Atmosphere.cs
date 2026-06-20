@@ -125,15 +125,22 @@ namespace ProceduralWorld
             var ps = go.AddComponent<ParticleSystem>();
             var main = ps.main;
             main.loop = true; main.startLifetime = 70f; main.startSpeed = 0f;
-            main.startSize = new ParticleSystem.MinMaxCurve(240f, 540f);
-            main.startColor = new Color(1f, 1f, 1f, 0.6f);
-            main.gravityModifier = 0f; main.maxParticles = 60;
+            main.startSize = new ParticleSystem.MinMaxCurve(70f, 360f);   // varied: wisps to fat cumulus
+            main.startColor = new Color(1f, 1f, 1f, 0.92f);               // solid, not a faint wash
+            main.gravityModifier = 0f; main.maxParticles = 70;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.startRotation = new ParticleSystem.MinMaxCurve(0f, 6.283f);
 
-            var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Box; sh.scale = new Vector3(2600f, 90f, 2600f);
-            var vel = ps.velocityOverLifetime; vel.enabled = true; vel.space = ParticleSystemSimulationSpace.World; vel.x = new ParticleSystem.MinMaxCurve(8f);
+            var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Box; sh.scale = new Vector3(2800f, 360f, 2800f);  // spread over altitude, not a flat sheet
+            var vel = ps.velocityOverLifetime; vel.enabled = true; vel.space = ParticleSystemSimulationSpace.World;
             var em = ps.emission; em.rateOverTime = 12f;
+
+            var col = ps.colorOverLifetime; col.enabled = true;   // form, hold, then evaporate
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.18f), new GradientAlphaKey(1f, 0.62f), new GradientAlphaKey(0f, 1f) });
+            col.color = grad;
 
             var rend = go.GetComponent<ParticleSystemRenderer>();
             rend.renderMode = ParticleSystemRenderMode.Billboard;
@@ -277,7 +284,13 @@ namespace ProceduralWorld
 
         void ApplyRain()
         {
-            if (cloudGO != null && player != null) cloudGO.transform.position = player.position + new Vector3(0f, 240f, 0f);
+            if (cloudGO != null && player != null)
+            {
+                cloudGO.transform.position = player.position + new Vector3(0f, 240f, 0f);
+                var cv = cloudGO.GetComponent<ParticleSystem>().velocityOverLifetime;   // fresh module (survives hot-reload)
+                cv.x = new ParticleSystem.MinMaxCurve(windWorld.x * 2.5f);              // clouds ride the real wind
+                cv.z = new ParticleSystem.MinMaxCurve(windWorld.y * 2.5f);
+            }
             if (rainPS == null) return;
             if (player != null)
                 rainPS.transform.position = player.position + new Vector3(-windWorld.x * 0.25f, 24f, -windWorld.y * 0.25f);

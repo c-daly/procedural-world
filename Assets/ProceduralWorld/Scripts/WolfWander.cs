@@ -64,6 +64,7 @@ namespace ProceduralWorld
             }
             if (timer <= 0f) Repick();
 
+            if (sampler == null) { var iw = FindFirstObjectByType<InfiniteWorld>(); if (iw != null) sampler = iw.Sampler; if (sampler == null) return; }
             var p = transform.position;
             p.y = sampler.HeightAt(p.x, p.z) + footOffset;
             transform.position = p;
