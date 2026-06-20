@@ -44,6 +44,14 @@ namespace ProceduralWorld
         public float biomeScale = 950f;     // temperature / moisture feature size
         public float mountainScale = 820f;  // mountain-range feature size
 
+        [Header("Planet")]
+        public float worldSize = 32000f;     // the world wraps (tiles) every this many units, both axes
+
+        [Header("Climate")]
+        public float equatorZ = 0f;          // world-Z of the equator
+        public float poleDistance = 8000f;   // equator-to-pole distance; climate LOOPS past poles (no edge)
+        [Range(0f, 1f)] public float latitudeWeight = 0.8f;  // latitude vs noise share of temperature
+
         [Header("Surface")]
         public float snowHeight = 66f;   // world-height snow line (lower where cold)
         [Range(0f, 1f)] public float rockSlope = 0.62f;
@@ -67,7 +75,7 @@ namespace ProceduralWorld
     public class WorldSampler
     {
         readonly WorldSettings s;
-        readonly Vector2 elevOff, tempOff, moistOff, mtnOff, hillOff, lakeOff;
+        readonly int elevSeed, tempSeed, moistSeed, mtnSeed, hillSeed;
 
         public WorldSettings Settings => s;
 
@@ -75,13 +83,12 @@ namespace ProceduralWorld
         {
             s = settings;
             var rng = new System.Random(s.seed);
-            Vector2 Off() => new Vector2(rng.Next(-10000, 10000), rng.Next(-10000, 10000));
-            elevOff  = Off();
-            tempOff  = Off();
-            moistOff = Off();
-            mtnOff   = Off();
-            hillOff  = Off();
-            lakeOff  = Off();
+            int Seed() => rng.Next(1, 1000000);
+            elevSeed  = Seed();
+            tempSeed  = Seed();
+            moistSeed = Seed();
+            mtnSeed   = Seed();
+            hillSeed  = Seed();
         }
 
         // GLSL-style smoothstep: maps x in [edge0,edge1] to a smooth 0..1.
@@ -92,18 +99,50 @@ namespace ProceduralWorld
             return t * t * (3f - 2f * t);
         }
 
-        // Fractal Brownian motion in world space, returns roughly -1..1.
-        float FBM(float x, float z, float scale, int octaves, Vector2 off)
+        static float Fade(float t) => t * t * t * (t * (t * 6f - 15f) + 10f);
+        static int Wrap(int a, int n) { int r = a % n; return r < 0 ? r + n : r; }
+
+        // Gradient at a (wrapped) lattice corner dotted with the offset into the cell.
+        static float Grad(int ix, int iz, int seed, float dx, float dz)
         {
-            float amp = 1f, freq = 1f, sum = 0f, max = 0f;
+            unchecked
+            {
+                uint h = (uint)ix * 374761393u + (uint)iz * 668265263u + (uint)seed * 1274126177u;
+                h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16;
+                float ang = (h & 0xFFFFu) * 9.5873799e-5f;   // (h/65535) * 2π
+                return Mathf.Cos(ang) * dx + Mathf.Sin(ang) * dz;
+            }
+        }
+
+        // Periodic gradient noise tiling seamlessly over an n x n lattice; returns ~[-1,1].
+        static float Tiled(float lx, float lz, int n, int seed)
+        {
+            int xi = Mathf.FloorToInt(lx), zi = Mathf.FloorToInt(lz);
+            float xf = lx - xi, zf = lz - zi;
+            float u = Fade(xf), v = Fade(zf);
+            int x0 = Wrap(xi, n), x1 = Wrap(xi + 1, n);
+            int z0 = Wrap(zi, n), z1 = Wrap(zi + 1, n);
+            float n00 = Grad(x0, z0, seed, xf, zf);
+            float n10 = Grad(x1, z0, seed, xf - 1f, zf);
+            float n01 = Grad(x0, z1, seed, xf, zf - 1f);
+            float n11 = Grad(x1, z1, seed, xf - 1f, zf - 1f);
+            return 1.45f * Mathf.Lerp(Mathf.Lerp(n00, n10, u), Mathf.Lerp(n01, n11, u), v);
+        }
+
+        // Fractal Brownian motion that TILES over the world torus (period = worldSize on both axes),
+        // so the planet wraps with no seam. Returns roughly -1..1.
+        float FBM(float x, float z, float scale, int octaves, int seed)
+        {
+            int n = Mathf.Max(2, Mathf.RoundToInt(s.worldSize / scale));   // lattice cells across the world
+            float amp = 1f, sum = 0f, max = 0f;
             for (int i = 0; i < octaves; i++)
             {
-                float sx = (x + off.x) / scale * freq;
-                float sz = (z + off.y) / scale * freq;
-                sum += (Mathf.PerlinNoise(sx, sz) * 2f - 1f) * amp;
+                float lx = x / s.worldSize * n;
+                float lz = z / s.worldSize * n;
+                sum += Tiled(lx, lz, n, seed + i * 91) * amp;
                 max += amp;
-                amp  *= s.persistence;
-                freq *= s.lacunarity;
+                amp *= s.persistence;
+                n  *= 2;                                                   // lacunarity 2 keeps the period integer
             }
             return sum / Mathf.Max(max, 0.0001f);
         }
@@ -113,12 +152,12 @@ namespace ProceduralWorld
             WorldSample r = default;
 
             // Perlin clusters around 0.5, so widen the deviation before mapping to 0..1.
-            float cont  = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevOff) * 1.4f + 0.5f);
-            float t     = FBM(x, z, s.biomeScale, 4, tempOff)  * 0.5f + 0.5f;
-            float m     = FBM(x, z, s.biomeScale, 4, moistOff) * 0.5f + 0.5f;
+            float cont  = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevSeed) * 1.4f + 0.5f);
+            float t     = FBM(x, z, s.biomeScale, 4, tempSeed)  * 0.5f + 0.5f;
+            float m     = FBM(x, z, s.biomeScale, 4, moistSeed) * 0.5f + 0.5f;
             // Same widening as the continent so hills/mountains use their full range.
-            float mtn   = Mathf.Clamp01(FBM(x, z, s.mountainScale, 4, mtnOff) * 1.5f + 0.5f); // 0..1
-            float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillOff)   * 1.5f + 0.5f);  // 0..1
+            float mtn   = Mathf.Clamp01(FBM(x, z, s.mountainScale, 4, mtnSeed) * 1.5f + 0.5f); // 0..1
+            float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillSeed)   * 1.5f + 0.5f);  // 0..1
 
             if (cont < s.seaLevel)
             {
@@ -138,7 +177,7 @@ namespace ProceduralWorld
                 float mtnH = Mathf.Pow(mtnMask, 1.4f) * s.mountainHeight * coast;
 
                 // Ridged noise carves craggy peaks where the mountain mask is strong.
-                float ridged = 1f - Mathf.Abs(FBM(x, z, s.ridgeScale, 5, mtnOff));
+                float ridged = 1f - Mathf.Abs(FBM(x, z, s.ridgeScale, 5, mtnSeed));
                 ridged = Mathf.Pow(Mathf.Clamp01(ridged), 2.2f);
                 mtnH += mtnMask * ridged * s.ridgeHeight * coast;
 
@@ -184,9 +223,13 @@ namespace ProceduralWorld
             // Player terraforming (dig/raise) on top of the procedural height.
             r.height += TerrainEdits.Delta(x, z);
 
-            // Higher ground reads colder, so snow caps appear on peaks regardless of latitude noise.
-            r.temperature = Mathf.Clamp01(t - r.height / Mathf.Max(s.maxHeight, 1f) * 0.6f);
-            r.moisture    = m;
+            // Temperature is driven mostly by LATITUDE: warm at the equator, cold at the poles, and
+            // periodic (|cos|) so it loops past the poles instead of ending. Altitude cools on top, and
+            // a little noise keeps it from being perfectly banded.
+            float warmth   = Mathf.Abs(Mathf.Cos((z - s.equatorZ) / Mathf.Max(s.poleDistance, 1f) * 1.5707963f));
+            float baseTemp = Mathf.Lerp(t, warmth, s.latitudeWeight);
+            r.temperature  = Mathf.Clamp01(baseTemp - r.height / Mathf.Max(s.maxHeight, 1f) * 0.6f);
+            r.moisture     = m;
             return r;
         }
 
@@ -194,12 +237,12 @@ namespace ProceduralWorld
         // build a smooth, terrain-tracking water table for inland lakes.
         float LandLow(float x, float z)
         {
-            float cont = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevOff) * 1.4f + 0.5f);
+            float cont = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevSeed) * 1.4f + 0.5f);
             if (cont < s.seaLevel) return 0f;
             float land  = (cont - s.seaLevel) / Mathf.Max(1f - s.seaLevel, 0.0001f);
             float coast = Smooth01(0f, 0.04f, land);
             float baseH = land * s.coastHeight;
-            float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillOff) * 1.5f + 0.5f);
+            float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillSeed) * 1.5f + 0.5f);
             return baseH + hills * s.hillHeight * coast;
         }
 
