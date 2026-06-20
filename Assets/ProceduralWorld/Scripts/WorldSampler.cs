@@ -244,7 +244,9 @@ namespace ProceduralWorld
             float warmth   = Mathf.Abs(Mathf.Cos((z - s.equatorZ) / Mathf.Max(s.poleDistance, 1f) * 1.5707963f));
             float baseTemp = Mathf.Lerp(t, warmth, s.latitudeWeight);
             r.temperature  = Mathf.Clamp01(baseTemp - r.height / Mathf.Max(s.maxHeight, 1f) * 0.6f);
-            r.moisture     = m;
+            // Moisture is now SOIL WATER: climate rainfall (latitude belts + rain shadow + noise) minus
+            // heat-driven evaporation. This drives the biomes and tree scatter. (Water cells: irrelevant.)
+            r.moisture     = r.isWater ? m : SoilWater(x, z, r.temperature, m, r.height);
             return r;
         }
 
@@ -259,6 +261,43 @@ namespace ProceduralWorld
             float baseH = land * s.coastHeight;
             float hills = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillSeed) * 1.5f + 0.5f);
             return baseH + hills * s.hillHeight * coast;
+        }
+
+        // Full land height (coast + hills + mountains, no lakes) WITHOUT recursing through Sample —
+        // used to look upwind for rain-shadow barriers when computing soil water.
+        float LandHeight(float x, float z)
+        {
+            float cont = Mathf.Clamp01(FBM(x, z, s.elevationScale, s.elevationOctaves, elevSeed) * 1.4f + 0.5f);
+            if (cont < s.seaLevel) return 0f;
+            float land  = (cont - s.seaLevel) / Mathf.Max(1f - s.seaLevel, 0.0001f);
+            float coast = Smooth01(0f, 0.04f, land);
+            float baseH = land * s.coastHeight;
+            float hillH = Mathf.Clamp01(FBM(x, z, s.hillScale, 4, hillSeed) * 1.5f + 0.5f) * s.hillHeight * coast;
+            float mtn   = Mathf.Clamp01(FBM(x, z, s.mountainScale, 4, mtnSeed) * 1.5f + 0.5f);
+            float mtnMask = Mathf.Clamp01((mtn - 0.45f) / 0.55f);
+            float ridged = Mathf.Pow(Mathf.Clamp01(1f - Mathf.Abs(FBM(x, z, s.ridgeScale, 5, mtnSeed))), 2.2f);
+            float mtnH = Mathf.Pow(mtnMask, 1.4f) * s.mountainHeight * coast + mtnMask * ridged * s.ridgeHeight * coast;
+            return baseH + hillH + mtnH;
+        }
+
+        // Soil water that vegetation reads. Climate rainfall = latitude belts (wet equator + mid-latitudes,
+        // dry subtropics + poles) blended with local noise, dried by the upwind rain shadow; then heat-driven
+        // evaporation is subtracted (hot ground loses water), leaving a 0..1 soil-water budget.
+        float SoilWater(float x, float z, float temp, float mNoise, float localH)
+        {
+            float latA = Mathf.Abs(z - s.equatorZ) / Mathf.Max(s.poleDistance, 1f) * 1.5707963f;   // 0 eq .. ~π/2 pole
+            float eq  = Mathf.Exp(-latA * latA * 6f);                       // ITCZ rain belt at the equator
+            float mid = Mathf.Exp(-(latA - 1.0f) * (latA - 1.0f) * 4f) * 0.6f;  // mid-latitude storm belt
+            float latRain = Mathf.Clamp01(eq + mid + 0.12f);               // dry subtropics (~30°) + poles between
+
+            Vector2 w = s.prevailingWind.sqrMagnitude > 0.0001f ? s.prevailingWind.normalized : new Vector2(1f, 0f);
+            float up = Mathf.Max(LandHeight(x - w.x * 700f, z - w.y * 700f), LandHeight(x - w.x * 1400f, z - w.y * 1400f));
+            float shadow = Mathf.Clamp01((up - localH) / 200f);            // dry leeward of an upwind barrier
+
+            float precip = Mathf.Clamp01((latRain * 0.62f + mNoise * 0.38f) * (1f - shadow * 0.8f));
+            float evap   = temp * 0.55f;                                   // hot climates lose more
+            float soil   = precip - evap + 0.24f;                          // + soil retention buffer
+            return Mathf.Clamp01((soil - 0.45f) * 1.4f + 0.45f);           // stretch contrast (clearer deserts/jungles)
         }
 
         public float HeightAt(float x, float z) => Sample(x, z).height;
@@ -277,24 +316,9 @@ namespace ProceduralWorld
                 float a = i * 1.0471976f;
                 if (Sample(x + Mathf.Cos(a) * 90f, z + Mathf.Sin(a) * 90f).isWater) coast += 1f / 6f;
             }
-            float h = Mathf.Clamp01(sm.moisture * 0.7f + coast * 0.7f);
-            h = Mathf.Clamp01(h * Mathf.Lerp(0.65f, 1.1f, sm.temperature));   // warm air carries more
-
-            // Orographic effect: tall terrain UPWIND (of the steady PREVAILING wind, so shadows are
-            // coherent) wrings the moisture out — a dry rain-shadow on the lee side — while rising into
-            // the wind (a windward slope) squeezes out extra rain.
-            Vector2 dir = s.prevailingWind.sqrMagnitude > 0.0001f ? s.prevailingWind.normalized : new Vector2(1f, 0f);
-            float barrier = 0f, nearUpwind = sm.height;
-            for (int i = 1; i <= 6; i++)
-            {
-                float d = i * 220f;
-                float uh = HeightAt(x - dir.x * d, z - dir.y * d);
-                barrier = Mathf.Max(barrier, uh - sm.height);
-                if (i <= 2) nearUpwind = Mathf.Min(nearUpwind, uh);
-            }
-            float shadow  = Mathf.Clamp01(barrier / 130f);                  // dry, leeward of a barrier
-            float upslope = Mathf.Clamp01((sm.height - nearUpwind) / 90f);  // wet, climbing into the wind
-            return Mathf.Clamp01(h * (1f - shadow * 0.75f) + upslope * 0.35f);
+            // Soil water already bakes in the latitude rainfall + rain shadow; air humidity adds the
+            // moisture coming off any nearby open water.
+            return Mathf.Clamp01(sm.moisture * 0.85f + coast * 0.5f);
         }
 
         float Pressure(float x, float z, float temp, float timeDays)
