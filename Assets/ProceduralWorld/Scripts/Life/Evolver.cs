@@ -14,8 +14,10 @@ namespace ProceduralWorld.Life
         public float dropHeight = 60f, launchSpeed = 11f, dt = 0.02f;
         public int maxSteps = 850;
         public float mutationRate = 0.12f;
+        public float costPerMass = 18f;   // metabolic cost (token energy-OUT): a body must earn its mass
 
         List<GliderGenome> pop;
+        float[] lastDist, lastMass;        // for logging the champion's raw distance + mass
         readonly System.Random rng = new System.Random(20260620);
         int gen;
         GliderGenome best; float bestFit = -1f;
@@ -38,7 +40,7 @@ namespace ProceduralWorld.Life
             float bf = fit[order[0]], avg = fit.Average();
             var champ = pop[order[0]];
             if (bf > bestFit) { bestFit = bf; best = champ.Clone(); }
-            Debug.Log($"[EVO] gen {gen,2}  best {bf,6:F1}m  avg {avg,6:F1}m  champWings {champ.wings.Count}");
+            Debug.Log($"[EVO] gen {gen,2}  bestFit {bf,6:F1}  (dist {lastDist[order[0]],5:F0}m  mass {lastMass[order[0]]:F2})  avgFit {avg,6:F1}  wings {champ.wings.Count}");
 
             int elites = Mathf.Max(2, population / 6);
             var next = new List<GliderGenome>();
@@ -59,13 +61,15 @@ namespace ProceduralWorld.Life
 
             int n = genomes.Count;
             var go = new GameObject[n]; var aero = new AeroForce[n];
-            var start = new Vector3[n]; var landed = new bool[n]; var dist = new float[n];
+            var start = new Vector3[n]; var landed = new bool[n]; var dist = new float[n]; var mass = new float[n];
             for (int i = 0; i < n; i++)
             {
                 go[i] = GliderBuilder.Develop(genomes[i], out var surf);
                 go[i].transform.position = new Vector3(i * 12f, dropHeight, 0f);
                 aero[i] = go[i].AddComponent<AeroForce>(); aero[i].surfaces = surf;
-                go[i].GetComponent<Rigidbody>().linearVelocity = new Vector3(0f, 0f, launchSpeed);
+                var rb = go[i].GetComponent<Rigidbody>();
+                rb.linearVelocity = new Vector3(0f, 0f, launchSpeed);
+                mass[i] = rb.mass;
                 start[i] = go[i].transform.position;
             }
 
@@ -93,8 +97,13 @@ namespace ProceduralWorld.Life
                 Destroy(go[i]);
             }
 
+            // fitness = net distance after paying the metabolic cost of carrying this mass
+            var fit = new float[n];
+            for (int i = 0; i < n; i++) fit[i] = dist[i] - costPerMass * mass[i];
+            lastDist = dist; lastMass = mass;
+
             Physics.simulationMode = prevMode;
-            return dist;
+            return fit;
         }
 
         void Finish()
@@ -102,7 +111,7 @@ namespace ProceduralWorld.Life
             if (best == null) return;
             string json = JsonUtility.ToJson(best);
             File.WriteAllText(Path.Combine(Application.dataPath, "..", "Temp", "best_glider.json"), json);
-            Debug.Log($"[EVO] DONE  best {bestFit:F1}m  wings {best.wings.Count}");
+            Debug.Log($"[EVO] DONE  bestFit {bestFit:F1}  wings {best.wings.Count}");
             Debug.Log($"[EVO] saved best_glider.json {json}");
         }
 
