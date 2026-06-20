@@ -35,6 +35,12 @@ namespace ProceduralWorld
         public float beachHeight = 1.2f;
         public float waterDepthScale = 22f; // how deep sea basins carve below sea level
 
+        [Header("Ocean climate")]
+        [Range(0f, 1f)] public float oceanPoleTemp = 0.12f;    // sea-surface temp at the poles (moderated, not air-cold)
+        [Range(0f, 1f)] public float oceanEquatorTemp = 0.82f; // sea-surface temp at the equator
+        [Range(0f, 1f)] public float deepOceanTemp = 0.10f;    // uniformly cold deep water
+        [Range(0.05f, 0.9f)] public float thermoclineDepth = 0.35f; // depth fraction where surface warmth gives way to the cold deep
+
         [Header("Lakes")]
         public float lakeScale = 520f;   // smoothing scale for the lake water table
         public float lakeSink  = 14f;    // how far the water table sits below the smoothed ground
@@ -314,6 +320,24 @@ namespace ProceduralWorld
         }
 
         public float HeightAt(float x, float z) => Sample(x, z).height;
+
+        // ---------- ocean temperature ----------
+        // Sea-surface temperature is latitude-driven like the air, but MODERATED (water's thermal inertia
+        // gives milder extremes than the air swings). Below the thermocline the deep is uniformly cold.
+        public float SeaSurfaceTemp(float x, float z)
+        {
+            float warmth = Mathf.Abs(Mathf.Cos((z - s.equatorZ) / Mathf.Max(s.poleDistance, 1f) * 1.5707963f));
+            return Mathf.Lerp(s.oceanPoleTemp, s.oceanEquatorTemp, warmth);
+        }
+
+        // depthFrac: 0 = surface, 1 = deepest. The warm surface gives way to the cold deep across the thermocline.
+        public float OceanTempAt(float x, float z, float depthFrac)
+        {
+            float sst = SeaSurfaceTemp(x, z);
+            float w = Mathf.Max(s.thermoclineDepth * 0.5f, 0.02f);
+            float blend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(s.thermoclineDepth - w, s.thermoclineDepth + w, depthFrac));
+            return Mathf.Lerp(sst, s.deepOceanTemp, blend);
+        }
 
         // ---------- climate / weather ----------
         // Emergent weather: humidity (moisture + evaporation off water) and a drifting pressure field
