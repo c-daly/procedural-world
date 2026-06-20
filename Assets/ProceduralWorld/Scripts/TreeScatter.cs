@@ -293,7 +293,7 @@ namespace ProceduralWorld
             if (mats.oak.Valid || mats.pine.Valid || mats.palm.Valid || mats.birch.Valid)
             Scatter(5.5f, (p, lx, lz) =>
             {
-                if (treeCount >= 700 || p.height < 2.5f || p.height > 68f || Slope(lx, lz) > 0.44f) return;
+                if (treeCount >= 700 || p.height < 2.5f || p.height > 82f || Slope(lx, lz) > 0.40f) return;  // conifers reach onto snowy slopes; bare on steep faces + the highest peaks
                 // Trees concentrated into small, tight groves where the forest noise peaks; fewer and
                 // smaller stands (high threshold + small scale), open ground everywhere else.
                 float forest = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.60f, 0.74f, Noise(lx, lz, 120f, 9000f)));
@@ -308,7 +308,13 @@ namespace ProceduralWorld
                     else                       { bt = mats.pine; lo = 8; hi = 14; }
                     biome = m > 0.4f ? 1f : 0.45f;
                 }
-                else if (m > 0.45f) { bt = mats.palm; lo = 7; hi = 11; biome = m; }
+                else if (m > 0.45f)
+                {
+                    if (p.height < 30f)            { bt = mats.palm; lo = 7; hi = 11; }   // palms only in hot LOWLANDS (coasts/jungle floor)
+                    else if (mats.oak.Valid)       { bt = mats.oak;  lo = 7; hi = 11; }   // tropical highland -> broadleaf, not palm
+                    else                           { bt = mats.pine; lo = 8; hi = 14; }
+                    biome = m;
+                }
                 else return;
                 if (!bt.Valid || rng.NextDouble() > biome * forest) return;   // ~full density in moist stands
                 PlaceTree(bt, lx, p.height - 0.2f, lz, Mathf.Lerp(lo, hi, (float)rng.NextDouble()));

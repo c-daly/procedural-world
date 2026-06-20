@@ -36,6 +36,7 @@ namespace ProceduralWorld
 
         public float flyVerticalSpeed = 12f;
         public float flyBoost = 2.4f;    // flight is this much faster than walking (Shift boosts it more)
+        public float swimSpeed = 6f;     // vertical dive/rise speed underwater
 
         CharacterController cc;
         InfiniteWorld world;
@@ -116,23 +117,37 @@ namespace ProceduralWorld
             }
             else
             {
-                // Walk: the capsule rests on / is blocked by the terrain collider, so steep mountain
-                // faces are real walls (slopeLimit). Gravity + jump from the ground.
-                if (cc.isGrounded)
-                {
-                    if (verticalVelocity < 0f) verticalVelocity = -2f;
-                    if (kb.spaceKey.wasPressedThisFrame)
-                        verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
-                }
-                verticalVelocity += gravity * Time.deltaTime;
-                Vector3 velocity = move * speed; velocity.y = verticalVelocity;
-                cc.Move(velocity * Time.deltaTime);
-
-                // Safety net only (not a per-frame clamp, so steep collider walls still block us):
-                // if we've dropped well below the surface — e.g. a chunk collider that hasn't baked
-                // yet, or under the water — pop back up.
                 float waterLine = world != null ? world.seaLevelY : 0f;
-                float ground = world != null ? Mathf.Max(world.Sampler.HeightAt(transform.position.x, transform.position.z), waterLine - 0.4f) : 0f;
+                bool inWater = world != null && transform.position.y < waterLine - 0.2f
+                               && world.Sampler.Sample(transform.position.x, transform.position.z).isWater;
+
+                if (inWater)
+                {
+                    // Swim: free 3D movement, buoyant. Space rises, Ctrl dives; drifts gently up at rest.
+                    float climb = (kb.spaceKey.isPressed ? 1f : 0f) - (kb.leftCtrlKey.isPressed ? 1f : 0f);
+                    if (Mathf.Abs(climb) < 0.01f) climb = 0.25f;   // buoyancy
+                    verticalVelocity = climb * swimSpeed;
+                    Vector3 swim = move * (speed * 0.6f); swim.y = verticalVelocity;   // water drag slows you
+                    cc.Move(swim * Time.deltaTime);
+                }
+                else
+                {
+                    // Walk: the capsule rests on / is blocked by the terrain collider, so steep mountain
+                    // faces are real walls (slopeLimit). Gravity + jump from the ground.
+                    if (cc.isGrounded)
+                    {
+                        if (verticalVelocity < 0f) verticalVelocity = -2f;
+                        if (kb.spaceKey.wasPressedThisFrame)
+                            verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
+                    }
+                    verticalVelocity += gravity * Time.deltaTime;
+                    Vector3 velocity = move * speed; velocity.y = verticalVelocity;
+                    cc.Move(velocity * Time.deltaTime);
+                }
+
+                // Safety net: never fall through the actual seafloor/terrain (no water-line clamp now,
+                // so you CAN descend below the surface and swim).
+                float ground = world != null ? world.Sampler.HeightAt(transform.position.x, transform.position.z) : 0f;
                 if (transform.position.y < ground - 1.5f)
                 {
                     Vector3 p = transform.position; p.y = ground + 0.1f; transform.position = p;

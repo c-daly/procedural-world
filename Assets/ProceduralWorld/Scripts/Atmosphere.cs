@@ -32,6 +32,7 @@ namespace ProceduralWorld
 
         Transform player;
         ParticleSystem rainPS;
+        GameObject cloudGO;
         ParticleSystem.EmissionModule rainEmit;
         ParticleSystem.VelocityOverLifetimeModule rainVel;
         Material skybox;
@@ -62,6 +63,7 @@ namespace ProceduralWorld
             skybox = RenderSettings.skybox;
             RenderSettings.fog = true;
             BuildRain();
+            BuildClouds();
             BuildBolt();
             NextWeatherTarget();
             cloudiness = targetCloud; rain = targetRain;
@@ -115,6 +117,44 @@ namespace ProceduralWorld
             rend.velocityScale = 0.04f;
             rend.material = new Material(Shader.Find("Sprites/Default"));
             rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+
+        void BuildClouds()
+        {
+            var go = new GameObject("Clouds");
+            var ps = go.AddComponent<ParticleSystem>();
+            var main = ps.main;
+            main.loop = true; main.startLifetime = 70f; main.startSpeed = 0f;
+            main.startSize = new ParticleSystem.MinMaxCurve(240f, 540f);
+            main.startColor = new Color(1f, 1f, 1f, 0.6f);
+            main.gravityModifier = 0f; main.maxParticles = 60;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startRotation = new ParticleSystem.MinMaxCurve(0f, 6.283f);
+
+            var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Box; sh.scale = new Vector3(2600f, 90f, 2600f);
+            var vel = ps.velocityOverLifetime; vel.enabled = true; vel.space = ParticleSystemSimulationSpace.World; vel.x = new ParticleSystem.MinMaxCurve(8f);
+            var em = ps.emission; em.rateOverTime = 12f;
+
+            var rend = go.GetComponent<ParticleSystemRenderer>();
+            rend.renderMode = ParticleSystemRenderMode.Billboard;
+            rend.material = CloudMat();
+            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            cloudGO = go;
+        }
+
+        Material CloudMat()
+        {
+            const int S = 64;
+            var tex = new Texture2D(S, S, TextureFormat.RGBA32, false);
+            var px = new Color32[S * S]; Vector2 c = new Vector2(S * 0.5f, S * 0.5f);
+            for (int y = 0; y < S; y++)
+                for (int x = 0; x < S; x++)
+                {
+                    float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), c) / (S * 0.5f);
+                    px[y * S + x] = new Color(1f, 1f, 1f, Mathf.SmoothStep(1f, 0f, Mathf.Clamp01(d * 1.05f)));
+                }
+            tex.SetPixels32(px); tex.Apply();
+            return new Material(Shader.Find("Sprites/Default")) { mainTexture = tex };
         }
 
         void Update()
@@ -237,6 +277,7 @@ namespace ProceduralWorld
 
         void ApplyRain()
         {
+            if (cloudGO != null && player != null) cloudGO.transform.position = player.position + new Vector3(0f, 240f, 0f);
             if (rainPS == null) return;
             if (player != null)
                 rainPS.transform.position = player.position + new Vector3(-windWorld.x * 0.25f, 24f, -windWorld.y * 0.25f);

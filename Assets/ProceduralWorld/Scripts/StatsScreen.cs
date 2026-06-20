@@ -42,6 +42,8 @@ public class StatsScreen : MonoBehaviour
             sb.AppendLine($"<b>felt temp</b> {atmo.CurrentTemperature:F2}");
         }
         sb.AppendLine($"<b>{(water ? "Ocean" : Biome(sm.temperature, sm.moisture))}</b>   pos ({p.x:F0}, {p.z:F0})");
+        var cam = Camera.main;
+        if (cam != null) { float hd = Mathf.Repeat(Mathf.Atan2(cam.transform.forward.x, cam.transform.forward.z) * Mathf.Rad2Deg, 360f); sb.AppendLine($"<b>facing {Compass(hd)}</b> ({hd:F0}°)"); }
         sb.AppendLine($"climate temp {sm.temperature:F2}   soil water {sm.moisture:F2}");
         sb.AppendLine($"humidity {w.humidity:F2}   pressure {w.pressure:+0.00;-0.00}");
         sb.AppendLine($"cloud {w.cloud:F2}   rain {w.rain:F2}   wind {w.wind.magnitude:F1}");
@@ -71,6 +73,12 @@ public class StatsScreen : MonoBehaviour
         if (temp < 0.34f) return moist > 0.4f ? "Taiga" : "Tundra";
         if (temp > 0.66f) return moist < 0.33f ? "Desert" : moist > 0.60f ? "Jungle" : "Savanna";
         return moist < 0.35f ? "Plains" : moist > 0.60f ? "Forest" : "Grassland";
+    }
+
+    static string Compass(float h)
+    {
+        string[] d = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+        return d[Mathf.RoundToInt(h / 45f) % 8];
     }
 
     static string Season(float s, bool north)
