@@ -13,6 +13,8 @@ Shader "ProceduralWorld/VertexColorLit"
         _TexScale ("Texture Scale", Float) = 0.18
         _Warp ("UV Warp", Float) = 9
         _SnowLine ("Snow Line", Float) = 72
+        _SnowLatScale ("Snow Latitude Drop", Float) = 62
+        _SnowSeasonScale ("Snow Season Drop", Float) = 55
         _RockSlope ("Rock Slope", Range(0,1)) = 0.42
         _AmbientScale ("Ambient Scale", Range(0,2)) = 1.0
         _BumpStrength ("Bump Strength", Range(0,4)) = 1.2
@@ -47,6 +49,8 @@ Shader "ProceduralWorld/VertexColorLit"
             TEXTURE2D(_RockTex2);   SAMPLER(sampler_RockTex2);
             TEXTURE2D(_SnowTex);    SAMPLER(sampler_SnowTex);
             float _TexScale, _Warp, _SnowLine, _RockSlope, _AmbientScale, _BumpStrength;
+            float _SnowLatScale, _SnowSeasonScale;
+            float _SeasonPhase, _SeasonAmp, _EquatorZ;   // globals, set by Atmosphere
 
             float hash21(float2 p){ p = frac(p*float2(123.34,345.45)); p += dot(p,p+34.345); return frac(p.x*p.y); }
             float vnoise(float2 p){ float2 i=floor(p),f=frac(p),u=f*f*(3-2*f);
@@ -140,9 +144,13 @@ Shader "ProceduralWorld/VertexColorLit"
                 float rockW = smoothstep(_RockSlope - 0.10, _RockSlope + 0.12, slope);
                 float3 a = lerp(ground, rock, rockW);
 
-                // Snow on cold peaks (not on steep cliffs or hot deserts).
+                // Snow: the snow line drops where it's cold (latitude, via vertex temp) and again in
+                // THIS hemisphere's winter, so polar caps form and snow advances/retreats with seasons.
+                float hemi   = (wp.z - _EquatorZ) >= 0.0 ? 1.0 : -1.0;
+                float warmth = sin(_SeasonPhase * 6.2831853) * _SeasonAmp * hemi;   // + summer, - winter (opposite hemispheres)
+                float snowLine = _SnowLine - (1.0 - temp) * _SnowLatScale + warmth * _SnowSeasonScale;
                 float3 snow = SAMPLE_TEXTURE2D(_SnowTex, sampler_SnowTex, uv * 0.6).rgb;
-                float snowW = smoothstep(_SnowLine - 10.0, _SnowLine + 10.0, h)
+                float snowW = smoothstep(snowLine - 10.0, snowLine + 10.0, h)
                             * (1.0 - smoothstep(0.5, 0.72, slope)) * (1.0 - desert);
                 a = lerp(a, snow, snowW);
 

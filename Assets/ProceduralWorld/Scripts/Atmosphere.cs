@@ -14,10 +14,15 @@ namespace ProceduralWorld
     {
         [Header("Time of day")]
         public Light sun;
-        public float dayLengthSeconds = 600f;        // real seconds for a full 24h cycle
+        public float dayLengthSeconds = 600f;        // ROTATION PERIOD: real seconds for a full day
         [Range(0f, 1f)] public float timeOfDay = 0.30f; // 0 = midnight, .25 sunrise, .5 noon, .75 sunset
         public float sunYaw = 330f;
         public bool autoAdvance = true;
+
+        [Header("Year / seasons")]
+        public float yearLengthDays = 8f;            // game-days in a year (drives the seasons)
+        [Range(0f, 0.4f)] public float seasonAmplitude = 0.22f;  // size of the seasonal temperature swing
+        public float CurrentSeason { get; private set; }        // 0..1 through the year
 
         [Header("Weather")]
         [Range(0f, 1f)] public float cloudiness = 0f;  // 0 clear .. 1 overcast
@@ -120,6 +125,15 @@ namespace ProceduralWorld
             // Weather EMERGES from the climate (humidity + drifting pressure) at the player's spot; it's
             // only held manually when autoWeather is off (for testing).
             worldTimeDays += dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f);
+
+            // Seasons: advance through the year and push the phase to the terrain shader (which slides
+            // the snow line) and into the felt temperature - opposite in each hemisphere.
+            float equatorZ = sampler != null ? sampler.Settings.equatorZ : 0f;
+            CurrentSeason = Mathf.Repeat(worldTimeDays / Mathf.Max(yearLengthDays, 0.01f), 1f);
+            Shader.SetGlobalFloat("_SeasonPhase", CurrentSeason);
+            Shader.SetGlobalFloat("_SeasonAmp", seasonAmplitude);
+            Shader.SetGlobalFloat("_EquatorZ", equatorZ);
+
             if (autoWeather && sampler != null && player != null)
             {
                 var w = sampler.WeatherAt(player.position.x, player.position.z, worldTimeDays);
@@ -132,10 +146,13 @@ namespace ProceduralWorld
             ApplyRain();
             ApplyLightning(dt);
 
-            // Felt temperature: climate baseline + a day/night swing (damped under cloud) - cooling from
-            // cloud cover and rain. Separate from the biome climate so biomes stay stable.
+            // Felt temperature: climate baseline + season (warm summer / cold winter, by hemisphere) +
+            // a day/night swing (damped under cloud) - cooling from cloud and rain. Separate from the
+            // biome climate so biomes stay stable.
+            float hemi = (player != null && player.position.z >= equatorZ) ? 1f : -1f;
+            float seasonWarmth = Mathf.Sin(CurrentSeason * 6.2831853f) * seasonAmplitude * hemi;
             float diurnal = sunHeight * diurnalSwing * Mathf.Lerp(1f, 0.4f, cloudiness);
-            CurrentTemperature = Mathf.Clamp01(climateTemp + diurnal - (cloudiness * weatherChill * 0.45f + rain * weatherChill));
+            CurrentTemperature = Mathf.Clamp01(climateTemp + seasonWarmth + diurnal - (cloudiness * weatherChill * 0.45f + rain * weatherChill));
         }
 
         /// <summary>Testing: jump the weather clock to a given day so a chosen front is overhead.</summary>
