@@ -1313,6 +1313,8 @@ MonoBehaviour:
   autoWeather: 1
   holdSeconds: {x: 35, y: 80}
   maxFires: 20
+  diurnalSwing: 0.12
+  weatherChill: 0.09
 --- !u!4 &611976520
 Transform:
   m_ObjectHideFlags: 0
@@ -1439,16 +1441,31 @@ MonoBehaviour:
     ridgeHeight: 145
     seaLevel: 0.4
     beachHeight: 1.2
-    waterDepthScale: 16
-    lakeScale: 480
-    lakeSink: 5
-    lakeCarve: 10
+    waterDepthScale: 22
+    lakeScale: 520
+    lakeSink: 14
+    lakeCarve: 14
     biomeScale: 950
     mountainScale: 820
     worldSize: 32000
     equatorZ: 0
-    poleDistance: 6000
+    poleDistance: 8000
     latitudeWeight: 0.8
+    altitudeCooling: 0.6
+    frontScale: 5000
+    frontDrift: 9000
+    windStrength: 34000
+    prevailingWind: {x: 1, y: 0.2}
+    frontStrength: 2.4
+    thermalLow: 0.3
+    cloudAmount: 2.4
+    rainThreshold: 0.22
+    rainAmount: 3
+    aridity: 0.55
+    rainShadowStrength: 0.8
+    equatorRainWidth: 6
+    latRainWeight: 0.62
+    soilContrast: 1.4
     snowHeight: 66
     rockSlope: 0.62
   terrainMaterial: {fileID: 2100000, guid: 344d49a3d6646c64abede53ef2891bb3, type: 2}

@@ -51,12 +51,25 @@ namespace ProceduralWorld
         public float equatorZ = 0f;          // world-Z of the equator
         public float poleDistance = 8000f;   // equator-to-pole distance; climate LOOPS past poles (no edge)
         [Range(0f, 1f)] public float latitudeWeight = 0.8f;  // latitude vs noise share of temperature
+        [Range(0f, 1f)] public float altitudeCooling = 0.6f; // how strongly height cools temperature
 
         [Header("Weather")]
         public float frontScale  = 5000f;    // size of drifting pressure systems (highs/lows)
         public float frontDrift  = 9000f;    // units the fronts drift per game-day (prevailing wind)
-        public float windStrength = 14000f;  // wind speed scale from the pressure gradient
+        public float windStrength = 34000f;  // wind speed scale from the pressure gradient
         public Vector2 prevailingWind = new Vector2(1f, 0.2f);  // steady wind that casts rain shadows
+        public float frontStrength = 2.4f;   // depth of the pressure highs/lows (storminess)
+        [Range(0f, 1f)] public float thermalLow = 0.3f;     // warm latitudes run a touch low-pressure
+        public float cloudAmount = 2.4f;     // how readily humid lows form cloud
+        [Range(0f, 1f)] public float rainThreshold = 0.22f; // wetness needed before it rains
+        public float rainAmount = 3.0f;      // how hard it rains past the threshold
+
+        [Header("Vegetation (soil water)")]
+        [Range(0f, 1.2f)] public float aridity = 0.55f;         // evaporation strength (up = more desert)
+        [Range(0f, 1f)] public float rainShadowStrength = 0.8f; // how dry the lee of mountains gets
+        public float equatorRainWidth = 6f;  // tropical rain-belt breadth (lower = wider tropics)
+        [Range(0f, 1f)] public float latRainWeight = 0.62f;     // latitude vs noise share of rainfall
+        public float soilContrast = 1.4f;    // desert <-> jungle sharpness
 
         [Header("Surface")]
         public float snowHeight = 66f;   // world-height snow line (lower where cold)
@@ -243,7 +256,7 @@ namespace ProceduralWorld
             // a little noise keeps it from being perfectly banded.
             float warmth   = Mathf.Abs(Mathf.Cos((z - s.equatorZ) / Mathf.Max(s.poleDistance, 1f) * 1.5707963f));
             float baseTemp = Mathf.Lerp(t, warmth, s.latitudeWeight);
-            r.temperature  = Mathf.Clamp01(baseTemp - r.height / Mathf.Max(s.maxHeight, 1f) * 0.6f);
+            r.temperature  = Mathf.Clamp01(baseTemp - r.height / Mathf.Max(s.maxHeight, 1f) * s.altitudeCooling);
             // Moisture is now SOIL WATER: climate rainfall (latitude belts + rain shadow + noise) minus
             // heat-driven evaporation. This drives the biomes and tree scatter. (Water cells: irrelevant.)
             r.moisture     = r.isWater ? m : SoilWater(x, z, r.temperature, m, r.height);
@@ -286,7 +299,7 @@ namespace ProceduralWorld
         float SoilWater(float x, float z, float temp, float mNoise, float localH)
         {
             float latA = Mathf.Abs(z - s.equatorZ) / Mathf.Max(s.poleDistance, 1f) * 1.5707963f;   // 0 eq .. ~π/2 pole
-            float eq  = Mathf.Exp(-latA * latA * 6f);                       // ITCZ rain belt at the equator
+            float eq  = Mathf.Exp(-latA * latA * s.equatorRainWidth);       // ITCZ rain belt at the equator
             float mid = Mathf.Exp(-(latA - 1.0f) * (latA - 1.0f) * 4f) * 0.6f;  // mid-latitude storm belt
             float latRain = Mathf.Clamp01(eq + mid + 0.12f);               // dry subtropics (~30°) + poles between
 
@@ -294,10 +307,10 @@ namespace ProceduralWorld
             float up = Mathf.Max(LandHeight(x - w.x * 700f, z - w.y * 700f), LandHeight(x - w.x * 1400f, z - w.y * 1400f));
             float shadow = Mathf.Clamp01((up - localH) / 200f);            // dry leeward of an upwind barrier
 
-            float precip = Mathf.Clamp01((latRain * 0.62f + mNoise * 0.38f) * (1f - shadow * 0.8f));
-            float evap   = temp * 0.55f;                                   // hot climates lose more
+            float precip = Mathf.Clamp01((latRain * s.latRainWeight + mNoise * (1f - s.latRainWeight)) * (1f - shadow * s.rainShadowStrength));
+            float evap   = temp * s.aridity;                               // hot climates lose more
             float soil   = precip - evap + 0.24f;                          // + soil retention buffer
-            return Mathf.Clamp01((soil - 0.45f) * 1.4f + 0.45f);           // stretch contrast (clearer deserts/jungles)
+            return Mathf.Clamp01((soil - 0.45f) * s.soilContrast + 0.45f); // stretch contrast (clearer deserts/jungles)
         }
 
         public float HeightAt(float x, float z) => Sample(x, z).height;
@@ -324,8 +337,8 @@ namespace ProceduralWorld
         float Pressure(float x, float z, float temp, float timeDays)
         {
             float drift  = timeDays * s.frontDrift;                            // fronts march downwind over time
-            float fronts = FBM(x - drift, z, s.frontScale, 3, frontSeed) * 2.4f; // deepen the highs/lows
-            float thermal = -(temp - 0.5f) * 0.3f;                             // warm latitudes run a touch low
+            float fronts = FBM(x - drift, z, s.frontScale, 3, frontSeed) * s.frontStrength; // depth of highs/lows
+            float thermal = -(temp - 0.5f) * s.thermalLow;                     // warm latitudes run a touch low
             return fronts + thermal;                                           // negative = low (stormy)
         }
 
@@ -339,7 +352,7 @@ namespace ProceduralWorld
             float pzp = FBM(x - drift, z + e, s.frontScale, 3, frontSeed);
             // wind blows from high to low pressure (-gradient), rotated slightly for a swirling feel
             Vector2 g = new Vector2(pxp - pxm, pzp - pzm) / (2f * e);
-            Vector2 w = new Vector2(-g.x, -g.y) * (s.windStrength * 2.4f);
+            Vector2 w = new Vector2(-g.x, -g.y) * s.windStrength;
             return new Vector2(w.x - w.y * 0.3f, w.y + w.x * 0.3f);
         }
 
@@ -356,8 +369,8 @@ namespace ProceduralWorld
             w.temperature = sm.temperature;
             w.humidity = humidity;
             w.pressure = pressure;
-            w.cloud = Mathf.Clamp01(wet * 2.4f);
-            w.rain  = Mathf.Clamp01((wet - 0.22f) * 3.0f);
+            w.cloud = Mathf.Clamp01(wet * s.cloudAmount);
+            w.rain  = Mathf.Clamp01((wet - s.rainThreshold) * s.rainAmount);
             w.wind  = wind;
             return w;
         }

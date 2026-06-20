@@ -69,9 +69,9 @@ namespace ProceduralWorld
 
         void Awake()
         {
-            // During visual tuning, always use the latest code defaults so editor-baked
-            // values can't override them. (Revert to inspector-driven settings later.)
-            settings = new WorldSettings();
+            // Inspector-driven: the serialized `settings` field on this component is the single set of
+            // dials for the world + climate. Editing them tunes the simulation (weather updates live;
+            // terrain/vegetation changes show on newly streamed chunks).
 
             // Terrain chunks now carry MeshColliders so models, rigidbodies, raycasts and the
             // player's capsule physically interact with the ground. The player additionally keeps

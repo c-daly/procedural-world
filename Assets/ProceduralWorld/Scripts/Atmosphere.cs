@@ -39,6 +39,8 @@ namespace ProceduralWorld
         float flash, strikeTimer = 8f, boltShow;
         WorldSampler sampler;
         public int maxFires = 20;
+        public float diurnalSwing = 0.12f;   // day/night felt-temperature swing
+        public float weatherChill = 0.09f;   // cooling from rain (cloud cools a fraction of this)
         int activeFires;
 
         void Start()
@@ -132,8 +134,8 @@ namespace ProceduralWorld
 
             // Felt temperature: climate baseline + a day/night swing (damped under cloud) - cooling from
             // cloud cover and rain. Separate from the biome climate so biomes stay stable.
-            float diurnal = sunHeight * 0.12f * Mathf.Lerp(1f, 0.4f, cloudiness);
-            CurrentTemperature = Mathf.Clamp01(climateTemp + diurnal - (cloudiness * 0.04f + rain * 0.09f));
+            float diurnal = sunHeight * diurnalSwing * Mathf.Lerp(1f, 0.4f, cloudiness);
+            CurrentTemperature = Mathf.Clamp01(climateTemp + diurnal - (cloudiness * weatherChill * 0.45f + rain * weatherChill));
         }
 
         /// <summary>Testing: jump the weather clock to a given day so a chosen front is overhead.</summary>
