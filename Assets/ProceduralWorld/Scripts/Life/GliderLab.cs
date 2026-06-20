@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace ProceduralWorld.Life
@@ -15,6 +16,8 @@ namespace ProceduralWorld.Life
         public float sweep = 0f;      // deg, swept back (mirrored)
         public float incidence = 4f;  // deg, angle of attack baked into the wing
         public bool mirror = true;    // bilateral pair
+
+        public WingGene Clone() => new WingGene { attach = attach, size = size, dihedral = dihedral, sweep = sweep, incidence = incidence, mirror = mirror };
     }
 
     [System.Serializable]
@@ -24,6 +27,58 @@ namespace ProceduralWorld.Life
         public float density = 4f;
         public List<WingGene> wings = new List<WingGene>();
         // later: legs, more surface types, joints, control... none of which break this.
+
+        public GliderGenome Clone()
+        {
+            var g = new GliderGenome { bodySize = bodySize, density = density, wings = new List<WingGene>() };
+            foreach (var w in wings) g.wings.Add(w.Clone());
+            return g;
+        }
+
+        static float F(System.Random r) => (float)r.NextDouble();
+        static float J(System.Random r, float a) => (float)(r.NextDouble() - 0.5) * 2f * a;
+
+        public static GliderGenome Random(System.Random r)
+        {
+            var g = new GliderGenome
+            {
+                bodySize = new Vector3(0.3f + 0.3f * F(r), 0.2f + 0.2f * F(r), 0.9f + 1.1f * F(r)),
+                density = 3f + 4f * F(r),
+                wings = new List<WingGene>()
+            };
+            int n = 1 + r.Next(3);
+            for (int i = 0; i < n; i++) g.wings.Add(RandomWing(r));
+            return g;
+        }
+
+        static WingGene RandomWing(System.Random r) => new WingGene
+        {
+            attach = new Vector3(0.3f + 0.5f * F(r), -0.1f + 0.3f * F(r), -0.8f + 1.6f * F(r)),
+            size = new Vector2(0.6f + 1.4f * F(r), 0.3f + 0.5f * F(r)),
+            dihedral = -5f + 15f * F(r), sweep = -12f + 24f * F(r), incidence = -2f + 8f * F(r), mirror = true
+        };
+
+        public GliderGenome Mutate(System.Random r, float rate)
+        {
+            var g = Clone();
+            g.bodySize = new Vector3(
+                Mathf.Clamp(g.bodySize.x + J(r, rate), 0.2f, 0.8f),
+                Mathf.Clamp(g.bodySize.y + J(r, rate), 0.15f, 0.5f),
+                Mathf.Clamp(g.bodySize.z + J(r, rate * 1.5f), 0.6f, 2.2f));
+            g.density = Mathf.Clamp(g.density + J(r, rate * 4f), 1.5f, 9f);
+            foreach (var w in g.wings)
+            {
+                w.attach += new Vector3(J(r, rate), J(r, rate * 0.6f), J(r, rate * 1.5f));
+                w.attach = new Vector3(Mathf.Clamp(w.attach.x, 0.15f, 1.0f), Mathf.Clamp(w.attach.y, -0.3f, 0.4f), Mathf.Clamp(w.attach.z, -1.1f, 1.1f));
+                w.size = new Vector2(Mathf.Clamp(w.size.x + J(r, rate * 1.5f), 0.3f, 2.4f), Mathf.Clamp(w.size.y + J(r, rate), 0.2f, 1.0f));
+                w.dihedral = Mathf.Clamp(w.dihedral + J(r, rate * 20f), -25f, 35f);
+                w.sweep = Mathf.Clamp(w.sweep + J(r, rate * 20f), -35f, 35f);
+                w.incidence = Mathf.Clamp(w.incidence + J(r, rate * 12f), -8f, 12f);
+            }
+            if (r.NextDouble() < 0.12 && g.wings.Count < 5) g.wings.Add(RandomWing(r));     // structural: gain a surface
+            if (r.NextDouble() < 0.08 && g.wings.Count > 1) g.wings.RemoveAt(r.Next(g.wings.Count)); // or lose one
+            return g;
+        }
     }
 
     // A flat aero surface, stored in BODY-LOCAL space (constant while the body is rigid).
@@ -69,11 +124,14 @@ namespace ProceduralWorld.Life
             surfaces.Add(new AeroSurface { localPos = pos, localNormal = localNormal, area = w.size.x * w.size.y });
         }
 
-        static Material _mat;
+        static readonly Dictionary<Color, Material> _matCache = new Dictionary<Color, Material>();
         static void Paint(GameObject go, Color c)
         {
-            if (_mat == null) _mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            var m = new Material(_mat) { color = c };
+            if (!_matCache.TryGetValue(c, out var m))
+            {
+                m = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = c };
+                _matCache[c] = m;
+            }
             go.GetComponent<Renderer>().sharedMaterial = m;
         }
     }
@@ -85,9 +143,13 @@ namespace ProceduralWorld.Life
         public float airDensity = 1.0f, liftCoef = 0.5f, dragCoef = 0.02f;
         Rigidbody rb;
         void Awake() { rb = GetComponent<Rigidbody>(); }
+        void FixedUpdate() { Step(); }   // interactive mode
 
-        void FixedUpdate()
+        // Called once per physics step. In batch evaluation we drive this manually (Physics.Simulate),
+        // since FixedUpdate doesn't fire under SimulationMode.Script.
+        public void Step()
         {
+            if (rb == null) rb = GetComponent<Rigidbody>();
             if (rb == null || surfaces == null) return;
             foreach (var s in surfaces)
             {
@@ -113,7 +175,7 @@ namespace ProceduralWorld.Life
         void Start()
         {
             Bootstrap();
-            var genome = DefaultGlider();
+            var genome = LoadGenome();
             glider = GliderBuilder.Develop(genome, out var surfaces);
             glider.transform.position = new Vector3(0f, dropHeight, 0f);
             var aero = glider.AddComponent<AeroForce>(); aero.surfaces = surfaces;
@@ -142,6 +204,18 @@ namespace ProceduralWorld.Life
                 float airtime = Time.time - t0;
                 Debug.Log($"[GLIDE] landed: horizontal={horiz:F1}m airtime={airtime:F1}s glideRatio={horiz / Mathf.Max(1f, dropHeight):F2}");
             }
+        }
+
+        // Prefer the evolved champion if the GA has saved one; otherwise the hand-built default.
+        GliderGenome LoadGenome()
+        {
+            string p = Path.Combine(Application.dataPath, "..", "Temp", "best_glider.json");
+            if (File.Exists(p))
+            {
+                var g = JsonUtility.FromJson<GliderGenome>(File.ReadAllText(p));
+                if (g != null && g.wings != null && g.wings.Count > 0) { Debug.Log($"[GLIDE] loaded evolved champion ({g.wings.Count} wings)"); return g; }
+            }
+            return DefaultGlider();
         }
 
         GliderGenome DefaultGlider() => new GliderGenome
