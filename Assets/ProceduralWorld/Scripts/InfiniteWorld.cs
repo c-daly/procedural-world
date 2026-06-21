@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace ProceduralWorld
@@ -37,7 +38,8 @@ namespace ProceduralWorld
         [Header("Streaming")]
         public Transform viewer;
         public float viewDistance = 480f;
-        [Range(1, 8)] public int chunksBuiltPerFrame = 3;
+        [Range(1, 8)] public int chunksBuiltPerFrame = 1;   // mesh UPLOADS applied per frame (cheap; gen is off-thread)
+        [Range(1, 16)] public int maxConcurrentBuilds = 6;  // chunks sampled+meshed in parallel on worker threads
 
         [Header("Auto setup (runtime fallback)")]
         public bool autoCreatePlayer = true;
@@ -50,6 +52,9 @@ namespace ProceduralWorld
         WorldSampler sampler;
         readonly Dictionary<Vector2Int, TerrainChunk> chunks = new();
         readonly Queue<TerrainChunk> buildQueue = new();
+        readonly Dictionary<TerrainChunk, Task<TerrainChunk.ChunkData>> computing = new();      // sampling+meshing off-thread
+        readonly Queue<KeyValuePair<TerrainChunk, TerrainChunk.ChunkData>> applyQueue = new();   // computed, awaiting main-thread upload
+        readonly List<TerrainChunk> finishedTmp = new();
         Vector2Int lastCoord = new Vector2Int(int.MaxValue, int.MaxValue);
         int radius;
 
@@ -140,16 +145,33 @@ namespace ProceduralWorld
                 UpdateChunks(coord);
             }
 
-            int built = 0;
-            while (buildQueue.Count > 0 && built < chunksBuiltPerFrame)
+            // Kick off background generation (pure sampling + meshing) for queued chunks.
+            while (buildQueue.Count > 0 && computing.Count < maxConcurrentBuilds)
             {
                 TerrainChunk c = buildQueue.Dequeue();
-                if (c.gameObject != null && !c.Built)
-                {
-                    c.Build(sampler);
-                    c.SetActive(true);
-                    built++;
-                }
+                if (c.gameObject == null || c.Built || computing.ContainsKey(c)) continue;
+                Vector2Int cc = c.coord; WorldSampler smp = sampler;
+                computing[c] = Task.Run(() => TerrainChunk.Compute(smp, cc));
+            }
+
+            // Move finished background work into the apply queue.
+            finishedTmp.Clear();
+            foreach (var kv in computing) if (kv.Value.IsCompleted) finishedTmp.Add(kv.Key);
+            foreach (var c in finishedTmp)
+            {
+                Task<TerrainChunk.ChunkData> t = computing[c];
+                computing.Remove(c);
+                if (t.IsFaulted) { Debug.LogException(t.Exception); continue; }
+                applyQueue.Enqueue(new KeyValuePair<TerrainChunk, TerrainChunk.ChunkData>(c, t.Result));
+            }
+
+            // Upload finished chunks on the main thread (cheap), budgeted so tree scatter stays spread out.
+            int applied = 0;
+            while (applyQueue.Count > 0 && applied < chunksBuiltPerFrame)
+            {
+                var kv = applyQueue.Dequeue();
+                TerrainChunk c = kv.Key;
+                if (c.gameObject != null && !c.Built) { c.Apply(kv.Value, sampler, true); c.SetActive(true); applied++; }
             }
         }
 

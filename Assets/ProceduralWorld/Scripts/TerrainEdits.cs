@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using UnityEngine;
 
 namespace ProceduralWorld
@@ -11,7 +11,8 @@ namespace ProceduralWorld
     public static class TerrainEdits
     {
         public const float Cell = 1.5f;   // deformation grid resolution (metres)
-        static readonly Dictionary<long, float> edits = new();
+        // Concurrent so worker threads can read deltas during chunk generation while the main thread digs.
+        static readonly ConcurrentDictionary<long, float> edits = new();
 
         static long Key(int gx, int gz) => ((long)gx << 32) ^ (uint)gz;
         static float Get(int gx, int gz) => edits.TryGetValue(Key(gx, gz), out float v) ? v : 0f;
