@@ -1,3 +1,4 @@
+using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -30,14 +31,19 @@ namespace ProceduralWorld
         Texture2D texPop, texNiche, texEnergy;
         Color32[] pop, niche, energy;
 
-        Life.OceanColony colony; Atmosphere atmo; OceanFood food;
-        float timer; GUIStyle head, body;
+        Life.OceanColony colony; Atmosphere atmo; OceanFood food; StatsScreen stats;
+        float timer; GUIStyle head, body, small;
+        public int tab = 1;   // 0 World · 1 Life · 2 Evolution  (cycle with Tab)
+        static readonly string[] tabNames = { "WORLD", "LIFE", "EVOLUTION" };
+        System.Collections.Generic.List<Life.OceanColony.Species> census;
 
         void Start()
         {
             colony = FindFirstObjectByType<Life.OceanColony>();
             atmo = FindFirstObjectByType<Atmosphere>();
             food = FindFirstObjectByType<OceanFood>();
+            stats = FindFirstObjectByType<StatsScreen>();
+            if (stats != null) stats.standalone = false;   // fold its readout into the World tab; one panel, not two
             sAlive = new Series(50); sSurf = new Series(50); sDeep = new Series(50); sEnergy = new Series(2f);
             texPop = NewTex(); texNiche = NewTex(); texEnergy = NewTex();
             pop = new Color32[GW * GH]; niche = new Color32[GW * GH]; energy = new Color32[GW * GH];
@@ -51,6 +57,7 @@ namespace ProceduralWorld
             if (kb != null && kb.f2Key.wasPressedThisFrame) show = !show;
             if (kb != null && kb.equalsKey.wasPressedThisFrame) panelScale = Mathf.Min(2.5f, panelScale + 0.1f);
             if (kb != null && kb.minusKey.wasPressedThisFrame) panelScale = Mathf.Max(0.6f, panelScale - 0.1f);
+            if (kb != null && kb.tabKey.wasPressedThisFrame) tab = (tab + 1) % 3;
 
             timer += Time.unscaledDeltaTime;
             if (timer < sampleInterval) return;
@@ -62,6 +69,7 @@ namespace ProceduralWorld
                 sSurf.Push(colony.Drifters);
                 sDeep.Push(colony.Rifters);
                 sEnergy.Push(colony.AvgEnergy);
+                census = colony.Census();
             }
 
             float popMax = Mathf.Max(sAlive.vmax, 1f);
@@ -102,38 +110,105 @@ namespace ProceduralWorld
             {
                 body = new GUIStyle(GUI.skin.label) { fontSize = fs, richText = true }; body.normal.textColor = Color.white;
                 head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 2 };
+                small = new GUIStyle(body) { fontSize = Mathf.Max(11, fs - 4) };
             }
 
-            float w = Mathf.Clamp(fs * 20f, 380f, Screen.width - 28f);   // widen with the font so lines never clip on the right
-            float gx = w - 24f;   // graphs span the panel width
+            float lineH = body.fontSize + 6f, graphH = lineH * 2.4f, smH = small.fontSize + 5f;
+            float w = Mathf.Clamp(fs * 22f, 400f, Screen.width - 28f);
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
-            float lineH = body.fontSize + 6f, graphH = lineH * 2.4f;
-            float panelH = lineH * 8f + graphH * 3f + 56f;   // sized to the actual content (5 text rows + 3 titled graphs)
 
-            var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f);
+            float barH = (head.fontSize + 6f) + lineH + (lineH + 8f);
+            float panelH = barH + ContentHeight(w, lineH, graphH, smH) + 24f;
+
+            var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.66f);
             GUI.DrawTexture(new Rect(x - 10, y - 8, w + 20, panelH), Texture2D.whiteTexture); GUI.color = prev;
 
+            // ---- GLOBAL BAR (always shown) ----
             int alive = colony != null ? colony.Population : 0;
-            int surf = colony != null ? colony.Drifters : 0;
-            int deep = colony != null ? colony.Rifters : 0;
-            float avgE = colony != null ? colony.AvgEnergy : 0f;
-            bool cur = colony != null && colony.CurrentsReady;
-            int vents = food != null ? food.Vents.Count : 0;
-            int cols = colony != null ? colony.Colonies : 0;
-            float dm = colony != null ? colony.DrifterMass : 0f, rm = colony != null ? colony.RifterMass : 0f;
-            float days = atmo != null ? atmo.WorldDays : 0f;
-            float temp = atmo != null ? atmo.CurrentTemperature : 0f;
+            float days = atmo != null ? atmo.WorldDays : 0f, temp = atmo != null ? atmo.CurrentTemperature : 0f;
             float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-5f);
+            GUI.Label(new Rect(x, y, w, lineH), "<b>OCEAN SIM</b>", head); y += head.fontSize + 6f;
+            GUI.Label(new Rect(x, y, w, lineH), $"creatures <b>{alive}</b>    day {days:F1}    {Mathf.Lerp(-20f, 40f, temp):F0}°C    fps {fps:F0}", body); y += lineH;
 
-            GUI.Label(new Rect(x, y, w, lineH), "<b>OCEAN SIM</b>", head); y += lineH + 4f;
-            GUI.Label(new Rect(x, y, w, lineH), $"creatures  <b>{alive}</b>     avg energy <b>{avgE:F1}</b>", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>drifters {surf}  m{dm:F1}</color>   <color=#ff9e4d>rifters {deep}  m{rm:F1}</color>", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"colonies {cols}/{vents}    currents {(cur ? "on" : "warming")}", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"day {days:F1}    felt {Mathf.Lerp(-20f, 40f, temp):F0}°C    fps {fps:F0}", body); y += lineH + 8f;
+            // ---- TAB ROW ----
+            var tb = new System.Text.StringBuilder();
+            for (int t = 0; t < tabNames.Length; t++)
+            {
+                if (t > 0) tb.Append("   ");
+                tb.Append(t == tab ? $"<b><color=#9fe0ff>{tabNames[t]}</color></b>" : $"<color=#67727f>{tabNames[t]}</color>");
+            }
+            tb.Append("   <color=#67727f>[Tab]</color>");
+            GUI.Label(new Rect(x, y, w, lineH), tb.ToString(), body); y += lineH + 8f;
 
-            DrawGraph(ref y, x, gx, graphH, "population", texPop);
-            DrawGraph(ref y, x, gx, graphH, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color>", texNiche);
-            DrawGraph(ref y, x, gx, graphH, "avg energy", texEnergy);
+            // ---- ACTIVE TAB ----
+            if (tab == 0) DrawWorld(ref y, x, w, lineH);
+            else if (tab == 1) DrawLife(ref y, x, w, lineH, graphH);
+            else DrawEvolution(ref y, x, w, lineH, smH);
+        }
+
+        float ContentHeight(float w, float lineH, float graphH, float smH)
+        {
+            if (tab == 0)
+            {
+                float sh = (stats != null) ? body.CalcHeight(new GUIContent(stats.Readout), w) : lineH * 8f;
+                return sh + lineH * 1.8f;
+            }
+            if (tab == 1) return lineH * 2.5f + (lineH + graphH + 10f) * 3f + lineH * 5f;
+            int rows = census != null ? Mathf.Min(census.Count, 12) : 0;
+            return lineH * 1.5f + (rows + 2) * smH + smH;
+        }
+
+        void DrawWorld(ref float y, float x, float w, float lineH)
+        {
+            if (stats != null)   // the full local-environment readout (time, biome, depth, weather...) folded in here
+            {
+                var content = new GUIContent(stats.Readout);
+                float h = body.CalcHeight(content, w);
+                GUI.Label(new Rect(x, y, w, h), content, body); y += h + 2f;
+            }
+            bool cur = colony != null && colony.CurrentsReady;
+            int vents = food != null ? food.Vents.Count : 0, cols = colony != null ? colony.Colonies : 0;
+            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>currents</color> {(cur ? "flowing" : "warming up")}    vents <b>{vents}</b>    colonies <b>{cols}</b>", body); y += lineH;
+        }
+
+        void DrawLife(ref float y, float x, float w, float lineH, float graphH)
+        {
+            int surf = colony != null ? colony.Drifters : 0, deep = colony != null ? colony.Rifters : 0;
+            float avgE = colony != null ? colony.AvgEnergy : 0f;
+            float dm = colony != null ? colony.DrifterMass : 0f, rm = colony != null ? colony.RifterMass : 0f;
+            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>drifters {surf}  m{dm:F1}</color>    <color=#ff9e4d>rifters {deep}  m{rm:F1}</color>    energy <b>{avgE:F1}</b>", body); y += lineH + 4f;
+            DrawGraph(ref y, x, w - 24f, graphH, "population", texPop);
+            DrawGraph(ref y, x, w - 24f, graphH, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color>", texNiche);
+            DrawGraph(ref y, x, w - 24f, graphH, "avg energy", texEnergy);
+            var eff = colony != null ? colony.AvgEffAll() : null;
+            if (eff != null && eff.Length >= 7)
+            {
+                GUI.Label(new Rect(x, y, w, lineH), "<b>evolving</b>", body); y += lineH;
+                GUI.Label(new Rect(x, y, w, lineH), $"jaws {eff[3]:F2}  detox {eff[4]:F2}  pressure {eff[5]:F2}  senses {eff[6]:F2}", body); y += lineH;
+                GUI.Label(new Rect(x, y, w, lineH), $"carnivory {colony.AvgCarnivory:F2}/{colony.MaxCarnivory:F2}    invest {colony.AvgInvest:F2}", body); y += lineH;
+                GUI.Label(new Rect(x, y, w, lineH), $"plankton  density {colony.PlanktonDensity:F2}  tough {colony.PlanktonTough:F2}  toxic {colony.PlanktonToxic:F2}", body); y += lineH;
+            }
+        }
+
+        void DrawEvolution(ref float y, float x, float w, float lineH, float smH)
+        {
+            int forms = census != null ? census.Count : 0;
+            GUI.Label(new Rect(x, y, w, lineH), $"<b>THE RADIATION</b>  <color=#67727f>({forms} forms)</color>", body); y += lineH + 2f;
+            if (census == null) return;
+            int shown = 0;
+            foreach (bool vent in new[] { false, true })
+            {
+                var group = census.Where(s => s.vent == vent).ToList();
+                if (group.Count == 0) continue;
+                string hex = vent ? "ff9e4d" : "8cffa6";
+                GUI.Label(new Rect(x, y, w, smH), $"<color=#{hex}><b>{group[0].genus}</b></color>  <color=#67727f>({(vent ? "rifters" : "drifters")}, {group.Sum(s => s.count)})</color>", small); y += smH;
+                foreach (var s in group)
+                {
+                    if (shown >= 12) break;
+                    GUI.Label(new Rect(x + 16f, y, w - 16f, smH), $"· {s.species} <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small); y += smH;
+                    shown++;
+                }
+            }
         }
 
         void DrawGraph(ref float y, float x, float gw, float h, string title, Texture2D tex)

@@ -8,7 +8,8 @@ using ProceduralWorld;
 public class StatsScreen : MonoBehaviour
 {
     Transform player; Atmosphere atmo; WorldSampler sampler;
-    bool show = true; string text = ""; float lastLog; GUIStyle style; float seaY;
+    bool show = true; public bool standalone = true; string text = ""; float lastLog; GUIStyle style; float seaY;
+    public string Readout => text;   // the unified panel's World tab draws this instead of a second panel
 
     void Start()
     {
@@ -56,7 +57,7 @@ public class StatsScreen : MonoBehaviour
 
     void OnGUI()
     {
-        if (!show) return;
+        if (!show || !standalone) return;   // subsumed into the Dashboard's World tab when not standalone
         int fs = Mathf.Max(18, Mathf.RoundToInt(Screen.height / 38f));   // scales with resolution
         if (style == null || style.fontSize != fs)
         {

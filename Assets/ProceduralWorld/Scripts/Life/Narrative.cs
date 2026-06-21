@@ -32,7 +32,7 @@ namespace ProceduralWorld.Life
         {
             var sb = new StringBuilder();
             for (int i = 0; i < eff.Length && i < TraitWord.Length; i++)
-                if (eff[i] > 0.2f) { if (sb.Length > 0) sb.Append(", "); sb.Append(TraitWord[i]); }
+                if (eff[i] > 0.12f) { if (sb.Length > 0) sb.Append(", "); sb.Append(TraitWord[i]); }
             return sb.Length == 0 ? "unspecialized" : sb.ToString();
         }
 

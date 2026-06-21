@@ -506,5 +506,37 @@ namespace ProceduralWorld.Life
                 if (rng.NextDouble() < frac) { pop[i].carnivory = carn; pop[i].eff[F_Sense] = sense; k++; }
             Debug.Log($"[PRED] seeded {k} carnivores (carn {carn}, sense {sense})");
         }
+
+        // --- HUD data (read on the panel's sample timer, not per-frame) ---
+        public float AvgCarnivory => pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f;
+        public float MaxCarnivory => pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
+        public float PlanktonDensity => plankton != null ? plankton.AverageDensity() : 0f;
+        public float PlanktonTough => plankton != null ? plankton.AverageTough() : 0f;
+        public float PlanktonToxic => plankton != null ? plankton.AverageToxic() : 0f;
+        public float[] AvgEffAll() => AvgEff(pop);
+        public string[] TraitNames => new[] { "metabolism", "feeding", "locomotion", "jaws", "detox", "pressure", "senses" };
+        public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) for (int i = 0; i < F_Count; i++) s += c.eff[i]; return s / pop.Count; } }
+
+        // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance.
+        public class Species { public string genus, species, desc; public int count; public bool vent; }
+        public List<Species> Census()
+        {
+            var map = new Dictionary<string, Species>();
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                string full = Narrative.Name(c.eff, c.vent);
+                if (!map.TryGetValue(full, out var s))
+                {
+                    int sp = full.IndexOf(' ');
+                    s = new Species { genus = sp > 0 ? full.Substring(0, sp) : full, species = sp > 0 ? full.Substring(sp + 1) : "", vent = c.vent, desc = Narrative.Describe(c.eff, c.vent) };
+                    map[full] = s;
+                }
+                s.count++;
+            }
+            var list = new List<Species>(map.Values);
+            list.Sort((a, b) => b.count - a.count);
+            return list;
+        }
     }
 }
