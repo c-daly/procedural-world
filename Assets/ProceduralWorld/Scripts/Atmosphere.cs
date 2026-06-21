@@ -46,6 +46,7 @@ namespace ProceduralWorld
         LineRenderer bolt;
         float flash, strikeTimer = 8f, boltShow;
         WorldSampler sampler;
+        float skyRefY;   // sea level: clouds/rain hold above this, and vanish when the camera goes under
         public int maxFires = 20;
         public float diurnalSwing = 0.12f;   // day/night felt-temperature swing
         public float weatherChill = 0.09f;   // cooling from rain (cloud cools a fraction of this)
@@ -59,7 +60,7 @@ namespace ProceduralWorld
             var fpc = FindFirstObjectByType<FirstPersonController>();
             if (fpc != null) player = fpc.transform;
             var world = FindFirstObjectByType<InfiniteWorld>();
-            if (world != null) sampler = world.Sampler;
+            if (world != null) { sampler = world.Sampler; skyRefY = world.seaLevelY; }
             skybox = RenderSettings.skybox;
             RenderSettings.fog = true;
             BuildRain();
@@ -284,17 +285,25 @@ namespace ProceduralWorld
 
         void ApplyRain()
         {
+            // Weather lives in the sky. The cloud layer must hold at sky altitude instead of riding the
+            // diver down past the surface, and underwater the camera should see neither clouds nor rain.
+            bool aboveWater = player == null || player.position.y >= skyRefY - 3f;
             if (cloudGO != null && player != null)
             {
-                cloudGO.transform.position = player.position + new Vector3(0f, 240f, 0f);
-                var cv = cloudGO.GetComponent<ParticleSystem>().velocityOverLifetime;   // fresh module (survives hot-reload)
-                cv.x = new ParticleSystem.MinMaxCurve(windWorld.x * 2.5f);              // clouds ride the real wind
-                cv.z = new ParticleSystem.MinMaxCurve(windWorld.y * 2.5f);
+                if (cloudGO.activeSelf != aboveWater) cloudGO.SetActive(aboveWater);
+                if (aboveWater)
+                {
+                    float refY = Mathf.Max(player.position.y, skyRefY);                 // hold above sea even when diving
+                    cloudGO.transform.position = new Vector3(player.position.x, refY + 240f, player.position.z);
+                    var cv = cloudGO.GetComponent<ParticleSystem>().velocityOverLifetime;   // fresh module (survives hot-reload)
+                    cv.x = new ParticleSystem.MinMaxCurve(windWorld.x * 2.5f);              // clouds ride the real wind
+                    cv.z = new ParticleSystem.MinMaxCurve(windWorld.y * 2.5f);
+                }
             }
             if (rainPS == null) return;
             if (player != null)
                 rainPS.transform.position = player.position + new Vector3(-windWorld.x * 0.25f, 24f, -windWorld.y * 0.25f);
-            var emit = rainPS.emission; emit.rateOverTime = rain * 4500f;
+            var emit = rainPS.emission; emit.rateOverTime = aboveWater ? rain * 4500f : 0f;   // no rain underwater
             var rvel = rainPS.velocityOverLifetime;                            // fresh modules (survive hot-reload)
             rvel.x = new ParticleSystem.MinMaxCurve(windWorld.x * 0.6f);       // rain slants with the wind
             rvel.z = new ParticleSystem.MinMaxCurve(windWorld.y * 0.6f);
