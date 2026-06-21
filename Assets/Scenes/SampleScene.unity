@@ -675,7 +675,7 @@ MonoBehaviour:
     ridgeHeight: 145
     seaLevel: 0.46
     beachHeight: 1.2
-    waterDepthScale: 95
+    waterDepthScale: 250
     oceanPoleTemp: 0.12
     oceanEquatorTemp: 0.82
     deepOceanTemp: 0.1
@@ -827,17 +827,23 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: de510fd49a5d4e141988c77bb766fdb4, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.Life.OceanColony
-  startCount: 24
-  maxCount: 60
+  sites: 10
+  driftPerSite: 3
+  riftPerSite: 2
+  maxCount: 120
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
-  feedRate: 5
   metabolicRate: 0.08
   mutationRate: 0.12
+  feedRate: 5
   photicTarget: 12
   depthSpring: 0.6
   currentStrength: 2.5
+  shadeRadius: 16
+  shadeK: 0.5
+  ventEnergy: 8
+  ventPin: 1.6
   hydroDensity: 2
 --- !u!4 &1277313723
 Transform:

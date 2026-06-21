@@ -8,13 +8,13 @@ using ProceduralWorld;
 public class StatsScreen : MonoBehaviour
 {
     Transform player; Atmosphere atmo; WorldSampler sampler;
-    bool show = true; string text = ""; float lastLog; GUIStyle style;
+    bool show = true; string text = ""; float lastLog; GUIStyle style; float seaY;
 
     void Start()
     {
         var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform;
         atmo = FindFirstObjectByType<Atmosphere>();
-        var world = FindFirstObjectByType<InfiniteWorld>(); if (world != null) sampler = world.Sampler;
+        var world = FindFirstObjectByType<InfiniteWorld>(); if (world != null) { sampler = world.Sampler; seaY = world.seaLevelY; }
     }
 
     void Update()
@@ -39,16 +39,18 @@ public class StatsScreen : MonoBehaviour
         if (atmo != null)
         {
             sb.AppendLine($"<b>day</b> {atmo.timeOfDay:F2}   <b>season</b> {atmo.CurrentSeason:F2} ({Season(atmo.CurrentSeason, north)})   yr-day {t:F1}");
-            sb.AppendLine($"<b>felt temp</b> {atmo.CurrentTemperature:F2}");
+            sb.AppendLine($"<b>felt temp</b> {AirC(atmo.CurrentTemperature):F0}°C");
         }
         sb.AppendLine($"<b>{(water ? "Ocean" : Biome(sm.temperature, sm.moisture))}</b>   pos ({p.x:F0}, {p.z:F0})");
+        float elev = p.y - seaY;
+        sb.AppendLine(elev >= 0f ? $"<b>elevation</b> {elev:F0} m" : $"<b>depth</b> {-elev:F0} m below sea");
         var cam = Camera.main;
         if (cam != null) { float hd = Mathf.Repeat(Mathf.Atan2(cam.transform.forward.x, cam.transform.forward.z) * Mathf.Rad2Deg, 360f); sb.AppendLine($"<b>facing {Compass(hd)}</b> ({hd:F0}°)"); }
-        sb.AppendLine($"climate temp {sm.temperature:F2}   soil water {sm.moisture:F2}");
+        sb.AppendLine($"climate temp {AirC(sm.temperature):F0}°C   soil water {sm.moisture:F2}");
         sb.AppendLine($"humidity {w.humidity:F2}   pressure {w.pressure:+0.00;-0.00}");
         sb.AppendLine($"cloud {w.cloud:F2}   rain {w.rain:F2}   wind {w.wind.magnitude:F1}");
         if (water)
-            sb.AppendLine($"sea-surf temp {sampler.SeaSurfaceTemp(p.x, p.z):F2}   depth {sm.waterDepth:F2}");
+            sb.AppendLine($"sea-surf temp {SeaC(sampler.SeaSurfaceTemp(p.x, p.z)):F0}°C   seabed {sm.waterDepth * sampler.Settings.waterDepthScale:F0} m down");
         return sb.ToString().TrimEnd();
     }
 
@@ -67,6 +69,10 @@ public class StatsScreen : MonoBehaviour
         var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f); GUI.DrawTexture(rect, Texture2D.whiteTexture); GUI.color = prev;
         GUI.Label(rect, content, style);
     }
+
+    // The sim carries temperature as a 0..1 index; map it to approximate degrees for display.
+    static float AirC(float t) => Mathf.Lerp(-20f, 40f, Mathf.Clamp01(t));
+    static float SeaC(float t) => Mathf.Lerp(-2f, 30f, Mathf.Clamp01(t));
 
     static string Biome(float temp, float moist)
     {
