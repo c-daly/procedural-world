@@ -147,6 +147,28 @@ namespace ProceduralWorld.Life
             Collect(root, null, nodes);
             return nodes.Count;
         }
+
+        // Mass without building any GameObjects -- mirrors CreatureBuilder.BuildSubtree exactly
+        // (same scale clamps, SurfaceThickness, part/depth caps, mirroring). The data tier needs this.
+        public float EstimateMass()
+        {
+            int parts = 0;
+            return Mathf.Max(0.2f, MassWalk(root, 0, ref parts));
+        }
+
+        static float MassWalk(PartGene p, int depth, ref int parts)
+        {
+            if (parts >= 28 || depth > 6) return 0f;
+            parts++;
+            float ey = (p.type == PartType.Surface) ? 0.04f : Mathf.Max(0.08f, p.size.y);
+            float m = Mathf.Max(0.08f, p.size.x) * ey * Mathf.Max(0.2f, p.size.z) * p.density;
+            foreach (var c in p.children)
+            {
+                m += MassWalk(c, depth + 1, ref parts);
+                if (c.mirror) m += MassWalk(c, depth + 1, ref parts);
+            }
+            return m;
+        }
     }
 
     // ---- DEVELOPMENT: genome -> rigid compound body + aero surfaces -----------------------------

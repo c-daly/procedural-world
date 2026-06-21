@@ -5,19 +5,17 @@ using ProceduralWorld;
 
 namespace ProceduralWorld.Life
 {
-    // Step 1, two tribes: graph-genome creatures living in the real ocean under LOCAL COMPETITION.
-    //   * Drifters feed on photic (sunlight) food and compete by SHADING -- crowd the light layer and
-    //     each body gets a thinner slice.
-    //   * Rifters feed at the hydrothermal vents on the deep floor and compete by POSITION -- each vent
-    //     emits a fixed flux, split among whoever crowds its mouth, weighted by proximity.
-    // No fitness function: eat, pay metabolism for your mass, split a mutated child on surplus, die
-    // when empty. Two orthogonal niches -> two selective regimes -> two lineages that evolve apart.
-    // Passive drift for now (real buoyancy + hydro drag; surface currents carry drifters, the deep
-    // rifters hold their vent); active swimming is the next rung.
+    // LOD life -- the DATA tier. Every creature is a plain record in a registry, advanced by a cheap
+    // far-field tick: it moves toward its habitat's food (the photic depth for drifters, the home vent
+    // for rifters) at a cached speed, eats / pays metabolism / breeds / dies, all as data. No
+    // GameObjects, no physics here. Physics lives only in the near-field around the player (Phase 2),
+    // where it overwrites the cached speed with the real thing. See 2026-06-21-lod-life-design.md.
+    //
+    // Two tribes, two niches, survival is the only score -- exactly as before, just off the rigidbodies.
     public class OceanColony : MonoBehaviour
     {
         [Header("Population")]
-        public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 110, seed = 20260621;
+        public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 400, seed = 20260621;
 
         [Header("Energy economy")]
         public float startEnergy = 6f, reproEnergy = 13f;
@@ -25,21 +23,22 @@ namespace ProceduralWorld.Life
 
         [Header("Drifters (photic / shading)")]
         public float feedRate = 5f;                 // energy/sec at full, unshaded light
-        public float photicTarget = 12f, depthSpring = 0.6f, currentStrength = 2.5f;
+        public float photicTarget = 12f;            // metres below the surface the drifters hold
         public float shadeRadius = 16f, shadeK = 0.7f;
+        public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
 
         [Header("Rifters (vents / flux-sharing)")]
-        public float ventEnergy = 8f;               // energy/sec a vent emits, split among claimants by proximity
-        public float ventPin = 1.6f;                // spring holding a rifter at its vent
+        public float ventEnergy = 8f;               // energy/sec a vent emits, split by proximity
+        public float riftSpeed = 2.0f;
 
-        public float hydroDensity = 2.0f;
-
-        class Critter
+        // One entity = one data record. No GameObject, no Rigidbody.
+        class Ent
         {
-            public GameObject go; public Rigidbody rb; public BodyGenome genome; public float energy;
-            public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade;
+            public int id; public Vector3 pos; public float speed; public float energy; public float mass;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts;
         }
-        readonly List<Critter> pop = new List<Critter>();
+        readonly List<Ent> pop = new List<Ent>();
+        int nextId;
         System.Random rng;
         OceanFood food; WorldSampler sampler; float seaY;
         OceanField field; volatile bool fieldReady;
@@ -51,13 +50,12 @@ namespace ProceduralWorld.Life
             rng = new System.Random(seed);
             food = FindFirstObjectByType<OceanFood>();
             var world = FindFirstObjectByType<InfiniteWorld>();
-            if (world == null) { Debug.LogWarning("[COLONY] no InfiniteWorld; disabling"); enabled = false; return; }
+            if (world == null) { Debug.LogWarning("[LIFE] no InfiniteWorld; disabling"); enabled = false; return; }
             sampler = world.Sampler; seaY = world.seaLevelY;
             var oldPlankton = FindFirstObjectByType<Plankton>();
-            if (oldPlankton != null) oldPlankton.enabled = false;   // retire the old player-tied plankton; this colony replaces it
+            if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
-            // Seeding is deferred to SeedColony() below: component Start order isn't guaranteed, so
-            // reading OceanFood.Vents here can find an empty list (OceanFood places them in its own Start).
+            // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
         bool seeded; float seedWait;
@@ -66,25 +64,22 @@ namespace ProceduralWorld.Life
         {
             int nv = (food != null) ? food.Vents.Count : 0;
             sumProx = new float[Mathf.Max(1, nv)];
-
-            // Founder colonies at the OPTIMAL spots: each of the first `sites` vents gets rifters at its
-            // mouth and drifters in the sunlit column above it -- life spread across the ocean's hotspots.
             int s = Mathf.Clamp(nv > 0 ? nv : 1, 1, sites);
             for (int k = 0; k < s; k++)
             {
                 Vector3 v = (nv > 0) ? food.Vents[k] : new Vector3(1739f, 0f, 8696f);
                 Vector3 photic = new Vector3(v.x, seaY - photicTarget, v.z);
                 for (int i = 0; i < driftPerSite; i++)
-                    Spawn(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, Vector3.zero);
+                    Add(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, Vector3.zero);
                 for (int i = 0; i < riftPerSite; i++)
-                    Spawn(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v);
+                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v);
             }
-            Debug.Log($"[COLONY] seeded {s} founder sites ({driftPerSite} drifters + {riftPerSite} rifters each) across {nv} vents; sea y={seaY:F0}");
+            Debug.Log($"[LIFE] seeded {s} founder sites ({driftPerSite} drifters + {riftPerSite} rifters each) across {nv} vents; sea y={seaY:F0}");
         }
 
         float Rand(float a) => (float)(rng.NextDouble() - 0.5) * 2f * a;
 
-        // pick a nearby vent (nearest of a few random samples) so dispersal is a survivable local hop
+        // pick a nearby vent (nearest of a few samples) so dispersal is a survivable local hop
         Vector3 NearbyVent(Vector3 from)
         {
             int n = food.Vents.Count, best = rng.Next(n); float bestD = float.MaxValue;
@@ -92,19 +87,14 @@ namespace ProceduralWorld.Life
             return food.Vents[best];
         }
 
-        void Spawn(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home)
+        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home)
         {
-            var go = CreatureBuilder.Develop(g, out var surf);
-            foreach (var col in go.GetComponentsInChildren<Collider>()) Destroy(col);   // drifters never collide: drop the compound colliders (big physics + memory saving)
-            go.name = vent ? "Rifter" : "Drifter";
-            go.transform.SetParent(transform, true);
-            go.transform.position = at;
-            var rb = go.GetComponent<Rigidbody>();
-            rb.useGravity = false; rb.linearDamping = 1.2f; rb.angularDamping = 1.5f;
-            rb.detectCollisions = false; rb.inertiaTensor = Vector3.one * 0.5f;   // no colliders -> skip collision, set a sane inertia
-            var aero = go.AddComponent<AeroForce>(); aero.surfaces = surf; aero.airDensity = hydroDensity;
-            Tint(go, vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
-            pop.Add(new Critter { go = go, rb = rb, genome = g, energy = energy, vent = vent, home = home });
+            pop.Add(new Ent
+            {
+                id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
+                mass = g.EstimateMass(), parts = g.PartCount(),
+                speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
+            });
         }
 
         void FixedUpdate()
@@ -114,18 +104,24 @@ namespace ProceduralWorld.Life
             {
                 seedWait += dt;
                 if ((food != null && food.Vents.Count > 0) || seedWait > 3f) { SeedColony(); seeded = true; }
-                return;   // wait until OceanFood has actually placed the vents
+                return;
             }
+            FarTick(dt);
+            logTimer += dt;
+            if (logTimer >= 4f) { logTimer = 0f; Log(); }
+        }
+
+        void FarTick(float dt)
+        {
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
-            // PASS 1 -- competition state: shading counts for drifters, flux claims for rifters
+            // PASS 1 -- competition state: shading for drifters, flux claims for rifters
             for (int i = 0; i < pop.Count; i++)
             {
-                var c = pop[i]; if (c.go == null || c.rb == null) continue;
-                Vector3 p = c.rb.position;
+                var c = pop[i];
                 if (c.vent)
                 {
-                    c.ventIdx = (food != null) ? food.NearestVent(p.x, p.y, p.z, out c.prox) : -1;
+                    c.ventIdx = (food != null) ? food.NearestVent(c.pos.x, c.pos.y, c.pos.z, out c.prox) : -1;
                     if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox;
                 }
                 else
@@ -133,82 +129,87 @@ namespace ProceduralWorld.Life
                     int n = 0;
                     for (int j = 0; j < pop.Count; j++)
                     {
-                        if (j == i) continue; var o = pop[j]; if (o.vent || o.rb == null) continue;
-                        if ((o.rb.position - p).sqrMagnitude < shadeRadius * shadeRadius) n++;
+                        if (j == i) continue; var o = pop[j]; if (o.vent) continue;
+                        if ((o.pos - c.pos).sqrMagnitude < shadeRadius * shadeRadius) n++;
                     }
                     c.shade = n;
                 }
             }
 
-            // PASS 2 -- physics + energy + birth/death
+            // PASS 2 -- move (toward food / habitat) + feed + birth/death
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
-                if (c.go == null || c.rb == null) { pop.RemoveAt(i); continue; }
-                Vector3 p = c.rb.position;
+                Move(c, dt);
 
                 float gain;
                 if (c.vent)
-                {
-                    c.rb.AddForce((c.home - p) * ventPin, ForceMode.Acceleration);   // hold the vent (deep; no surface current)
                     gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * c.prox / sumProx[c.ventIdx] : 0f;
-                }
                 else
                 {
-                    c.rb.AddForce(Vector3.up * depthSpring * (seaY - photicTarget - p.y), ForceMode.Acceleration);
-                    if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(p.x, p.z); c.rb.AddForce(new Vector3(cur.x, 0f, cur.y) * currentStrength, ForceMode.Acceleration); }
-                    float light = food != null ? Mathf.Clamp01(food.PhoticAt(p.x, p.y, p.z)) : 0f;
+                    float light = food != null ? Mathf.Clamp01(food.PhoticAt(c.pos.x, c.pos.y, c.pos.z)) : 0f;
                     gain = feedRate * light / (1f + shadeK * c.shade);
                 }
 
                 c.energy += gain * dt;
-                c.energy -= metabolicRate * c.rb.mass * dt;
-                if (c.energy > energyCap) c.energy = energyCap;   // no hoarding your way to immortality
+                c.energy -= metabolicRate * c.mass * dt;
+                if (c.energy > energyCap) c.energy = energyCap;
 
-                if (c.energy <= 0f) { Destroy(c.go); pop.RemoveAt(i); continue; }
-                if (c.energy >= reproEnergy && pop.Count < maxCount)
-                {
-                    c.energy *= 0.5f;
-                    var child = c.genome.Mutate(rng, mutationRate);
-                    // pressure = how crowded the parent is; pressured parents send pioneers to a fresh site
-                    float pressure = c.vent
-                        ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
-                        : c.shade * 0.06f;
-                    int nvCount = (food != null) ? food.Vents.Count : 0;
-                    if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
-                    {
-                        Vector3 dest = NearbyVent(p);                            // a survivable hop, not a teleport across the map
-                        float arriveE = c.energy - Vector3.Distance(p, dest) * disperseCostPerM;   // energy burned crossing the food-less deep
-                        if (arriveE > 0.5f)                                      // made the crossing -> founds a colony
-                        {
-                            if (c.vent) Spawn(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest);
-                            else Spawn(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero);
-                        }
-                        // else: the pioneer starved on the way -- no colony founded
-                    }
-                    else Spawn(child, p + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home);
-                }
+                if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
+                if (c.energy >= reproEnergy && pop.Count < maxCount) Reproduce(c);
             }
+        }
 
-            logTimer += dt;
-            if (logTimer >= 4f) { logTimer = 0f; Log(); }
+        // Far-field motion: head for the food, at the cached speed. Food == habitat, so this keeps a
+        // drifter in the sunlit layer and a rifter on its vent -- no dead-reckoning off the map.
+        void Move(Ent c, float dt)
+        {
+            Vector3 target;
+            if (c.vent)
+            {
+                target = c.home;   // the vent is its food; hold it
+            }
+            else
+            {
+                Vector3 drift = Vector3.zero;
+                if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(c.pos.x, c.pos.z); drift = new Vector3(cur.x, 0f, cur.y); }
+                target = new Vector3(c.pos.x + drift.x, seaY - photicTarget, c.pos.z + drift.z);   // hold photic depth, ride the current
+            }
+            Vector3 to = target - c.pos;
+            float step = c.speed * dt;
+            c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
+        }
+
+        void Reproduce(Ent c)
+        {
+            c.energy *= 0.5f;
+            var child = c.genome.Mutate(rng, mutationRate);
+            float pressure = c.vent
+                ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
+                : c.shade * 0.06f;
+            int nvCount = (food != null) ? food.Vents.Count : 0;
+            if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
+            {
+                Vector3 dest = NearbyVent(c.pos);
+                float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
+                if (arriveE > 0.5f)
+                {
+                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest);
+                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero);
+                }
+                // else: the pioneer starved on the way
+            }
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home);
         }
 
         void Log()
         {
             var d = pop.Where(c => !c.vent).ToList();
             var r = pop.Where(c => c.vent).ToList();
-            string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.rb.mass):F2} p{(float)d.Average(c => c.genome.PartCount()):F1}" : "D   0 (extinct)";
-            string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.rb.mass):F2} p{(float)r.Average(c => c.genome.PartCount()):F1}" : "R   0 (extinct)";
+            string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
+            string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            Debug.Log($"[COLONY] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} occupied  | currents {(fieldReady ? "on" : "warming")}");
-        }
-
-        void Tint(GameObject go, Color c)
-        {
-            var mpb = new MaterialPropertyBlock();
-            mpb.SetColor("_BaseColor", c);
-            foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.SetPropertyBlock(mpb);
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} occupied  | currents {(fieldReady ? "on" : "warming")} | data tier");
         }
 
         public int Population => pop.Count;
@@ -217,7 +218,7 @@ namespace ProceduralWorld.Life
         public float AvgEnergy { get { if (pop.Count == 0) return 0f; float e = 0f; for (int i = 0; i < pop.Count; i++) e += pop[i].energy; return e / pop.Count; } }
         public bool CurrentsReady => fieldReady;
         public int Colonies { get { var s = new HashSet<int>(); for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].ventIdx >= 0) s.Add(pop[i].ventIdx); return s.Count; } }
-        public float DrifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (!pop[i].vent && pop[i].rb != null) { m += pop[i].rb.mass; n++; } return n > 0 ? m / n : 0f; } }
-        public float RifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].rb != null) { m += pop[i].rb.mass; n++; } return n > 0 ? m / n : 0f; } }
+        public float DrifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (!pop[i].vent) { m += pop[i].mass; n++; } return n > 0 ? m / n : 0f; } }
+        public float RifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent) { m += pop[i].mass; n++; } return n > 0 ? m / n : 0f; } }
     }
 }
