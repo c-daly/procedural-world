@@ -102,9 +102,9 @@ namespace ProceduralWorld
             }
 
             float w = Mathf.Clamp(Screen.width * 0.30f, 380f, 520f);
-            float gx = GW > w - 24 ? w - 24 : GW;
+            float gx = w - 24f;   // graphs span the panel width
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
-            float lineH = body.fontSize + 6f, graphH = lineH * 1.3f;
+            float lineH = body.fontSize + 6f, graphH = lineH * 2.4f;
             float panelH = lineH * 8f + graphH * 3f + 56f;   // sized to the actual content (5 text rows + 3 titled graphs)
 
             var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f);
