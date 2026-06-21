@@ -29,12 +29,12 @@ namespace ProceduralWorld
         Texture2D texPop, texNiche, texEnergy;
         Color32[] pop, niche, energy;
 
-        Plankton plankton; Atmosphere atmo; OceanFood food;
+        Life.OceanColony colony; Atmosphere atmo; OceanFood food;
         float timer; GUIStyle head, body;
 
         void Start()
         {
-            plankton = FindFirstObjectByType<Plankton>();
+            colony = FindFirstObjectByType<Life.OceanColony>();
             atmo = FindFirstObjectByType<Atmosphere>();
             food = FindFirstObjectByType<OceanFood>();
             sAlive = new Series(50); sSurf = new Series(50); sDeep = new Series(50); sEnergy = new Series(2f);
@@ -53,12 +53,12 @@ namespace ProceduralWorld
             if (timer < sampleInterval) return;
             timer = 0f;
 
-            if (plankton != null)
+            if (colony != null)
             {
-                sAlive.Push(plankton.Alive);
-                sSurf.Push(plankton.Surface);
-                sDeep.Push(plankton.Deep);
-                sEnergy.Push(plankton.AvgEnergy);
+                sAlive.Push(colony.Population);
+                sSurf.Push(colony.Drifters);
+                sDeep.Push(colony.Rifters);
+                sEnergy.Push(colony.AvgEnergy);
             }
 
             float popMax = Mathf.Max(sAlive.vmax, 1f);
@@ -96,38 +96,38 @@ namespace ProceduralWorld
             if (!show) return;
             if (body == null)
             {
-                int fs = Mathf.Max(28, Screen.height / 26);
+                int fs = Mathf.Max(22, Screen.height / 36);
                 body = new GUIStyle(GUI.skin.label) { fontSize = fs, richText = true }; body.normal.textColor = Color.white;
                 head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 2 };
             }
 
-            float w = Mathf.Clamp(Screen.width * 0.40f, 460f, 720f);
+            float w = Mathf.Clamp(Screen.width * 0.30f, 380f, 520f);
             float gx = GW > w - 24 ? w - 24 : GW;
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
-            float lineH = body.fontSize + 6f, graphH = lineH * 3f;
+            float lineH = body.fontSize + 6f, graphH = lineH * 1.8f;
             float panelH = lineH * 7f + (lineH + graphH) * 3f + 28f;
 
             var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f);
             GUI.DrawTexture(new Rect(x - 10, y - 8, w + 20, panelH), Texture2D.whiteTexture); GUI.color = prev;
 
-            int alive = plankton != null ? plankton.Alive : 0;
-            int surf = plankton != null ? plankton.Surface : 0;
-            int deep = plankton != null ? plankton.Deep : 0;
-            float avgE = plankton != null ? plankton.AvgEnergy : 0f;
-            bool cur = plankton != null && plankton.CurrentsReady;
+            int alive = colony != null ? colony.Population : 0;
+            int surf = colony != null ? colony.Drifters : 0;
+            int deep = colony != null ? colony.Rifters : 0;
+            float avgE = colony != null ? colony.AvgEnergy : 0f;
+            bool cur = colony != null && colony.CurrentsReady;
             int vents = food != null ? food.Vents.Count : 0;
             float days = atmo != null ? atmo.WorldDays : 0f;
             float temp = atmo != null ? atmo.CurrentTemperature : 0f;
             float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-5f);
 
             GUI.Label(new Rect(x, y, w, lineH), "<b>OCEAN SIM</b>", head); y += lineH + 4f;
-            GUI.Label(new Rect(x, y, w, lineH), $"plankton  <b>{alive}</b>     avg energy <b>{avgE:F2}</b>", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>surface {surf}</color>   <color=#ff9e4d>deep {deep}</color>", body); y += lineH;
+            GUI.Label(new Rect(x, y, w, lineH), $"creatures  <b>{alive}</b>     avg energy <b>{avgE:F1}</b>", body); y += lineH;
+            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>drifters {surf}</color>   <color=#ff9e4d>rifters {deep}</color>", body); y += lineH;
             GUI.Label(new Rect(x, y, w, lineH), $"vents {vents}    currents {(cur ? "on" : "warming")}", body); y += lineH;
             GUI.Label(new Rect(x, y, w, lineH), $"day {days:F1}    felt temp {temp:F2}    fps {fps:F0}", body); y += lineH + 8f;
 
             DrawGraph(ref y, x, gx, graphH, "population", texPop);
-            DrawGraph(ref y, x, gx, graphH, "<color=#8cffa6>surface</color> / <color=#ff9e4d>deep</color>", texNiche);
+            DrawGraph(ref y, x, gx, graphH, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color>", texNiche);
             DrawGraph(ref y, x, gx, graphH, "avg energy", texEnergy);
         }
 

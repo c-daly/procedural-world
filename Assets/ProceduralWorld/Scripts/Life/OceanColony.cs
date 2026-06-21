@@ -53,6 +53,8 @@ namespace ProceduralWorld.Life
             var world = FindFirstObjectByType<InfiniteWorld>();
             if (world == null) { Debug.LogWarning("[COLONY] no InfiniteWorld; disabling"); enabled = false; return; }
             sampler = world.Sampler; seaY = world.seaLevelY;
+            var oldPlankton = FindFirstObjectByType<Plankton>();
+            if (oldPlankton != null) oldPlankton.enabled = false;   // retire the old player-tied plankton; this colony replaces it
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             // Seeding is deferred to SeedColony() below: component Start order isn't guaranteed, so
             // reading OceanFood.Vents here can find an empty list (OceanFood places them in its own Start).
@@ -181,5 +183,9 @@ namespace ProceduralWorld.Life
         }
 
         public int Population => pop.Count;
+        public int Drifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (!pop[i].vent) n++; return n; } }
+        public int Rifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent) n++; return n; } }
+        public float AvgEnergy { get { if (pop.Count == 0) return 0f; float e = 0f; for (int i = 0; i < pop.Count; i++) e += pop[i].energy; return e / pop.Count; } }
+        public bool CurrentsReady => fieldReady;
     }
 }
