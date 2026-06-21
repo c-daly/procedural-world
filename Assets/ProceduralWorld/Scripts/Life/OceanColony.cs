@@ -26,18 +26,22 @@ namespace ProceduralWorld.Life
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
-        public float grazePowerCost = 0.5f, grazePowerMut = 0.03f;   // jaws/digestion to crack plankton armor cost upkeep
+        public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
 
         [Header("Rifters (vents / flux-sharing)")]
         public float ventEnergy = 8f;               // energy/sec a vent emits, split by proximity
         public float riftSpeed = 2.0f;
 
+        // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
+        // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Count = 4;
+
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float grazePower;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -101,14 +105,21 @@ namespace ProceduralWorld.Life
             return food.Vents[best];
         }
 
-        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float grazePower = 0f)
+        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null)
         {
             pop.Add(new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(), grazePower = grazePower,
+                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count],
                 speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
             });
+        }
+
+        float[] MutateEff(float[] src)
+        {
+            var e = (float[])src.Clone();
+            for (int i = 0; i < e.Length; i++) e[i] = Mathf.Max(0f, e[i] + Rand(effMut));
+            return e;
         }
 
         void FixedUpdate()
@@ -249,20 +260,24 @@ namespace ProceduralWorld.Life
                 var c = pop[i];
                 if (!avatars.ContainsKey(c.id)) Move(c, dt);   // near entities are moved by their physics swimmer
 
+                float feedMul = 1f + effBenefit * c.eff[F_Feed];
                 if (c.vent)
                 {
                     float gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * c.prox / sumProx[c.ventIdx] : 0f;
-                    c.energy += gain * dt;
+                    c.energy += gain * feedMul * dt;
                 }
                 else
                 {
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z);
-                    float palat = 1f - plankton.DefenseAt(c.pos.x, c.pos.z) * (1f - c.grazePower);   // armor resists; grazePower overcomes it
-                    c.energy += grazeRate * dens * palat * dt;
+                    float crack = Mathf.Clamp01(c.eff[F_Crack]);
+                    float palat = 1f - plankton.DefenseAt(c.pos.x, c.pos.z) * (1f - crack);   // armor resists; cracking overcomes
+                    c.energy += grazeRate * dens * palat * feedMul * dt;
                     plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * dt);
                 }
 
-                c.energy -= metabolicRate * c.mass * (1f + grazePowerCost * c.grazePower) * dt;   // strong jaws cost upkeep
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack];
+                float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
+                c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * dt;          // every efficiency costs upkeep
                 if (c.energy > energyCap) c.energy = energyCap;
 
                 if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
@@ -292,7 +307,7 @@ namespace ProceduralWorld.Life
                 target = new Vector3(p.x + h.x * probe, seaY - photicTarget, p.z + h.z * probe);
             }
             Vector3 to = target - c.pos;
-            float step = c.speed * dt;
+            float step = c.speed * (1f + effBenefit * c.eff[F_Loco]) * dt;   // locomotion efficiency
             c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
         }
 
@@ -300,7 +315,7 @@ namespace ProceduralWorld.Life
         {
             c.energy *= 0.5f;
             var child = c.genome.Mutate(rng, mutationRate);
-            float gp = Mathf.Clamp01(c.grazePower + Rand(grazePowerMut));   // graze-power coevolves against plankton armor
+            float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
             float pressure = c.vent
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
                 : (1f - plankton.DensityAt(c.pos.x, c.pos.z) / Mathf.Max(plankton.CapAt(c.pos.x, c.pos.z), 1e-3f)) * 0.2f;   // grazed-out water -> pioneer leaves
@@ -311,12 +326,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, gp);
-                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, gp);
+                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce);
+                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce);
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, gp);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, ce);
         }
 
         void Log()
@@ -326,8 +341,8 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float gpAvg = d.Count > 0 ? d.Average(c => c.grazePower) : 0f;
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} armor {plankton.AverageDefense():F2} vs graze {gpAvg:F2} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack]) : 0f;
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} armor {plankton.AverageDefense():F2} | invest {invAvg:F2} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
 
         public int Population => pop.Count;
