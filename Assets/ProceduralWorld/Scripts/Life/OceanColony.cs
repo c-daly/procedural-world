@@ -29,6 +29,7 @@ namespace ProceduralWorld.Life
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
         public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
         public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
+        public float ventGrazeRate = 10f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent bacteria mat: yield split among grazers (stable like the old flux) + depletable/evolvable
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
@@ -54,6 +55,7 @@ namespace ProceduralWorld.Life
         OceanField field; volatile bool fieldReady;
         PlanktonField plankton;
         float[] preyMass, predPressure;   // per-cell: meat available + local hunting intensity (predation reuses the plankton grid)
+        VentMat ventMat;                   // the chemosynthetic producer rifters graze, one mat per vent
         float[] sumProx;
         float logTimer;
 
@@ -93,6 +95,7 @@ namespace ProceduralWorld.Life
         {
             int nv = (food != null) ? food.Vents.Count : 0;
             sumProx = new float[Mathf.Max(1, nv)];
+            ventMat = new VentMat(Mathf.Max(1, nv), matCap, seed + 11) { growth = matGrowth };
             int s = Mathf.Clamp(nv > 0 ? nv : 1, 1, sites);
             for (int k = 0; k < s; k++)
             {
@@ -101,7 +104,7 @@ namespace ProceduralWorld.Life
                 for (int i = 0; i < driftPerSite; i++)
                     Add(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, Vector3.zero, StarterEff(F_Photo));
                 for (int i = 0; i < riftPerSite; i++)
-                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v, StarterEff(F_Chemo));
+                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v, VentFounderEff());
             }
             Debug.Log($"[LIFE] seeded {s} founder sites ({driftPerSite} drifters + {riftPerSite} rifters each) across {nv} vents; sea y={seaY:F0}");
         }
@@ -117,6 +120,7 @@ namespace ProceduralWorld.Life
         }
 
         float[] StarterEff(int trophy) { var e = new float[F_Count]; e[trophy] = 1f; return e; }   // founders born specialized in one energy base
+        float[] VentFounderEff() { var e = new float[F_Count]; e[F_Chemo] = 1f; e[F_Press] = 0.9f; return e; }   // vent natives are born deep-adapted
 
         void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0, float carnivory = 0f)
         {
@@ -322,6 +326,7 @@ namespace ProceduralWorld.Life
         void FarTick(float dt)
         {
             plankton.Tick(dt);
+            if (ventMat != null) ventMat.Tick(dt);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
             // PASS 1 -- rifters stake their vent (proximity-weighted flux). Drifters now compete by
@@ -330,9 +335,9 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 float chemo0 = c.eff[F_Chemo];
-                if (chemo0 <= 0.01f) { c.ventIdx = -1; continue; }   // only the chemosynthetic compete for a vent
-                c.ventIdx = (food != null) ? food.NearestVent(c.pos.x, c.pos.y, c.pos.z, out c.prox) : -1;
-                if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox * c.area * chemo0;   // claim scales with size AND chemotrophy
+                if (chemo0 <= 0.01f) { c.ventIdx = -1; continue; }   // only the chemosynthetic seek a vent
+                c.ventIdx = (food != null) ? food.NearestVent(c.pos.x, c.pos.y, c.pos.z, out c.prox) : -1;   // which mat you're grazing
+                if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox * c.area * chemo0;   // claims at this vent
             }
 
             // PASS 1b -- build the predation layers on the plankton grid: meat available + local hunting intensity
@@ -358,11 +363,11 @@ namespace ProceduralWorld.Life
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
                 float herb = 1f - c.carnivory;                // carnivores draw less from producers
                 float photo = c.eff[F_Photo], chemo = c.eff[F_Chemo];
+                float feedArea = 0.6f + 0.4f * c.area / feedAreaRef;   // surface bonus, used by both energy bases
 
                 // PHOTOSYNTHETIC base -- graze the sunlit plankton, gated by how phototrophic you are
                 if (photo > 0.01f)
                 {
-                    float feedArea = 0.6f + 0.4f * c.area / feedAreaRef;            // gentle surface bonus for grazers
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z);
                     float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
                     float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z) * (1f - crack))      // crushing vs armor
@@ -370,12 +375,17 @@ namespace ProceduralWorld.Life
                     c.energy += grazeRate * dens * palat * photo * fe * feedArea * herb * dt;
                     plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * photo * feedArea * herb * dt);
                 }
-                // CHEMOSYNTHETIC base -- harvest vent flux, gated by chemotrophy. You can't eat a vent on a
-                // photosynthetic body: a sun-grazer that sinks here has chemo~0 and starves until it evolves it.
-                if (chemo > 0.01f && c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f)
+                // CHEMOSYNTHETIC base -- graze the standing vent bacteria mat (a depletable producer the vent
+                // regrows), gated by chemotrophy. The mat evolves armor + toxin too, so rifters need crack/detox.
+                if (chemo > 0.01f && c.ventIdx >= 0 && ventMat != null && sumProx[c.ventIdx] > 1e-4f)
                 {
-                    float gain = ventEnergy * (c.prox * c.area * chemo) / sumProx[c.ventIdx];   // share of the fixed flux
-                    c.energy += gain * fe * herb * dt;
+                    int v = c.ventIdx;
+                    float B = ventMat.BiomassAt(v);
+                    float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
+                    float palat = (1f - ventMat.ToughAt(v) * (1f - crack)) * (1f - ventMat.ToxicAt(v) * (1f - detox));
+                    float share = (c.prox * c.area * chemo) / sumProx[v];   // the mat's yield is SPLIT among its grazers -> smooth density-dependence, no boom-bust
+                    c.energy += ventGrazeRate * B * share * palat * fe * herb * dt;
+                    ventMat.Deplete(v, ventGrazeImpact * B * share * palat * dt);
                 }
 
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
@@ -451,7 +461,7 @@ namespace ProceduralWorld.Life
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
             bool chemo = ce[F_Chemo] > ce[F_Photo];   // the CHILD's evolved energy base decides where it belongs
             float pressure = chemo
-                ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
+                ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.1f : 0f)   // crowded vent -> pioneer leaves to colonize another
                 : (1f - plankton.DensityAt(c.pos.x, c.pos.z) / Mathf.Max(plankton.CapAt(c.pos.x, c.pos.z), 1e-3f)) * 0.2f;   // grazed-out water -> pioneer leaves
             int nvCount = (food != null) ? food.Vents.Count : 0;
             if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
@@ -482,7 +492,8 @@ namespace ProceduralWorld.Life
             float snsAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Sense]) : 0f;
             float dPho = d.Count > 0 ? d.Average(c => c.eff[F_Photo]) : 0f, dChm = d.Count > 0 ? d.Average(c => c.eff[F_Chemo]) : 0f;
             float rPho = r.Count > 0 ? r.Average(c => c.eff[F_Photo]) : 0f, rChm = r.Count > 0 ? r.Average(c => c.eff[F_Chemo]) : 0f;
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float vb = ventMat != null ? ventMat.AvgBiomass() : 0f, vt = ventMat != null ? ventMat.AvgTough() : 0f, vx = ventMat != null ? ventMat.AvgToxic() : 0f;
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
