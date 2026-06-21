@@ -45,6 +45,14 @@ namespace ProceduralWorld.Life
         float[] sumProx;
         float logTimer;
 
+        [Header("Near-field (LOD)")]
+        public float nearRadius = 110f;       // entities within this of the camera get a visible body
+        public int maxAvatars = 150;          // safety cap on instantiated near-field bodies
+        readonly Dictionary<int, GameObject> avatars = new();
+        readonly HashSet<int> nearIds = new();
+        readonly List<int> toCull = new();
+        Transform viewer;
+
         void Start()
         {
             rng = new System.Random(seed);
@@ -109,6 +117,52 @@ namespace ProceduralWorld.Life
             FarTick(dt);
             logTimer += dt;
             if (logTimer >= 4f) { logTimer = 0f; Log(); }
+        }
+
+        // Near-field LOD: entities within nearRadius of the camera get a visible body that follows their
+        // data record; it's despawned when they leave. Only the near handful exist as GameObjects --
+        // everyone else stays pure data. (Kinematic avatars for now; real near-field physics is next.)
+        void Update()
+        {
+            if (!seeded) return;
+            if (viewer == null) { var cam = Camera.main; if (cam == null) return; viewer = cam.transform; }
+            Vector3 center = viewer.position; float r2 = nearRadius * nearRadius;
+
+            nearIds.Clear();
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var e = pop[i];
+                if ((e.pos - center).sqrMagnitude >= r2) continue;
+                nearIds.Add(e.id);
+                if (avatars.TryGetValue(e.id, out var go)) { if (go != null) go.transform.position = e.pos; }
+                else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
+            }
+
+            if (avatars.Count > nearIds.Count)
+            {
+                toCull.Clear();
+                foreach (var kv in avatars) if (!nearIds.Contains(kv.Key)) toCull.Add(kv.Key);
+                for (int i = 0; i < toCull.Count; i++) { var id = toCull[i]; if (avatars[id] != null) Destroy(avatars[id]); avatars.Remove(id); }
+            }
+        }
+
+        GameObject MakeAvatar(Ent e)
+        {
+            var go = CreatureBuilder.Develop(e.genome, out _);
+            foreach (var col in go.GetComponentsInChildren<Collider>()) Destroy(col);
+            var rb = go.GetComponent<Rigidbody>(); if (rb != null) Destroy(rb);   // kinematic visual; the data record is the truth
+            go.name = e.vent ? "Rifter~" : "Drifter~";
+            go.transform.SetParent(transform, true);
+            go.transform.position = e.pos;
+            Tint(go, e.vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
+            return go;
+        }
+
+        void Tint(GameObject go, Color c)
+        {
+            var mpb = new MaterialPropertyBlock();
+            mpb.SetColor("_BaseColor", c);
+            foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.SetPropertyBlock(mpb);
         }
 
         void FarTick(float dt)
@@ -209,7 +263,7 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} occupied  | currents {(fieldReady ? "on" : "warming")} | data tier");
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} | near-bodies {avatars.Count} | currents {(fieldReady ? "on" : "warming")}");
         }
 
         public int Population => pop.Count;
