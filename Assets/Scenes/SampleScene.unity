@@ -831,7 +831,7 @@ MonoBehaviour:
   sites: 10
   driftPerSite: 3
   riftPerSite: 2
-  maxCount: 120
+  maxCount: 1000
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
@@ -841,14 +841,17 @@ MonoBehaviour:
   disperseBase: 0.12
   disperseCostPerM: 0.002
   feedRate: 5
-  photicTarget: 12
-  depthSpring: 0.6
-  currentStrength: 2.5
+  photicTarget: 3
   shadeRadius: 16
   shadeK: 0.7
+  grazeRate: 7
+  grazeImpact: 0.004
+  planktonGrowth: 0.15
+  driftSpeed: 1.5
   ventEnergy: 8
-  ventPin: 1.6
-  hydroDensity: 2
+  riftSpeed: 2
+  nearRadius: 110
+  maxAvatars: 150
 --- !u!4 &1277313723
 Transform:
   m_ObjectHideFlags: 0

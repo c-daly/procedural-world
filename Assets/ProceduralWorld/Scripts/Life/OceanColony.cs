@@ -21,10 +21,11 @@ namespace ProceduralWorld.Life
         public float startEnergy = 6f, reproEnergy = 13f;
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
 
-        [Header("Drifters (photic / shading)")]
-        public float feedRate = 5f;                 // energy/sec at full, unshaded light
-        public float photicTarget = 12f;            // metres below the surface the drifters hold
-        public float shadeRadius = 16f, shadeK = 0.7f;
+        [Header("Drifters (plankton grazers)")]
+        public float feedRate = 5f;                 // legacy; grazing uses grazeBite/grazeEnergy now
+        public float photicTarget = 3f;             // metres below the surface the drifters graze
+        public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
+        public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
 
         [Header("Rifters (vents / flux-sharing)")]
@@ -42,13 +43,14 @@ namespace ProceduralWorld.Life
         System.Random rng;
         OceanFood food; WorldSampler sampler; float seaY;
         OceanField field; volatile bool fieldReady;
+        PlanktonField plankton;
         float[] sumProx;
         float logTimer;
 
         [Header("Near-field (LOD)")]
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
         public int maxAvatars = 150;          // safety cap on instantiated near-field bodies
-        readonly Dictionary<int, GameObject> avatars = new();
+        readonly Dictionary<int, Swimmer> avatars = new();
         readonly HashSet<int> nearIds = new();
         readonly List<int> toCull = new();
         Transform viewer;
@@ -63,6 +65,7 @@ namespace ProceduralWorld.Life
             var oldPlankton = FindFirstObjectByType<Plankton>();
             if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
+            plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f) { growth = planktonGrowth };
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
@@ -134,7 +137,7 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var go)) { if (go != null) go.transform.position = e.pos; }
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) e.pos = SwimCenter(sw); }   // physics drives the data
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
@@ -142,20 +145,30 @@ namespace ProceduralWorld.Life
             {
                 toCull.Clear();
                 foreach (var kv in avatars) if (!nearIds.Contains(kv.Key)) toCull.Add(kv.Key);
-                for (int i = 0; i < toCull.Count; i++) { var id = toCull[i]; if (avatars[id] != null) Destroy(avatars[id]); avatars.Remove(id); }
+                for (int i = 0; i < toCull.Count; i++)
+                {
+                    var id = toCull[i]; var sw = avatars[id];
+                    if (sw != null) Destroy(sw.gameObject);
+                    avatars.Remove(id);
+                }
             }
         }
 
-        GameObject MakeAvatar(Ent e)
+        // a swimmer's true position is the centroid of its articulated parts (the root holds no rigidbody)
+        Vector3 SwimCenter(Swimmer sw)
         {
-            var go = CreatureBuilder.Develop(e.genome, out _);
-            foreach (var col in go.GetComponentsInChildren<Collider>()) Destroy(col);
-            var rb = go.GetComponent<Rigidbody>(); if (rb != null) Destroy(rb);   // kinematic visual; the data record is the truth
+            Vector3 c = Vector3.zero; int n = 0;
+            for (int i = 0; i < sw.drags.Count; i++) if (sw.drags[i].rb != null) { c += sw.drags[i].rb.position; n++; }
+            return n > 0 ? c / n : sw.transform.position;
+        }
+
+        Swimmer MakeAvatar(Ent e)
+        {
+            var go = SwimmerBuilder.Develop(e.genome, e.pos, out var sw);   // real articulated physics swimmer
             go.name = e.vent ? "Rifter~" : "Drifter~";
             go.transform.SetParent(transform, true);
-            go.transform.position = e.pos;
             Tint(go, e.vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
-            return go;
+            return sw;
         }
 
         void Tint(GameObject go, Color c)
@@ -167,45 +180,37 @@ namespace ProceduralWorld.Life
 
         void FarTick(float dt)
         {
+            plankton.Tick(dt);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
-            // PASS 1 -- competition state: shading for drifters, flux claims for rifters
+            // PASS 1 -- rifters stake their vent (proximity-weighted flux). Drifters now compete by
+            // DEPLETION (grazing the plankton down), so there is no O(N^2) shading pass.
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                if (c.vent)
-                {
-                    c.ventIdx = (food != null) ? food.NearestVent(c.pos.x, c.pos.y, c.pos.z, out c.prox) : -1;
-                    if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox;
-                }
-                else
-                {
-                    int n = 0;
-                    for (int j = 0; j < pop.Count; j++)
-                    {
-                        if (j == i) continue; var o = pop[j]; if (o.vent) continue;
-                        if ((o.pos - c.pos).sqrMagnitude < shadeRadius * shadeRadius) n++;
-                    }
-                    c.shade = n;
-                }
+                if (!c.vent) continue;
+                c.ventIdx = (food != null) ? food.NearestVent(c.pos.x, c.pos.y, c.pos.z, out c.prox) : -1;
+                if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox;
             }
 
-            // PASS 2 -- move (toward food / habitat) + feed + birth/death
+            // PASS 2 -- move (toward food) + feed + birth/death
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
-                Move(c, dt);
+                if (!avatars.ContainsKey(c.id)) Move(c, dt);   // near entities are moved by their physics swimmer
 
-                float gain;
                 if (c.vent)
-                    gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * c.prox / sumProx[c.ventIdx] : 0f;
+                {
+                    float gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * c.prox / sumProx[c.ventIdx] : 0f;
+                    c.energy += gain * dt;
+                }
                 else
                 {
-                    float light = food != null ? Mathf.Clamp01(food.PhoticAt(c.pos.x, c.pos.y, c.pos.z)) : 0f;
-                    gain = feedRate * light / (1f + shadeK * c.shade);
+                    float dens = plankton.DensityAt(c.pos.x, c.pos.z);
+                    c.energy += grazeRate * dens * dt;                       // eat in proportion to the local bloom
+                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * dt);    // graze it down a little; crowds compete
                 }
 
-                c.energy += gain * dt;
                 c.energy -= metabolicRate * c.mass * dt;
                 if (c.energy > energyCap) c.energy = energyCap;
 
@@ -214,20 +219,26 @@ namespace ProceduralWorld.Life
             }
         }
 
-        // Far-field motion: head for the food, at the cached speed. Food == habitat, so this keeps a
-        // drifter in the sunlit layer and a rifter on its vent -- no dead-reckoning off the map.
+        // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
+        // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
         void Move(Ent c, float dt)
         {
             Vector3 target;
             if (c.vent)
             {
-                target = c.home;   // the vent is its food; hold it
+                target = c.home;
             }
             else
             {
-                Vector3 drift = Vector3.zero;
-                if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(c.pos.x, c.pos.z); drift = new Vector3(cur.x, 0f, cur.y); }
-                target = new Vector3(c.pos.x + drift.x, seaY - photicTarget, c.pos.z + drift.z);   // hold photic depth, ride the current
+                Vector3 p = c.pos; const float probe = 35f;
+                float best = plankton.DensityAt(p.x, p.z); Vector3 dir = Vector3.zero;
+                float e = plankton.DensityAt(p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
+                float w = plankton.DensityAt(p.x - probe, p.z); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
+                float nn = plankton.DensityAt(p.x, p.z + probe); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
+                float ss = plankton.DensityAt(p.x, p.z - probe); if (ss > best) { dir = new Vector3(0, 0, -1); }
+                if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(p.x, p.z); dir += new Vector3(cur.x, 0f, cur.y) * 0.4f; }
+                Vector3 h = dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector3.zero;
+                target = new Vector3(p.x + h.x * probe, seaY - photicTarget, p.z + h.z * probe);
             }
             Vector3 to = target - c.pos;
             float step = c.speed * dt;
@@ -240,7 +251,7 @@ namespace ProceduralWorld.Life
             var child = c.genome.Mutate(rng, mutationRate);
             float pressure = c.vent
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
-                : c.shade * 0.06f;
+                : (1f - plankton.DensityAt(c.pos.x, c.pos.z) / Mathf.Max(plankton.CapAt(c.pos.x, c.pos.z), 1e-3f)) * 0.2f;   // grazed-out water -> pioneer leaves
             int nvCount = (food != null) ? food.Vents.Count : 0;
             if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
             {
@@ -263,7 +274,7 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
 
         public int Population => pop.Count;
