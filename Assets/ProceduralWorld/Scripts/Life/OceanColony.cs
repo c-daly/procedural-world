@@ -351,6 +351,20 @@ namespace ProceduralWorld.Life
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
             float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
             Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            if (d.Count > 0 && r.Count > 0)
+            {
+                var de = AvgEff(d); var re = AvgEff(r);
+                Debug.Log($"[NAME] drifters ~ {Narrative.Name(de, false)} ({Narrative.Describe(de, false)})  |  rifters ~ {Narrative.Name(re, true)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
+            }
+        }
+
+        float[] AvgEff(List<Ent> list)
+        {
+            var a = new float[F_Count];
+            if (list.Count == 0) return a;
+            foreach (var c in list) for (int i = 0; i < F_Count; i++) a[i] += c.eff[i];
+            for (int i = 0; i < F_Count; i++) a[i] /= list.Count;
+            return a;
         }
 
         public int Population => pop.Count;
