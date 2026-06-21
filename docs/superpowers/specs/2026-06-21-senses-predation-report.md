@@ -65,6 +65,9 @@ shows its **diet** (grazer / omnivore / apex predator), **sense**, and **carnivo
    to light the fuse? You wanted emergent, so I left it slow — your call on patience vs spectacle.
 4. **Predation strength** — `predLethality 0.5` thins hard under the stress test. Gentler?
 
-## Still on my list (didn't get to)
+## Also fixed
 
-- The **clouds‑underwater** render bug you spotted — it's next.
+- **Clouds underwater** — the cloud layer was pinned to `player.y + 240`, so diving past the surface
+  dragged it underwater with you. Now it holds at sky altitude (`max(playerY, seaLevel) + 240`), and
+  both clouds and rain are suppressed when the camera is below the surface. (Couldn't self‑verify the
+  view from underwater — give it a dive and confirm.)
