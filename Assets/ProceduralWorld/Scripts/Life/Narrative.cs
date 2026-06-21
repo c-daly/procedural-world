@@ -7,9 +7,9 @@ namespace ProceduralWorld.Life
     // Indices match OceanColony's F_* function slots.
     public static class Narrative
     {
-        const int Met = 0, Feed = 1, Loco = 2, Crack = 3, Detox = 4, Press = 5;
-        static readonly string[] Epithet = { "frugalis", "vorax", "velox", "durus", "immunis", "profunda" };
-        static readonly string[] TraitWord = { "frugal", "voracious", "swift", "strong-jawed", "toxin-proof", "deep-adapted" };
+        const int Met = 0, Feed = 1, Loco = 2, Crack = 3, Detox = 4, Press = 5, Sense = 6;
+        static readonly string[] Epithet = { "frugalis", "vorax", "velox", "durus", "immunis", "profunda", "sagax" };
+        static readonly string[] TraitWord = { "frugal", "voracious", "swift", "strong-jawed", "toxin-proof", "deep-adapted", "keen-sensed" };
 
         public static int Dominant(float[] eff)
         {

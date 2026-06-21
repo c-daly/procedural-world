@@ -28,6 +28,7 @@ namespace ProceduralWorld.Life
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
         public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
+        public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
@@ -38,13 +39,13 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Count = 6;
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Count = 7;
 
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area; public float carnivory;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -52,6 +53,7 @@ namespace ProceduralWorld.Life
         OceanFood food; WorldSampler sampler; float seaY;
         OceanField field; volatile bool fieldReady;
         PlanktonField plankton;
+        float[] preyMass, predPressure;   // per-cell: meat available + local hunting intensity (predation reuses the plankton grid)
         float[] sumProx;
         float logTimer;
 
@@ -80,6 +82,7 @@ namespace ProceduralWorld.Life
             fpc = FindFirstObjectByType<FirstPersonController>();    // disabled while inspecting so the mouse is a pointer
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f) { growth = planktonGrowth };
+            preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
             BuildHaze();
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
@@ -113,12 +116,12 @@ namespace ProceduralWorld.Life
             return food.Vents[best];
         }
 
-        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0)
+        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0, float carnivory = 0f)
         {
             pop.Add(new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(),
+                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory,
                 speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
             });
         }
@@ -238,12 +241,14 @@ namespace ProceduralWorld.Life
             var ms = Mouse.current; if (ms == null) return;
             Vector2 m = ms.position.ReadValue();
             var e = picked;
+            string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
             string body =
                 $"<b>{Narrative.Name(e.eff, e.vent)}</b>\n" +
-                $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")}   energy {e.energy:F1}   mass {e.mass:F2}\n" +
+                $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}\n" +
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
                 $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
-                $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}";
+                $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}\n" +
+                $"sense {e.eff[F_Sense]:F2}  carnivory {e.carnivory:F2}";
             var content = new GUIContent(body);
             Vector2 sz = inspStyle.CalcSize(content);
             float gx = Mathf.Min(m.x + 18f, Screen.width - sz.x - 6f);
@@ -327,6 +332,20 @@ namespace ProceduralWorld.Life
                 if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox * c.area;   // bigger feeders claim more of the fixed flux
             }
 
+            // PASS 1b -- build the predation layers on the plankton grid: meat available + local hunting intensity
+            if (preyMass != null)
+            {
+                System.Array.Clear(preyMass, 0, preyMass.Length);
+                System.Array.Clear(predPressure, 0, predPressure.Length);
+                for (int i = 0; i < pop.Count; i++)
+                {
+                    var c = pop[i];
+                    int cell = plankton.CellOf(c.pos.x, c.pos.z);
+                    preyMass[cell] += c.mass;
+                    predPressure[cell] += c.carnivory * (0.4f + c.eff[F_Sense]);   // tendency x acuity
+                }
+            }
+
             // PASS 2 -- move (toward food) + feed + birth/death
             for (int i = pop.Count - 1; i >= 0; i--)
             {
@@ -334,12 +353,13 @@ namespace ProceduralWorld.Life
                 if (!avatars.ContainsKey(c.id)) Move(c, dt);   // near entities are moved by their physics swimmer
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // feeding efficiency (both tribes)
+                float herb = 1f - c.carnivory;                // diet blend: carnivores draw less from their base food
                 if (c.vent)
                 {
                     // area is INSIDE the competition now: the vent's output is fixed (ventEnergy), so a few
                     // big feeders take the lion's share and crowd the rest off the bacteria -- no runaway.
                     float gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * (c.prox * c.area) / sumProx[c.ventIdx] : 0f;
-                    c.energy += gain * fe * dt;
+                    c.energy += gain * fe * herb * dt;
                 }
                 else
                 {
@@ -348,11 +368,22 @@ namespace ProceduralWorld.Life
                     float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
                     float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z) * (1f - crack))      // crushing vs armor
                                 * (1f - plankton.ToxicAt(c.pos.x, c.pos.z) * (1f - detox));     // detox vs poison
-                    c.energy += grazeRate * dens * palat * fe * feedArea * dt;
-                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * feedArea * dt);     // a bigger filter eats more biomass
+                    c.energy += grazeRate * dens * palat * fe * feedArea * herb * dt;
+                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * feedArea * herb * dt);  // a bigger filter eats more biomass
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press];
+                // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
+                if (c.carnivory > 0.01f && preyMass != null)
+                {
+                    int hc = plankton.CellOf(c.pos.x, c.pos.z);
+                    float hunt = c.carnivory * (0.4f + c.eff[F_Sense]);            // tendency x acuity
+                    float avail = preyMass[hc];
+                    float bite = hunt * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
+                    c.energy += bite;
+                    preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
+                }
+
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense];
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
@@ -360,6 +391,16 @@ namespace ProceduralWorld.Life
                 if (c.energy > energyCap) c.energy = energyCap;
 
                 if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
+
+                // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
+                if (predPressure != null)
+                {
+                    int pc = plankton.CellOf(c.pos.x, c.pos.z);
+                    float others = predPressure[pc] - c.carnivory * (0.4f + c.eff[F_Sense]);   // you don't fall to your own jaws
+                    float risk = Mathf.Max(0f, others) * predLethality * dt / (1f + c.mass);
+                    if (risk > 0f && rng.NextDouble() < risk) { pop.RemoveAt(i); continue; }
+                }
+
                 if (c.energy >= reproEnergy && pop.Count < maxCount) Reproduce(c);
             }
         }
@@ -375,12 +416,14 @@ namespace ProceduralWorld.Life
             }
             else
             {
-                Vector3 p = c.pos; const float probe = 35f;
-                float best = plankton.DensityAt(p.x, p.z); Vector3 dir = Vector3.zero;
-                float e = plankton.DensityAt(p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
-                float w = plankton.DensityAt(p.x - probe, p.z); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
-                float nn = plankton.DensityAt(p.x, p.z + probe); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
-                float ss = plankton.DensityAt(p.x, p.z - probe); if (ss > best) { dir = new Vector3(0, 0, -1); }
+                Vector3 p = c.pos;
+                float probe = 35f + 60f * Mathf.Clamp01(c.eff[F_Sense]);   // acuity: sharper senses reach further
+                bool hunt = c.carnivory > 0.5f;                            // predators climb the prey gradient, grazers the bloom
+                float best = Sense(hunt, p.x, p.z); Vector3 dir = Vector3.zero;
+                float e = Sense(hunt, p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
+                float w = Sense(hunt, p.x - probe, p.z); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
+                float nn = Sense(hunt, p.x, p.z + probe); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
+                float ss = Sense(hunt, p.x, p.z - probe); if (ss > best) { dir = new Vector3(0, 0, -1); }
                 if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(p.x, p.z); dir += new Vector3(cur.x, 0f, cur.y) * 0.4f; }
                 Vector3 h = dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector3.zero;
                 target = new Vector3(p.x + h.x * probe, seaY - photicTarget, p.z + h.z * probe);
@@ -390,11 +433,15 @@ namespace ProceduralWorld.Life
             c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
         }
 
+        float Sense(bool hunt, float x, float z) => hunt ? PreyAt(x, z) : plankton.DensityAt(x, z);
+        float PreyAt(float x, float z) => (preyMass != null) ? preyMass[plankton.CellOf(x, z)] : 0f;
+
         void Reproduce(Ent c)
         {
             c.energy *= 0.5f;
             var child = c.genome.Mutate(rng, mutationRate);
             float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
+            float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
             float pressure = c.vent
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
                 : (1f - plankton.DensityAt(c.pos.x, c.pos.z) / Mathf.Max(plankton.CapAt(c.pos.x, c.pos.z), 1e-3f)) * 0.2f;   // grazed-out water -> pioneer leaves
@@ -405,12 +452,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1);
-                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1);
+                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1, cv);
+                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1, cv);
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, ce, c.gen + 1);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, ce, c.gen + 1, cv);
         }
 
         void Log()
@@ -420,10 +467,12 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press]) : 0f;
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense]) : 0f;
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
             float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float carnAvg = pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f, carnMax = pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
+            float snsAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Sense]) : 0f;
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
@@ -448,5 +497,14 @@ namespace ProceduralWorld.Life
         public int Colonies { get { var s = new HashSet<int>(); for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].ventIdx >= 0) s.Add(pop[i].ventIdx); return s.Count; } }
         public float DrifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (!pop[i].vent) { m += pop[i].mass; n++; } return n > 0 ? m / n : 0f; } }
         public float RifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent) { m += pop[i].mass; n++; } return n > 0 ? m / n : 0f; } }
+
+        // debug: turn a fraction of the population carnivorous, to watch predation engage without waiting for it to evolve
+        public void DebugSeedCarnivory(float frac, float carn, float sense)
+        {
+            int k = 0;
+            for (int i = 0; i < pop.Count; i++)
+                if (rng.NextDouble() < frac) { pop[i].carnivory = carn; pop[i].eff[F_Sense] = sense; k++; }
+            Debug.Log($"[PRED] seeded {k} carnivores (carn {carn}, sense {sense})");
+        }
     }
 }

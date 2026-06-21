@@ -80,6 +80,9 @@ namespace ProceduralWorld
         public float ToughAt(float x, float z) => tough[Idx(x, z)];
         public float ToxicAt(float x, float z) => toxic[Idx(x, z)];
 
+        public int Cells => n * n;                       // so predation can reuse this grid as a prey-biomass layer
+        public int CellOf(float x, float z) => Idx(x, z);
+
         public void Deplete(float x, float z, float amount)
         {
             int i = Idx(x, z);
