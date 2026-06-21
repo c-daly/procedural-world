@@ -23,6 +23,9 @@ namespace ProceduralWorld
 
         public readonly List<Vector3> Vents = new();
 
+        [Header("Vent resource")]
+        public float ventFlux = 30f;   // energy/sec a vent emits — constant; split among whoever crowds the mouth
+
         WorldSampler sampler;
         float seaY;
 
@@ -66,22 +69,42 @@ namespace ProceduralWorld
             return ((h & 0x7fffffff) % 10000) / 10000f;
         }
 
-        /// <summary>Food density (~0..2) at a 3D ocean point — photic surface food plus nearby vent food.</summary>
-        public float FoodAt(float x, float y, float z)
-        {
-            float food = 0f;
-            if (y <= seaY)
-                food += Mathf.Clamp01(1f - (seaY - y) / Mathf.Max(photicDepth, 1f));   // photosynthetic, surface-weighted
+        /// <summary>Photosynthetic food — sunlight in the surface layer, fading to dark with depth.</summary>
+        public float PhoticAt(float x, float y, float z)
+            => y <= seaY ? Mathf.Clamp01(1f - (seaY - y) / Mathf.Max(photicDepth, 1f)) : 0f;
 
-            float r2 = ventRadius * ventRadius;
+        /// <summary>Chemosynthetic food — the sum of nearby vent output. Sun-independent.</summary>
+        public float VentAt(float x, float y, float z)
+        {
+            float f = 0f, r2 = ventRadius * ventRadius;
             for (int i = 0; i < Vents.Count; i++)
             {
                 Vector3 v = Vents[i];
                 float dx = x - v.x, dy = y - v.y, dz = z - v.z;
                 float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < r2) food += 1f - Mathf.Sqrt(d2) / ventRadius;                 // chemosynthetic, vent-local
+                if (d2 < r2) f += 1f - Mathf.Sqrt(d2) / ventRadius;
             }
-            return food;
+            return f;
+        }
+
+        /// <summary>Total food (both sources) at a point.</summary>
+        public float FoodAt(float x, float y, float z) => PhoticAt(x, y, z) + VentAt(x, y, z);
+
+        public int VentCount => Vents.Count;
+
+        /// <summary>Index of the vent whose plume a point sits in, with proximity 0..1 (1 = at the mouth), or -1.
+        /// Vents don't deplete — the flux is constant — so competition is purely positional: who gets the best seat.</summary>
+        public int NearestVent(float x, float y, float z, out float prox)
+        {
+            int best = -1; float bestD2 = ventRadius * ventRadius; prox = 0f;
+            for (int i = 0; i < Vents.Count; i++)
+            {
+                Vector3 v = Vents[i];
+                float dx = x - v.x, dy = y - v.y, dz = z - v.z, d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestD2) { bestD2 = d2; best = i; }
+            }
+            if (best >= 0) prox = 1f - Mathf.Sqrt(bestD2) / ventRadius;
+            return best;
         }
 
         // ---------- visuals: a glowing mouth + a dark rising plume at each vent ----------
