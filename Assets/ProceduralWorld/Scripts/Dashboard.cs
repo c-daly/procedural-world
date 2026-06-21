@@ -96,7 +96,7 @@ namespace ProceduralWorld
             if (!show) return;
             if (body == null)
             {
-                int fs = Mathf.Max(22, Screen.height / 36);
+                int fs = Mathf.Clamp(Screen.height / 44, 16, 24);
                 body = new GUIStyle(GUI.skin.label) { fontSize = fs, richText = true }; body.normal.textColor = Color.white;
                 head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 2 };
             }
@@ -104,8 +104,8 @@ namespace ProceduralWorld
             float w = Mathf.Clamp(Screen.width * 0.30f, 380f, 520f);
             float gx = GW > w - 24 ? w - 24 : GW;
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
-            float lineH = body.fontSize + 6f, graphH = lineH * 1.8f;
-            float panelH = lineH * 7f + (lineH + graphH) * 3f + 28f;
+            float lineH = body.fontSize + 6f, graphH = lineH * 1.3f;
+            float panelH = lineH * 8f + graphH * 3f + 56f;   // sized to the actual content (5 text rows + 3 titled graphs)
 
             var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f);
             GUI.DrawTexture(new Rect(x - 10, y - 8, w + 20, panelH), Texture2D.whiteTexture); GUI.color = prev;
@@ -124,7 +124,7 @@ namespace ProceduralWorld
             GUI.Label(new Rect(x, y, w, lineH), $"creatures  <b>{alive}</b>     avg energy <b>{avgE:F1}</b>", body); y += lineH;
             GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>drifters {surf}</color>   <color=#ff9e4d>rifters {deep}</color>", body); y += lineH;
             GUI.Label(new Rect(x, y, w, lineH), $"vents {vents}    currents {(cur ? "on" : "warming")}", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"day {days:F1}    felt temp {temp:F2}    fps {fps:F0}", body); y += lineH + 8f;
+            GUI.Label(new Rect(x, y, w, lineH), $"day {days:F1}    felt {Mathf.Lerp(-20f, 40f, temp):F0}°C    fps {fps:F0}", body); y += lineH + 8f;
 
             DrawGraph(ref y, x, gx, graphH, "population", texPop);
             DrawGraph(ref y, x, gx, graphH, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color>", texNiche);
