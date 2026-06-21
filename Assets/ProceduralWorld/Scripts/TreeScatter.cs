@@ -34,6 +34,23 @@ namespace ProceduralWorld
             public bool Any => prop || grass || oak.Valid || pine.Valid || palm.Valid || birch.Valid || rockMat || bushMat || wolfPrefab || mountainModel;
         }
 
+        // Pick the cheapest real LOD mesh from an imported model's LODGroup (skipping the flat billboard
+        // level). Distant procedural trees don't need LOD0 detail; this slashes the per-chunk vertex load.
+        static HashSet<Renderer> PickLodRenderers(LODGroup lodGroup)
+        {
+            if (lodGroup == null) return null;
+            var lods = lodGroup.GetLODs();
+            if (lods.Length == 0) return null;
+            int pick = 0;
+            for (int i = lods.Length - 1; i >= 0; i--)
+                if (lods[i].renderers != null && lods[i].renderers.Length > 0) { pick = i; break; }
+            if (lods.Length >= 3 && pick == lods.Length - 1) pick = lods.Length - 2;  // avoid the billboard level
+            var set = new HashSet<Renderer>();
+            if (lods[pick].renderers != null)
+                foreach (var r in lods[pick].renderers) if (r != null) set.Add(r);
+            return set.Count > 0 ? set : null;
+        }
+
         /// <summary>Bake an imported model into one normalised mesh (base at y=0, height 1) + its material.</summary>
         public static bool BakeModel(GameObject model, out Mesh mesh, out Material mat)
         {
@@ -48,17 +65,7 @@ namespace ProceduralWorld
             // highest-detail LOD0 renderers — otherwise every LOD stacks into one bloated mesh.
             // LOD0 of these assets uses a single atlas material, so the single-material combine
             // below stays correct.
-            HashSet<Renderer> lod0 = null;
-            var lodGroup = inst.GetComponentInChildren<LODGroup>();
-            if (lodGroup != null)
-            {
-                var lods = lodGroup.GetLODs();
-                if (lods.Length > 0 && lods[0].renderers != null)
-                {
-                    lod0 = new HashSet<Renderer>();
-                    foreach (var r in lods[0].renderers) if (r != null) lod0.Add(r);
-                }
-            }
+            HashSet<Renderer> lod0 = PickLodRenderers(inst.GetComponentInChildren<LODGroup>());
 
             var combines = new List<CombineInstance>();
             foreach (var mf in inst.GetComponentsInChildren<MeshFilter>())
@@ -100,17 +107,7 @@ namespace ProceduralWorld
             inst.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             inst.transform.localScale = Vector3.one;
 
-            HashSet<Renderer> lod0 = null;
-            var lodGroup = inst.GetComponentInChildren<LODGroup>();
-            if (lodGroup != null)
-            {
-                var lods = lodGroup.GetLODs();
-                if (lods.Length > 0 && lods[0].renderers != null)
-                {
-                    lod0 = new HashSet<Renderer>();
-                    foreach (var r in lods[0].renderers) if (r != null) lod0.Add(r);
-                }
-            }
+            HashSet<Renderer> lod0 = PickLodRenderers(inst.GetComponentInChildren<LODGroup>());
 
             // Group every sub-mesh by its material.
             var byMat = new Dictionary<Material, List<CombineInstance>>();
@@ -291,9 +288,9 @@ namespace ProceduralWorld
             }
 
             if (mats.oak.Valid || mats.pine.Valid || mats.palm.Valid || mats.birch.Valid)
-            Scatter(5.5f, (p, lx, lz) =>
+            Scatter(9f, (p, lx, lz) =>
             {
-                if (treeCount >= 700 || p.height < 2.5f || p.height > 82f || Slope(lx, lz) > 0.40f) return;  // conifers reach onto snowy slopes; bare on steep faces + the highest peaks
+                if (treeCount >= 250 || p.height < 2.5f || p.height > 82f || Slope(lx, lz) > 0.40f) return;  // sparser scatter + lower cap keeps the vertex load sane
                 // Trees concentrated into small, tight groves where the forest noise peaks; fewer and
                 // smaller stands (high threshold + small scale), open ground everywhere else.
                 float forest = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.60f, 0.74f, Noise(lx, lz, 120f, 9000f)));
