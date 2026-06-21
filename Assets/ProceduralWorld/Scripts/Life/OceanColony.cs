@@ -35,7 +35,7 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Count = 4;
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Count = 5;
 
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
@@ -172,9 +172,11 @@ namespace ProceduralWorld.Life
             {
                 haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
                 var em = haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z) * 700f;
-                var hm = haze.main; hm.startColor = Color.Lerp(   // green when soft, red-brown where armored
-                    new Color(0.42f, 0.85f, 0.5f, 0.5f), new Color(0.75f, 0.48f, 0.32f, 0.55f),
-                    plankton.DefenseAt(center.x, center.z));
+                float tg = plankton.ToughAt(center.x, center.z), tx = plankton.ToxicAt(center.x, center.z);
+                Color hc = new Color(0.42f, 0.85f, 0.5f, 0.5f);                  // soft green
+                hc = Color.Lerp(hc, new Color(0.60f, 0.66f, 0.72f, 0.55f), tg);  // grey = tough
+                hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
+                var hm = haze.main; hm.startColor = hc;
             }
         }
 
@@ -269,13 +271,14 @@ namespace ProceduralWorld.Life
                 else
                 {
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z);
-                    float crack = Mathf.Clamp01(c.eff[F_Crack]);
-                    float palat = 1f - plankton.DefenseAt(c.pos.x, c.pos.z) * (1f - crack);   // armor resists; cracking overcomes
+                    float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
+                    float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z) * (1f - crack))      // crushing vs armor
+                                * (1f - plankton.ToxicAt(c.pos.x, c.pos.z) * (1f - detox));     // detox vs poison
                     c.energy += grazeRate * dens * palat * feedMul * dt;
                     plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * dt);
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack];
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox];
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * dt;          // every efficiency costs upkeep
                 if (c.energy > energyCap) c.energy = energyCap;
@@ -341,8 +344,9 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack]) : 0f;
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} armor {plankton.AverageDefense():F2} | invest {invAvg:F2} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox]) : 0f;
+            float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} | inv {invAvg:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
 
         public int Population => pop.Count;
