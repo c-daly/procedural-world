@@ -215,5 +215,7 @@ namespace ProceduralWorld.Life
         public float AvgEnergy { get { if (pop.Count == 0) return 0f; float e = 0f; for (int i = 0; i < pop.Count; i++) e += pop[i].energy; return e / pop.Count; } }
         public bool CurrentsReady => fieldReady;
         public int Colonies { get { var s = new HashSet<int>(); for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].ventIdx >= 0) s.Add(pop[i].ventIdx); return s.Count; } }
+        public float DrifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (!pop[i].vent && pop[i].rb != null) { m += pop[i].rb.mass; n++; } return n > 0 ? m / n : 0f; } }
+        public float RifterMass { get { float m = 0f; int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].rb != null) { m += pop[i].rb.mass; n++; } return n > 0 ? m / n : 0f; } }
     }
 }

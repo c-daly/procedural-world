@@ -119,14 +119,16 @@ namespace ProceduralWorld
             float avgE = colony != null ? colony.AvgEnergy : 0f;
             bool cur = colony != null && colony.CurrentsReady;
             int vents = food != null ? food.Vents.Count : 0;
+            int cols = colony != null ? colony.Colonies : 0;
+            float dm = colony != null ? colony.DrifterMass : 0f, rm = colony != null ? colony.RifterMass : 0f;
             float days = atmo != null ? atmo.WorldDays : 0f;
             float temp = atmo != null ? atmo.CurrentTemperature : 0f;
             float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-5f);
 
             GUI.Label(new Rect(x, y, w, lineH), "<b>OCEAN SIM</b>", head); y += lineH + 4f;
             GUI.Label(new Rect(x, y, w, lineH), $"creatures  <b>{alive}</b>     avg energy <b>{avgE:F1}</b>", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>drifters {surf}</color>   <color=#ff9e4d>rifters {deep}</color>", body); y += lineH;
-            GUI.Label(new Rect(x, y, w, lineH), $"vents {vents}    currents {(cur ? "on" : "warming")}", body); y += lineH;
+            GUI.Label(new Rect(x, y, w, lineH), $"<color=#8cffa6>drifters {surf}  m{dm:F1}</color>   <color=#ff9e4d>rifters {deep}  m{rm:F1}</color>", body); y += lineH;
+            GUI.Label(new Rect(x, y, w, lineH), $"colonies {cols}/{vents}    currents {(cur ? "on" : "warming")}", body); y += lineH;
             GUI.Label(new Rect(x, y, w, lineH), $"day {days:F1}    felt {Mathf.Lerp(-20f, 40f, temp):F0}°C    fps {fps:F0}", body); y += lineH + 8f;
 
             DrawGraph(ref y, x, gx, graphH, "population", texPop);
