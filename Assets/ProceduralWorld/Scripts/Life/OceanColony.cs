@@ -54,6 +54,7 @@ namespace ProceduralWorld.Life
         readonly HashSet<int> nearIds = new();
         readonly List<int> toCull = new();
         Transform viewer;
+        ParticleSystem haze;
 
         void Start()
         {
@@ -66,6 +67,7 @@ namespace ProceduralWorld.Life
             if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f) { growth = planktonGrowth };
+            BuildHaze();
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
@@ -152,6 +154,13 @@ namespace ProceduralWorld.Life
                     avatars.Remove(id);
                 }
             }
+
+            // plankton haze around the player -- thicker where the bloom is richer
+            if (haze != null)
+            {
+                haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
+                var em = haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z) * 700f;
+            }
         }
 
         // a swimmer's true position is the centroid of its articulated parts (the root holds no rigidbody)
@@ -176,6 +185,43 @@ namespace ProceduralWorld.Life
             var mpb = new MaterialPropertyBlock();
             mpb.SetColor("_BaseColor", c);
             foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.SetPropertyBlock(mpb);
+        }
+
+        // The plankton made visible: a drifting green haze of motes in the surface layer around the
+        // player, emitted thicker where the bloom is richer. This is the food the grazers swim through.
+        void BuildHaze()
+        {
+            var go = new GameObject("PlanktonHaze");
+            go.transform.SetParent(transform, false);
+            haze = go.AddComponent<ParticleSystem>();
+            var main = haze.main;
+            main.loop = true; main.startLifetime = 4.5f; main.startSpeed = 0.25f;
+            main.startSize = new ParticleSystem.MinMaxCurve(0.35f, 1.3f);
+            main.startColor = new Color(0.42f, 0.85f, 0.5f, 0.5f);   // green plankton motes
+            main.maxParticles = 1400;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.gravityModifier = 0f;
+            var sh = haze.shape; sh.shapeType = ParticleSystemShapeType.Box; sh.scale = new Vector3(150f, 16f, 150f);
+            var em = haze.emission; em.rateOverTime = 0f;
+            var rend = haze.GetComponent<ParticleSystemRenderer>();
+            rend.renderMode = ParticleSystemRenderMode.Billboard;
+            rend.material = HazeSprite();
+            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+
+        static Material _hazeMat;
+        static Material HazeSprite()
+        {
+            if (_hazeMat != null) return _hazeMat;
+            const int S = 16; var tex = new Texture2D(S, S, TextureFormat.RGBA32, false);
+            var px = new Color32[S * S]; Vector2 ctr = new Vector2(S * 0.5f, S * 0.5f);
+            for (int y = 0; y < S; y++) for (int x = 0; x < S; x++)
+            {
+                float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), ctr) / (S * 0.5f);
+                px[y * S + x] = new Color(1f, 1f, 1f, Mathf.SmoothStep(1f, 0f, Mathf.Clamp01(d)));
+            }
+            tex.SetPixels32(px); tex.Apply();
+            return _hazeMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = tex };
         }
 
         void FarTick(float dt)
