@@ -1,0 +1,57 @@
+# LOD Life Simulation — data registry + near-field physics
+
+## Motivation
+
+Simulating every creature as a full physics body hit a hard wall: a few hundred
+rigidbodies exhausted memory and froze the editor. But physics is only meaningful
+where it can be *observed*. So we split the world: real physics for the handful of
+entities near the player, cheap data bookkeeping for everyone else. This erases the
+memory wall and lets the planet actually be full of life.
+
+Guiding principle (the user's): **there should be no physics that can't be seen.**
+
+## Three tiers
+
+- **Near the player** — real physics. Entities are instantiated as GameObjects with
+  rigidbodies / animation; real forces, real swimming. This is the source of truth.
+- **Far, already visited** — dead-reckons on its last physics-derived rate
+  (`pos += rate · dt`), plus eat/spend/reproduce/die as plain data. No physics.
+- **Far, never visited** — initialises its rate from the **average of nearby
+  same-type entities**, so physics-derived rates diffuse outward to unvisited kin.
+  Falls back to a per-type default if no same-type neighbour has been visited yet.
+  Low-stakes: real physics overwrites it the moment the entity is seen.
+
+## Data model
+
+A single registry: `Dictionary<int, Entity>` holding ALL life. `Entity` is plain
+data — `pos`, `rate` (velocity), `energy`, `genome`, `type` (tribe/species),
+`visited` flag, plus role fields (vent/home for rifters). Thousands of these cost
+almost nothing.
+
+## Far-field tick
+
+A data-only update over far entities (time-sliced if needed):
+`pos += rate · dt` (+ local current), `energy += eat(foodField, pos) − metabolism`,
+reproduce on surplus, die on depletion. No GameObjects, no PhysX.
+
+## Near-field
+
+Each frame, find entities within radius `R` of the player. For those: ensure a
+GameObject + physics exists, instantiated from the entity's stored values; physics
+drives it while in range. When an entity leaves `R` (or the player moves away),
+snapshot its current physics state — `pos` and `velocity` → `rate` — back into the
+registry, mark `visited`, and destroy the GameObject. It then coasts as data.
+
+## Integration
+
+`OceanColony` becomes the registry + LOD manager. `CreatureBuilder` is used only to
+instantiate the near-field bodies. The energy economy, dispersal, and two-tribe
+selection all move into the far-field tick (they were already just bookkeeping).
+
+## Invariant reconciliation
+
+This *keeps* the original "physics decides motion" invariant wherever motion is
+observable, and only dead-reckons on physics-derived rates off-screen. The far field
+extrapolates real physics; it never invents its own. That is what makes it a
+justifiable approximation — the truth is physics-generated, and the distance is only
+ever dead-reckoning on that truth, refreshed to truth on contact.
