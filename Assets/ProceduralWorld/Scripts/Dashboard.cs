@@ -155,7 +155,7 @@ namespace ProceduralWorld
             }
             if (tab == 1) return lineH * 2.5f + (lineH + graphH + 10f) * 3f + lineH * 5f;
             int rows = census != null ? Mathf.Min(census.Count, 12) : 0;
-            return lineH * 1.5f + (rows + 2) * smH + smH;
+            return lineH * 1.5f + (rows + 4) * smH + smH;
         }
 
         void DrawWorld(ref float y, float x, float w, float lineH)
@@ -196,13 +196,12 @@ namespace ProceduralWorld
             GUI.Label(new Rect(x, y, w, lineH), $"<b>THE RADIATION</b>  <color=#67727f>({forms} forms)</color>", body); y += lineH + 2f;
             if (census == null) return;
             int shown = 0;
-            foreach (bool vent in new[] { false, true })
+            foreach (var gg in census.GroupBy(s => s.genus).OrderByDescending(g => g.Sum(s => s.count)))
             {
-                var group = census.Where(s => s.vent == vent).ToList();
-                if (group.Count == 0) continue;
-                string hex = vent ? "ff9e4d" : "8cffa6";
-                GUI.Label(new Rect(x, y, w, smH), $"<color=#{hex}><b>{group[0].genus}</b></color>  <color=#67727f>({(vent ? "rifters" : "drifters")}, {group.Sum(s => s.count)})</color>", small); y += smH;
-                foreach (var s in group)
+                var sp = gg.OrderByDescending(s => s.count).ToList();
+                string hex = sp[0].vent ? "ff9e4d" : "8cffa6";
+                GUI.Label(new Rect(x, y, w, smH), $"<color=#{hex}><b>{gg.Key}</b></color>  <color=#67727f>({(sp[0].vent ? "vent" : "photic")}, {gg.Sum(s => s.count)})</color>", small); y += smH;
+                foreach (var s in sp)
                 {
                     if (shown >= 12) break;
                     GUI.Label(new Rect(x + 16f, y, w - 16f, smH), $"· {s.species} <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small); y += smH;

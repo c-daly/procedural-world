@@ -245,7 +245,7 @@ namespace ProceduralWorld.Life
             var e = picked;
             string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
             string body =
-                $"<b>{Narrative.Name(e.eff, e.vent)}</b>\n" +
+                $"<b>{Narrative.Name(e.eff, e.carnivory)}</b>\n" +
                 $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}\n" +
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
                 $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
@@ -486,7 +486,8 @@ namespace ProceduralWorld.Life
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
-                Debug.Log($"[NAME] drifters ~ {Narrative.Name(de, false)} ({Narrative.Describe(de, false)})  |  rifters ~ {Narrative.Name(re, true)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
+                float dCarn = d.Average(c => c.carnivory), rCarn = r.Average(c => c.carnivory);
+                Debug.Log($"[NAME] photic ~ {Narrative.Name(de, dCarn)} ({Narrative.Describe(de, false)})  |  vent ~ {Narrative.Name(re, rCarn)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
             }
         }
 
@@ -535,7 +536,7 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                string full = Narrative.Name(c.eff, c.vent);
+                string full = Narrative.Name(c.eff, c.carnivory);
                 if (!map.TryGetValue(full, out var s))
                 {
                     int sp = full.IndexOf(' ');

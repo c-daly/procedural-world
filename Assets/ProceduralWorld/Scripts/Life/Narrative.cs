@@ -7,7 +7,7 @@ namespace ProceduralWorld.Life
     // Indices match OceanColony's F_* function slots.
     public static class Narrative
     {
-        const int Met = 0, Feed = 1, Loco = 2, Crack = 3, Detox = 4, Press = 5, Sense = 6;
+        const int Met = 0, Feed = 1, Loco = 2, Crack = 3, Detox = 4, Press = 5, Sense = 6, Photo = 7, Chemo = 8;
         static readonly string[] Epithet = { "frugalis", "vorax", "velox", "durus", "immunis", "profunda", "sagax" };
         static readonly string[] TraitWord = { "frugal", "voracious", "swift", "strong-jawed", "toxin-proof", "deep-adapted", "keen-sensed" };
 
@@ -19,9 +19,13 @@ namespace ProceduralWorld.Life
         }
 
         // A Linnaean-ish binomial: genus from the clade (tribe), species epithet from the standout trait.
-        public static string Name(float[] eff, bool vent)
+        // Genus from the emergent GUILD -- energy base (photo vs chemo) x trophic role (grazer vs hunter) --
+        // so a predator reads as its own genus, not its ancestors' tribe. Species = the standout specialization.
+        public static string Name(float[] eff, float carnivory)
         {
-            string genus = vent ? "Bathynectes" : "Pelagodon";
+            bool vent = eff.Length > Chemo && eff[Chemo] > eff[Photo];   // chemosynthetic energy base
+            bool pred = carnivory > 0.4f;                                // committed hunter
+            string genus = vent ? (pred ? "Bathyvenator" : "Bathynectes") : (pred ? "Pelagovenator" : "Pelagodon");
             int d = Dominant(eff);
             string sp = (d < Epithet.Length && eff[d] >= 0.12f) ? Epithet[d] : "vulgaris";
             return $"{genus} {sp}";
