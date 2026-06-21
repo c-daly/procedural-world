@@ -14,8 +14,10 @@ Guiding principle (the user's): **there should be no physics that can't be seen.
 
 - **Near the player** — real physics. Entities are instantiated as GameObjects with
   rigidbodies / animation; real forces, real swimming. This is the source of truth.
-- **Far, already visited** — dead-reckons on its last physics-derived rate
-  (`pos += rate · dt`), plus eat/spend/reproduce/die as plain data. No physics.
+- **Far, already visited** — keeps running its simple behaviour (seek food / hold
+  near its vent / drift with the current) at its cached *speed*, evaluated against the
+  live field; plus eat/spend/reproduce/die as data. No physics — and **not** blind
+  dead-reckoning: it still steers, just kinematically.
 - **Far, never visited** — initialises its rate from the **average of nearby
   same-type entities**, so physics-derived rates diffuse outward to unvisited kin.
   Falls back to a per-type default if no same-type neighbour has been visited yet.
@@ -30,17 +32,20 @@ almost nothing.
 
 ## Far-field tick
 
-A data-only update over far entities (time-sliced if needed):
-`pos += rate · dt` (+ local current), `energy += eat(foodField, pos) − metabolism`,
-reproduce on surplus, die on depletion. No GameObjects, no PhysX.
+A data-only update over far entities (time-sliced if needed): step each one at its
+cached `speed` toward its behavioural target (food gradient for drifters, home vent
+for rifters) plus the local current; `energy += eat(foodField, pos) − metabolism`;
+reproduce on surplus, die on depletion. The motion is procedural behaviour at a
+cached speed — **not** velocity extrapolation. No GameObjects, no PhysX.
 
 ## Near-field
 
 Each frame, find entities within radius `R` of the player. For those: ensure a
 GameObject + physics exists, instantiated from the entity's stored values; physics
 drives it while in range. When an entity leaves `R` (or the player moves away),
-snapshot its current physics state — `pos` and `velocity` → `rate` — back into the
-registry, mark `visited`, and destroy the GameObject. It then coasts as data.
+snapshot its `pos` and its *speed* (the magnitude of its velocity) → `rate` — back
+into the registry, mark `visited`, and destroy the GameObject. Far-side, behaviour
+supplies the direction; physics supplied the speed.
 
 ## Integration
 
@@ -51,7 +56,8 @@ selection all move into the far-field tick (they were already just bookkeeping).
 ## Invariant reconciliation
 
 This *keeps* the original "physics decides motion" invariant wherever motion is
-observable, and only dead-reckons on physics-derived rates off-screen. The far field
-extrapolates real physics; it never invents its own. That is what makes it a
+observable, and only runs cheap behavioural motion at physics-derived speeds
+off-screen. The far field carries forward real physics' speed and keeps steering by
+the same rules; it never extrapolates a blind trajectory. That is what makes it a
 justifiable approximation — the truth is physics-generated, and the distance is only
-ever dead-reckoning on that truth, refreshed to truth on contact.
+ever the entity's own behaviour at that speed, refreshed to truth on contact.
