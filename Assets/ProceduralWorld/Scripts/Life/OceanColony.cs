@@ -27,6 +27,7 @@ namespace ProceduralWorld.Life
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
+        public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
 
         [Header("Rifters (vents / flux-sharing)")]
@@ -35,7 +36,7 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Count = 5;
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Count = 6;
 
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
@@ -278,9 +279,11 @@ namespace ProceduralWorld.Life
                     plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * dt);
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox];
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press];
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
-                c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * dt;          // every efficiency costs upkeep
+                float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
+                float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
+                c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * dt;
                 if (c.energy > energyCap) c.energy = energyCap;
 
                 if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
@@ -344,9 +347,10 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox]) : 0f;
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press]) : 0f;
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} | inv {invAvg:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
 
         public int Population => pop.Count;
