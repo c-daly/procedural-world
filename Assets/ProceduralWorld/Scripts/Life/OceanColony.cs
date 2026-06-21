@@ -27,6 +27,7 @@ namespace ProceduralWorld.Life
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
+        public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
@@ -43,7 +44,7 @@ namespace ProceduralWorld.Life
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -117,7 +118,7 @@ namespace ProceduralWorld.Life
             pop.Add(new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen,
+                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(),
                 speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
             });
         }
@@ -323,7 +324,7 @@ namespace ProceduralWorld.Life
                 var c = pop[i];
                 if (!c.vent) continue;
                 c.ventIdx = (food != null) ? food.NearestVent(c.pos.x, c.pos.y, c.pos.z, out c.prox) : -1;
-                if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox;
+                if (c.ventIdx >= 0 && c.ventIdx < sumProx.Length) sumProx[c.ventIdx] += c.prox * c.area;   // bigger feeders claim more of the fixed flux
             }
 
             // PASS 2 -- move (toward food) + feed + birth/death
@@ -332,20 +333,23 @@ namespace ProceduralWorld.Life
                 var c = pop[i];
                 if (!avatars.ContainsKey(c.id)) Move(c, dt);   // near entities are moved by their physics swimmer
 
-                float feedMul = 1f + effBenefit * c.eff[F_Feed];
+                float fe = 1f + effBenefit * c.eff[F_Feed];   // feeding efficiency (both tribes)
                 if (c.vent)
                 {
-                    float gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * c.prox / sumProx[c.ventIdx] : 0f;
-                    c.energy += gain * feedMul * dt;
+                    // area is INSIDE the competition now: the vent's output is fixed (ventEnergy), so a few
+                    // big feeders take the lion's share and crowd the rest off the bacteria -- no runaway.
+                    float gain = (c.ventIdx >= 0 && sumProx[c.ventIdx] > 1e-4f) ? ventEnergy * (c.prox * c.area) / sumProx[c.ventIdx] : 0f;
+                    c.energy += gain * fe * dt;
                 }
                 else
                 {
+                    float feedArea = 0.6f + 0.4f * c.area / feedAreaRef;            // gentle surface bonus for grazers
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z);
                     float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
                     float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z) * (1f - crack))      // crushing vs armor
                                 * (1f - plankton.ToxicAt(c.pos.x, c.pos.z) * (1f - detox));     // detox vs poison
-                    c.energy += grazeRate * dens * palat * feedMul * dt;
-                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * dt);
+                    c.energy += grazeRate * dens * palat * fe * feedArea * dt;
+                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * feedArea * dt);     // a bigger filter eats more biomass
                 }
 
                 float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press];

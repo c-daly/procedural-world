@@ -169,6 +169,27 @@ namespace ProceduralWorld.Life
             }
             return m;
         }
+
+        // Total feeding/photosynthetic SURFACE -- the area of the flat plates. Light and filter-feeding
+        // scale with this (area, L^2), while mass/upkeep scales with volume (L^3): big-and-flat wins.
+        public float SurfaceArea()
+        {
+            int parts = 0;
+            return AreaWalk(root, 0, ref parts);
+        }
+
+        static float AreaWalk(PartGene p, int depth, ref int parts)
+        {
+            if (parts >= 28 || depth > 6) return 0f;
+            parts++;
+            float a = (p.type == PartType.Surface) ? Mathf.Max(0.2f, p.size.x) * Mathf.Max(0.2f, p.size.z) : 0f;
+            foreach (var c in p.children)
+            {
+                a += AreaWalk(c, depth + 1, ref parts);
+                if (c.mirror) a += AreaWalk(c, depth + 1, ref parts);
+            }
+            return a;
+        }
     }
 
     // ---- DEVELOPMENT: genome -> rigid compound body + aero surfaces -----------------------------
