@@ -294,9 +294,10 @@ namespace ProceduralWorld
             if (rainPS == null) return;
             if (player != null)
                 rainPS.transform.position = player.position + new Vector3(-windWorld.x * 0.25f, 24f, -windWorld.y * 0.25f);
-            rainEmit.rateOverTime = rain * 4500f;
-            rainVel.x = new ParticleSystem.MinMaxCurve(windWorld.x * 0.6f);   // rain slants with the wind
-            rainVel.z = new ParticleSystem.MinMaxCurve(windWorld.y * 0.6f);
+            var emit = rainPS.emission; emit.rateOverTime = rain * 4500f;
+            var rvel = rainPS.velocityOverLifetime;                            // fresh modules (survive hot-reload)
+            rvel.x = new ParticleSystem.MinMaxCurve(windWorld.x * 0.6f);       // rain slants with the wind
+            rvel.z = new ParticleSystem.MinMaxCurve(windWorld.y * 0.6f);
         }
 
         void ApplyLightning(float dt)
