@@ -54,13 +54,19 @@ namespace ProceduralWorld.Life
             if (world == null) { Debug.LogWarning("[COLONY] no InfiniteWorld; disabling"); enabled = false; return; }
             sampler = world.Sampler; seaY = world.seaLevelY;
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
+            // Seeding is deferred to SeedColony() below: component Start order isn't guaranteed, so
+            // reading OceanFood.Vents here can find an empty list (OceanFood places them in its own Start).
+        }
 
+        bool seeded; float seedWait;
+
+        void SeedColony()
+        {
             int nv = (food != null) ? food.Vents.Count : 0;
             sumProx = new float[Mathf.Max(1, nv)];
 
-            // Seed founder colonies at the OPTIMAL spots: each of the first `sites` vents gets rifters
-            // at its mouth and drifters in the sunlit column above it -- so life starts where it can
-            // thrive, spread across several locations instead of one clump.
+            // Founder colonies at the OPTIMAL spots: each of the first `sites` vents gets rifters at its
+            // mouth and drifters in the sunlit column above it -- life spread across the ocean's hotspots.
             int s = Mathf.Clamp(nv > 0 ? nv : 1, 1, sites);
             for (int k = 0; k < s; k++)
             {
@@ -92,6 +98,12 @@ namespace ProceduralWorld.Life
         void FixedUpdate()
         {
             float dt = Time.fixedDeltaTime;
+            if (!seeded)
+            {
+                seedWait += dt;
+                if ((food != null && food.Vents.Count > 0) || seedWait > 3f) { SeedColony(); seeded = true; }
+                return;   // wait until OceanFood has actually placed the vents
+            }
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
             // PASS 1 -- competition state: shading counts for drifters, flux claims for rifters

@@ -96,12 +96,12 @@ namespace ProceduralWorld
             if (!show) return;
             if (body == null)
             {
-                int fs = Mathf.Max(20, Screen.height / 40);
+                int fs = Mathf.Max(28, Screen.height / 26);
                 body = new GUIStyle(GUI.skin.label) { fontSize = fs, richText = true }; body.normal.textColor = Color.white;
                 head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 2 };
             }
 
-            float w = Mathf.Clamp(Screen.width * 0.34f, 360f, 560f);
+            float w = Mathf.Clamp(Screen.width * 0.40f, 460f, 720f);
             float gx = GW > w - 24 ? w - 24 : GW;
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
             float lineH = body.fontSize + 6f, graphH = lineH * 3f;
