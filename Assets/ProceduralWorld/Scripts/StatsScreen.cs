@@ -64,8 +64,8 @@ public class StatsScreen : MonoBehaviour
             style.normal.textColor = Color.white;
         }
         var content = new GUIContent(text);
-        float w = fs * 17f, h = style.CalcHeight(content, w);
-        var rect = new Rect(14, 14, w, h);
+        Vector2 sz = style.CalcSize(content);   // size to the actual content (incl. padding) so nothing clips on the right
+        var rect = new Rect(14, 14, Mathf.Min(sz.x, Screen.width - 28f), sz.y);
         var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f); GUI.DrawTexture(rect, Texture2D.whiteTexture); GUI.color = prev;
         GUI.Label(rect, content, style);
     }

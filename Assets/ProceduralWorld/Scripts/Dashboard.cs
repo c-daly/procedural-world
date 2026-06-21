@@ -104,7 +104,7 @@ namespace ProceduralWorld
                 head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 2 };
             }
 
-            float w = Mathf.Clamp(Screen.width * 0.30f, 380f, 520f);
+            float w = Mathf.Clamp(fs * 20f, 380f, Screen.width - 28f);   // widen with the font so lines never clip on the right
             float gx = w - 24f;   // graphs span the panel width
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
             float lineH = body.fontSize + 6f, graphH = lineH * 2.4f;

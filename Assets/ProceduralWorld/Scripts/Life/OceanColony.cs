@@ -263,7 +263,7 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} | near-bodies {avatars.Count} | currents {(fieldReady ? "on" : "warming")}");
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
 
         public int Population => pop.Count;
