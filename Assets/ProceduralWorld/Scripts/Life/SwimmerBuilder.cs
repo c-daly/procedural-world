@@ -1,0 +1,113 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ProceduralWorld.Life
+{
+    // Rung 4: ARTICULATED swimmers. The same BodyGenome, but developed as separate rigidbodies linked
+    // by hinge joints that oscillate (evolvable freq/phase/amp per joint). Anisotropic hydro drag --
+    // more resistance across a part than along it -- turns the undulation into net forward thrust, the
+    // way a fish or eel swims. Form -> motion through real physics, no faked propulsion.
+    public class Swimmer : MonoBehaviour
+    {
+        public struct Act { public HingeJoint joint; public float freq, phase, amp; }
+        public struct Drag { public Rigidbody rb; public float area; }
+        public readonly List<Act> acts = new List<Act>();
+        public readonly List<Drag> drags = new List<Drag>();
+        public float perpDrag = 1.8f, alongDrag = 0.25f;
+        float t;
+
+        void FixedUpdate() { Step(Time.fixedDeltaTime); }   // interactive; the evaluator drives Step() manually
+
+        public void Step(float dt)
+        {
+            t += dt;
+            for (int i = 0; i < acts.Count; i++)
+            {
+                var a = acts[i]; if (a.joint == null) continue;
+                var sp = a.joint.spring;
+                sp.spring = 40f; sp.damper = 5f;
+                sp.targetPosition = a.amp * Mathf.Sin(2f * Mathf.PI * a.freq * t + a.phase);
+                a.joint.spring = sp; a.joint.useSpring = true;
+            }
+            for (int i = 0; i < drags.Count; i++)
+            {
+                var d = drags[i]; if (d.rb == null) continue;
+                Vector3 v = d.rb.linearVelocity;
+                Vector3 axis = d.rb.transform.forward;
+                Vector3 along = Vector3.Project(v, axis);
+                Vector3 perp = v - along;
+                d.rb.AddForce(-(perpDrag * perp + alongDrag * along) * d.area);   // anisotropic: undulation -> thrust
+            }
+        }
+    }
+
+    public static class SwimmerBuilder
+    {
+        const int MaxParts = 16, MaxDepth = 5;
+        const float SurfaceThickness = 0.1f;
+
+        class Ctx { public int parts; public Swimmer sw; public Transform root; }
+
+        public static GameObject Develop(BodyGenome g, out Swimmer swimmer) => Develop(g, Vector3.zero, out swimmer);
+
+        public static GameObject Develop(BodyGenome g, Vector3 at, out Swimmer swimmer)
+        {
+            var root = new GameObject("Swimmer");
+            root.transform.SetPositionAndRotation(at, Quaternion.identity);
+            swimmer = root.AddComponent<Swimmer>();
+            var ctx = new Ctx { parts = 0, sw = swimmer, root = root.transform };
+            BuildPart(g.root, null, 1f, 0, ctx, at, Quaternion.identity);
+            return root;
+        }
+
+        static void BuildPart(PartGene p, Rigidbody parentRb, float side, int depth, Ctx ctx, Vector3 worldPos, Quaternion worldRot)
+        {
+            if (ctx.parts >= MaxParts || depth > MaxDepth) return;
+            ctx.parts++;
+
+            Quaternion localRot = Quaternion.Euler(p.orient.x, p.orient.y * side, p.orient.z * side);
+            Vector3 localPos = new Vector3(p.attach.x * side, p.attach.y, p.attach.z);
+            Quaternion wr = worldRot * localRot;
+            Vector3 wp = worldPos + worldRot * localPos;
+
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.transform.SetParent(ctx.root, true);
+            go.transform.SetPositionAndRotation(wp, wr);
+            float ey = (p.type == PartType.Surface) ? SurfaceThickness : Mathf.Max(0.12f, p.size.y);
+            go.transform.localScale = new Vector3(Mathf.Max(0.12f, p.size.x), ey, Mathf.Max(0.3f, p.size.z));
+            Paint(go, p.type == PartType.Surface ? new Color(0.5f, 0.72f, 0.9f) : new Color(0.55f, 0.45f, 0.4f));
+
+            var rb = go.AddComponent<Rigidbody>();
+            rb.useGravity = false; rb.linearDamping = 0.15f; rb.angularDamping = 0.6f;
+            Vector3 sc = go.transform.localScale;
+            rb.mass = Mathf.Max(0.1f, sc.x * sc.y * sc.z * p.density);
+            ctx.sw.drags.Add(new Swimmer.Drag { rb = rb, area = Mathf.Max(0.1f, sc.x * sc.z) });
+
+            if (parentRb != null)
+            {
+                var hj = go.AddComponent<HingeJoint>();
+                hj.connectedBody = parentRb;
+                hj.autoConfigureConnectedAnchor = false;
+                hj.anchor = Vector3.zero;
+                hj.connectedAnchor = parentRb.transform.InverseTransformPoint(wp);
+                hj.axis = Vector3.up;                                   // vertical hinge -> side-to-side undulation
+                hj.useLimits = true; hj.limits = new JointLimits { min = -65f, max = 65f };
+                if (p.jAmp > 1f && p.jFreq > 0.05f)
+                    ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = p.jFreq, phase = p.jPhase, amp = Mathf.Clamp(p.jAmp, 0f, 60f) });
+            }
+
+            foreach (var c in p.children)
+            {
+                BuildPart(c, rb, side, depth + 1, ctx, wp, wr);
+                if (c.mirror) BuildPart(c, rb, -side, depth + 1, ctx, wp, wr);
+            }
+        }
+
+        static readonly Dictionary<Color, Material> _mat = new Dictionary<Color, Material>();
+        static void Paint(GameObject go, Color c)
+        {
+            if (!_mat.TryGetValue(c, out var m)) { m = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = c }; _mat[c] = m; }
+            go.GetComponent<Renderer>().sharedMaterial = m;
+        }
+    }
+}

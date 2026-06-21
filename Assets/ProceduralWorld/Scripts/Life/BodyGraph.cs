@@ -29,11 +29,12 @@ namespace ProceduralWorld.Life
         public Vector3 orient = Vector3.zero;                // euler (deg) relative to parent pivot
         public bool mirror = false;                          // build a bilateral pair of this part + subtree
         public PortMode port = PortMode.None;                // ocean extension; inert in the glider lab
+        public float jFreq = 0f, jPhase = 0f, jAmp = 0f;     // hinge actuation for rung-4 swimming (inert in the rigid builders)
         public List<PartGene> children = new List<PartGene>();
 
         public PartGene Clone()
         {
-            var p = new PartGene { type = type, size = size, density = density, attach = attach, orient = orient, mirror = mirror, port = port };
+            var p = new PartGene { type = type, size = size, density = density, attach = attach, orient = orient, mirror = mirror, port = port, jFreq = jFreq, jPhase = jPhase, jAmp = jAmp };
             foreach (var c in children) p.children.Add(c.Clone());
             return p;
         }
@@ -79,6 +80,7 @@ namespace ProceduralWorld.Life
                 attach = new Vector3(0.2f + 0.5f * F(r), -0.1f + 0.3f * F(r), -0.6f + 1.2f * F(r)),
                 orient = new Vector3(-8f + 16f * F(r), -20f + 40f * F(r), -12f + 24f * F(r)),
                 mirror = r.NextDouble() < 0.7,
+                jFreq = 0.4f + 1.6f * F(r), jPhase = 6.283f * F(r), jAmp = 8f + 32f * F(r),
             };
             if (depth < 2 && r.NextDouble() < 0.25) p.children.Add(RandomPart(r, depth + 1));
             return p;
@@ -106,6 +108,9 @@ namespace ProceduralWorld.Life
                     p.orient = new Vector3(Mathf.Clamp(p.orient.x, -25f, 25f), Mathf.Clamp(p.orient.y, -45f, 45f), Mathf.Clamp(p.orient.z, -35f, 35f));
                     if (r.NextDouble() < rate * 0.5) p.mirror = !p.mirror;
                     if (r.NextDouble() < rate * 0.3) p.type = p.type == PartType.Segment ? PartType.Surface : PartType.Segment;
+                    p.jFreq = Mathf.Clamp(p.jFreq + J(r, rate * 1.5f), 0f, 3f);
+                    p.jPhase = Mathf.Repeat(p.jPhase + J(r, rate * 3f), 6.283f);
+                    p.jAmp = Mathf.Clamp(p.jAmp + J(r, rate * 15f), 0f, 55f);
                 }
             }
 
