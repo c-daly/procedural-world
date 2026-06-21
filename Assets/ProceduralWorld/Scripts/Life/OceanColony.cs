@@ -26,6 +26,7 @@ namespace ProceduralWorld.Life
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
+        public float grazePowerCost = 0.5f, grazePowerMut = 0.03f;   // jaws/digestion to crack plankton armor cost upkeep
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
 
         [Header("Rifters (vents / flux-sharing)")]
@@ -36,7 +37,7 @@ namespace ProceduralWorld.Life
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float grazePower;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -100,12 +101,12 @@ namespace ProceduralWorld.Life
             return food.Vents[best];
         }
 
-        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home)
+        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float grazePower = 0f)
         {
             pop.Add(new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(),
+                mass = g.EstimateMass(), parts = g.PartCount(), grazePower = grazePower,
                 speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
             });
         }
@@ -160,6 +161,9 @@ namespace ProceduralWorld.Life
             {
                 haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
                 var em = haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z) * 700f;
+                var hm = haze.main; hm.startColor = Color.Lerp(   // green when soft, red-brown where armored
+                    new Color(0.42f, 0.85f, 0.5f, 0.5f), new Color(0.75f, 0.48f, 0.32f, 0.55f),
+                    plankton.DefenseAt(center.x, center.z));
             }
         }
 
@@ -253,11 +257,12 @@ namespace ProceduralWorld.Life
                 else
                 {
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z);
-                    c.energy += grazeRate * dens * dt;                       // eat in proportion to the local bloom
-                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * dt);    // graze it down a little; crowds compete
+                    float palat = 1f - plankton.DefenseAt(c.pos.x, c.pos.z) * (1f - c.grazePower);   // armor resists; grazePower overcomes it
+                    c.energy += grazeRate * dens * palat * dt;
+                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * dt);
                 }
 
-                c.energy -= metabolicRate * c.mass * dt;
+                c.energy -= metabolicRate * c.mass * (1f + grazePowerCost * c.grazePower) * dt;   // strong jaws cost upkeep
                 if (c.energy > energyCap) c.energy = energyCap;
 
                 if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
@@ -295,6 +300,7 @@ namespace ProceduralWorld.Life
         {
             c.energy *= 0.5f;
             var child = c.genome.Mutate(rng, mutationRate);
+            float gp = Mathf.Clamp01(c.grazePower + Rand(grazePowerMut));   // graze-power coevolves against plankton armor
             float pressure = c.vent
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
                 : (1f - plankton.DensityAt(c.pos.x, c.pos.z) / Mathf.Max(plankton.CapAt(c.pos.x, c.pos.z), 1e-3f)) * 0.2f;   // grazed-out water -> pioneer leaves
@@ -305,12 +311,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest);
-                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero);
+                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, gp);
+                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, gp);
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, gp);
         }
 
         void Log()
@@ -320,7 +326,8 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float gpAvg = d.Count > 0 ? d.Average(c => c.grazePower) : 0f;
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plankton {plankton.AverageDensity():F2} armor {plankton.AverageDefense():F2} vs graze {gpAvg:F2} | near {avatars.Count} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
         }
 
         public int Population => pop.Count;
