@@ -217,6 +217,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.Dashboard
   sampleInterval: 0.5
+  panelScale: 1.3
 --- !u!1 &70840725
 GameObject:
   m_ObjectHideFlags: 0
@@ -830,7 +831,7 @@ MonoBehaviour:
   sites: 10
   driftPerSite: 3
   riftPerSite: 2
-  maxCount: 300
+  maxCount: 120
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
@@ -838,6 +839,7 @@ MonoBehaviour:
   mutationRate: 0.12
   energyCap: 16
   disperseBase: 0.12
+  disperseCostPerM: 0.002
   feedRate: 5
   photicTarget: 12
   depthSpring: 0.6

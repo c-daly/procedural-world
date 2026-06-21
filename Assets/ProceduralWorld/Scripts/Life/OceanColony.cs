@@ -95,11 +95,13 @@ namespace ProceduralWorld.Life
         void Spawn(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home)
         {
             var go = CreatureBuilder.Develop(g, out var surf);
+            foreach (var col in go.GetComponentsInChildren<Collider>()) Destroy(col);   // drifters never collide: drop the compound colliders (big physics + memory saving)
             go.name = vent ? "Rifter" : "Drifter";
             go.transform.SetParent(transform, true);
             go.transform.position = at;
             var rb = go.GetComponent<Rigidbody>();
             rb.useGravity = false; rb.linearDamping = 1.2f; rb.angularDamping = 1.5f;
+            rb.detectCollisions = false; rb.inertiaTensor = Vector3.one * 0.5f;   // no colliders -> skip collision, set a sane inertia
             var aero = go.AddComponent<AeroForce>(); aero.surfaces = surf; aero.airDensity = hydroDensity;
             Tint(go, vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
             pop.Add(new Critter { go = go, rb = rb, genome = g, energy = energy, vent = vent, home = home });
