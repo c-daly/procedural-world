@@ -21,7 +21,7 @@ namespace ProceduralWorld.Life
 
         [Header("Energy economy")]
         public float startEnergy = 6f, reproEnergy = 13f;
-        public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f;
+        public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
 
         [Header("Drifters (photic / shading)")]
         public float feedRate = 5f;                 // energy/sec at full, unshaded light
@@ -83,6 +83,14 @@ namespace ProceduralWorld.Life
         }
 
         float Rand(float a) => (float)(rng.NextDouble() - 0.5) * 2f * a;
+
+        // pick a nearby vent (nearest of a few random samples) so dispersal is a survivable local hop
+        Vector3 NearbyVent(Vector3 from)
+        {
+            int n = food.Vents.Count, best = rng.Next(n); float bestD = float.MaxValue;
+            for (int t = 0; t < 6; t++) { int idx = rng.Next(n); float d = (food.Vents[idx] - from).sqrMagnitude; if (d < bestD) { bestD = d; best = idx; } }
+            return food.Vents[best];
+        }
 
         void Spawn(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home)
         {
@@ -159,7 +167,24 @@ namespace ProceduralWorld.Life
                 if (c.energy >= reproEnergy && pop.Count < maxCount)
                 {
                     c.energy *= 0.5f;
-                    Spawn(c.genome.Mutate(rng, mutationRate), p + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home);
+                    var child = c.genome.Mutate(rng, mutationRate);
+                    // pressure = how crowded the parent is; pressured parents send pioneers to a fresh site
+                    float pressure = c.vent
+                        ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.15f : 0f)
+                        : c.shade * 0.06f;
+                    int nvCount = (food != null) ? food.Vents.Count : 0;
+                    if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
+                    {
+                        Vector3 dest = NearbyVent(p);                            // a survivable hop, not a teleport across the map
+                        float arriveE = c.energy - Vector3.Distance(p, dest) * disperseCostPerM;   // energy burned crossing the food-less deep
+                        if (arriveE > 0.5f)                                      // made the crossing -> founds a colony
+                        {
+                            if (c.vent) Spawn(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest);
+                            else Spawn(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero);
+                        }
+                        // else: the pioneer starved on the way -- no colony founded
+                    }
+                    else Spawn(child, p + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home);
                 }
             }
 
@@ -173,7 +198,8 @@ namespace ProceduralWorld.Life
             var r = pop.Where(c => c.vent).ToList();
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.rb.mass):F2} p{(float)d.Average(c => c.genome.PartCount()):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.rb.mass):F2} p{(float)r.Average(c => c.genome.PartCount()):F1}" : "R   0 (extinct)";
-            Debug.Log($"[COLONY] {ds}  |  {rs}  | currents {(fieldReady ? "on" : "warming")}");
+            var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
+            Debug.Log($"[COLONY] {ds}  |  {rs}  | vents {occ.Count}/{(food != null ? food.Vents.Count : 0)} occupied  | currents {(fieldReady ? "on" : "warming")}");
         }
 
         void Tint(GameObject go, Color c)
@@ -188,5 +214,6 @@ namespace ProceduralWorld.Life
         public int Rifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent) n++; return n; } }
         public float AvgEnergy { get { if (pop.Count == 0) return 0f; float e = 0f; for (int i = 0; i < pop.Count; i++) e += pop[i].energy; return e / pop.Count; } }
         public bool CurrentsReady => fieldReady;
+        public int Colonies { get { var s = new HashSet<int>(); for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].ventIdx >= 0) s.Add(pop[i].ventIdx); return s.Count; } }
     }
 }

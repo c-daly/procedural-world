@@ -830,13 +830,14 @@ MonoBehaviour:
   sites: 10
   driftPerSite: 3
   riftPerSite: 2
-  maxCount: 120
+  maxCount: 300
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
   metabolicRate: 0.25
   mutationRate: 0.12
   energyCap: 16
+  disperseBase: 0.12
   feedRate: 5
   photicTarget: 12
   depthSpring: 0.6

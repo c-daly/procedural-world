@@ -12,6 +12,7 @@ namespace ProceduralWorld
     public class Dashboard : MonoBehaviour
     {
         public float sampleInterval = 0.5f;
+        public float panelScale = 1.3f;   // live-tunable with = / - keys
         bool show = true;
 
         const int N = 240, GW = 256, GH = 54;
@@ -48,6 +49,8 @@ namespace ProceduralWorld
         {
             var kb = Keyboard.current;
             if (kb != null && kb.f2Key.wasPressedThisFrame) show = !show;
+            if (kb != null && kb.equalsKey.wasPressedThisFrame) panelScale = Mathf.Min(2.5f, panelScale + 0.1f);
+            if (kb != null && kb.minusKey.wasPressedThisFrame) panelScale = Mathf.Max(0.6f, panelScale - 0.1f);
 
             timer += Time.unscaledDeltaTime;
             if (timer < sampleInterval) return;
@@ -94,9 +97,9 @@ namespace ProceduralWorld
         void OnGUI()
         {
             if (!show) return;
-            if (body == null)
+            int fs = Mathf.Clamp(Mathf.RoundToInt(Screen.height / 40f * panelScale), 16, 44);
+            if (body == null || body.fontSize != fs)
             {
-                int fs = Mathf.Clamp(Screen.height / 44, 16, 24);
                 body = new GUIStyle(GUI.skin.label) { fontSize = fs, richText = true }; body.normal.textColor = Color.white;
                 head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 2 };
             }
