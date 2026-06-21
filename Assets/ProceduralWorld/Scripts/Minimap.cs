@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.InputSystem;
 using ProceduralWorld;
 
 // Player-centered minimap (top-right): the world scrolls under a fixed heading arrow at the centre,
@@ -8,14 +9,30 @@ public class Minimap : MonoBehaviour
     const int N = 128;
     public float zoom = 0.38f;   // fraction of the world visible across the minimap
 
-    Transform player; WorldSampler sampler; Texture2D map, arrow; float worldSize; GUIStyle nLabel;
+    Transform player; WorldSampler sampler; Texture2D map, arrow; float worldSize; GUIStyle nLabel; OceanFood food;
 
     void Start()
     {
         var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform;
+        food = FindFirstObjectByType<OceanFood>();
         var world = FindFirstObjectByType<InfiniteWorld>();
         if (world != null) { sampler = world.Sampler; worldSize = sampler.Settings.worldSize; Build(); }
         arrow = Arrow();
+    }
+
+    void Update()
+    {
+        if (food == null) food = FindFirstObjectByType<OceanFood>();
+        if (player == null) { var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform; }
+
+        var kb = Keyboard.current;
+        if (kb != null && kb.vKey.wasPressedThisFrame && player != null && food != null && food.Vents.Count > 0)
+        {
+            Vector3 p = player.position; Vector3 best = food.Vents[0]; float bd = float.MaxValue;
+            foreach (var v in food.Vents) { float d = (v.x - p.x) * (v.x - p.x) + (v.z - p.z) * (v.z - p.z); if (d < bd) { bd = d; best = v; } }
+            player.position = best + Vector3.up * 8f;   // just above the vent mouth, in the water with the rifters
+            Debug.Log($"[MINIMAP] warped to vent ({best.x:F0}, {best.z:F0}) at y {best.y + 8f:F0}");
+        }
     }
 
     void Build()
@@ -47,6 +64,22 @@ public class Minimap : MonoBehaviour
         float px = Mathf.Repeat(player.position.x / worldSize, 1f);
         float pz = Mathf.Repeat(player.position.z / worldSize, 1f);
         GUI.DrawTextureWithTexCoords(r, map, new Rect(px - zoom * 0.5f, pz - zoom * 0.5f, zoom, zoom));  // centred + wrapping
+
+        // vent markers: an orange dot at each vent's wrapped offset from the player
+        if (food != null)
+        {
+            GUI.color = new Color(1f, 0.5f, 0.15f);
+            foreach (var v in food.Vents)
+            {
+                float dx = Mathf.Repeat(v.x / worldSize - px + 0.5f, 1f) - 0.5f;
+                float dz = Mathf.Repeat(v.z / worldSize - pz + 0.5f, 1f) - 0.5f;
+                if (Mathf.Abs(dx) > zoom * 0.5f || Mathf.Abs(dz) > zoom * 0.5f) continue;
+                float mx = r.x + (0.5f + dx / zoom) * r.width;
+                float my = r.y + (0.5f - dz / zoom) * r.height;
+                GUI.DrawTexture(new Rect(mx - 3f, my - 3f, 6f, 6f), Texture2D.whiteTexture);
+            }
+            GUI.color = Color.white;
+        }
 
         // heading arrow, fixed at centre, pointing where you look
         float heading = 0f;
