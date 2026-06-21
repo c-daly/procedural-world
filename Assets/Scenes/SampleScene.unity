@@ -798,6 +798,62 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1277313721
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1277313723}
+  - component: {fileID: 1277313722}
+  m_Layer: 0
+  m_Name: Ocean Life Colony
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1277313722
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1277313721}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: de510fd49a5d4e141988c77bb766fdb4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.Life.OceanColony
+  startCount: 24
+  maxCount: 60
+  seed: 20260621
+  startEnergy: 6
+  reproEnergy: 13
+  feedRate: 5
+  metabolicRate: 0.08
+  mutationRate: 0.12
+  photicTarget: 12
+  depthSpring: 0.6
+  currentStrength: 2.5
+  hydroDensity: 2
+--- !u!4 &1277313723
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1277313721}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1327573235
 GameObject:
   m_ObjectHideFlags: 0
@@ -833,6 +889,7 @@ MonoBehaviour:
   ventChance: 0.08
   minVentDepth: 0.5
   ventRadius: 70
+  ventFlux: 30
 --- !u!4 &1327573237
 Transform:
   m_ObjectHideFlags: 0
@@ -878,3 +935,4 @@ SceneRoots:
   - {fileID: 611976520}
   - {fileID: 51885453}
   - {fileID: 1327573237}
+  - {fileID: 1277313723}
