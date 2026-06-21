@@ -226,9 +226,10 @@ namespace ProceduralWorld.Life
         void OnGUI()
         {
             if (!inspecting) return;
-            if (inspStyle == null)
+            int fs = Mathf.Clamp(Mathf.RoundToInt(Screen.height / 30f), 24, 46);
+            if (inspStyle == null || inspStyle.fontSize != fs)
             {
-                inspStyle = new GUIStyle(GUI.skin.box) { richText = true, alignment = TextAnchor.UpperLeft, fontSize = 14, padding = new RectOffset(10, 10, 8, 8) };
+                inspStyle = new GUIStyle(GUI.skin.box) { richText = true, alignment = TextAnchor.UpperLeft, fontSize = fs, padding = new RectOffset(14, 14, 12, 12) };
                 inspStyle.normal.textColor = Color.white;
             }
             GUI.Label(new Rect(12, Screen.height - 30, 420, 26), "<b>INSPECT</b>  point at a creature  (release Alt to fly)", inspStyle);
