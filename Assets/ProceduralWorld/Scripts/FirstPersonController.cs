@@ -118,14 +118,14 @@ namespace ProceduralWorld
             else
             {
                 float waterLine = world != null ? world.seaLevelY : 0f;
-                bool inWater = world != null && transform.position.y < waterLine - 0.2f
+                bool inWater = world != null && transform.position.y < waterLine + 0.4f
                                && world.Sampler.Sample(transform.position.x, transform.position.z).isWater;
 
                 if (inWater)
                 {
-                    // Swim: free 3D movement, buoyant. Space rises, Ctrl dives; drifts gently up at rest.
+                    // Swim: free 3D movement. You sink slowly at rest (so you submerge), Ctrl dives, Space rises.
                     float climb = (kb.spaceKey.isPressed ? 1f : 0f) - (kb.leftCtrlKey.isPressed ? 1f : 0f);
-                    if (Mathf.Abs(climb) < 0.01f) climb = 0.25f;   // buoyancy
+                    if (Mathf.Abs(climb) < 0.01f) climb = -0.3f;   // gently sink unless you swim up
                     verticalVelocity = climb * swimSpeed;
                     Vector3 swim = move * (speed * 0.6f); swim.y = verticalVelocity;   // water drag slows you
                     cc.Move(swim * Time.deltaTime);

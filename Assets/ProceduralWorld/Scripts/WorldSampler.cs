@@ -33,7 +33,7 @@ namespace ProceduralWorld
         [Header("Sea")]
         [Range(0f, 1f)] public float seaLevel = 0.46f; // continent value below which is water (ocean fraction)
         public float beachHeight = 1.2f;
-        public float waterDepthScale = 22f; // how deep sea basins carve below sea level
+        public float waterDepthScale = 95f; // how deep sea basins carve below sea level (deep enough to dive)
 
         [Header("Ocean climate")]
         [Range(0f, 1f)] public float oceanPoleTemp = 0.12f;    // sea-surface temp at the poles (moderated, not air-cold)
