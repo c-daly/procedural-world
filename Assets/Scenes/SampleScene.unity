@@ -834,14 +834,15 @@ MonoBehaviour:
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
-  metabolicRate: 0.08
+  metabolicRate: 0.25
   mutationRate: 0.12
+  energyCap: 16
   feedRate: 5
   photicTarget: 12
   depthSpring: 0.6
   currentStrength: 2.5
   shadeRadius: 16
-  shadeK: 0.5
+  shadeK: 0.7
   ventEnergy: 8
   ventPin: 1.6
   hydroDensity: 2

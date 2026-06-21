@@ -21,12 +21,12 @@ namespace ProceduralWorld.Life
 
         [Header("Energy economy")]
         public float startEnergy = 6f, reproEnergy = 13f;
-        public float metabolicRate = 0.08f, mutationRate = 0.12f;
+        public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f;
 
         [Header("Drifters (photic / shading)")]
         public float feedRate = 5f;                 // energy/sec at full, unshaded light
         public float photicTarget = 12f, depthSpring = 0.6f, currentStrength = 2.5f;
-        public float shadeRadius = 16f, shadeK = 0.5f;
+        public float shadeRadius = 16f, shadeK = 0.7f;
 
         [Header("Rifters (vents / flux-sharing)")]
         public float ventEnergy = 8f;               // energy/sec a vent emits, split among claimants by proximity
@@ -153,6 +153,7 @@ namespace ProceduralWorld.Life
 
                 c.energy += gain * dt;
                 c.energy -= metabolicRate * c.rb.mass * dt;
+                if (c.energy > energyCap) c.energy = energyCap;   // no hoarding your way to immortality
 
                 if (c.energy <= 0f) { Destroy(c.go); pop.RemoveAt(i); continue; }
                 if (c.energy >= reproEnergy && pop.Count < maxCount)
