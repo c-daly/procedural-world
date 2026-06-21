@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using ProceduralWorld;
 
 namespace ProceduralWorld.Life
@@ -42,7 +43,7 @@ namespace ProceduralWorld.Life
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -62,6 +63,10 @@ namespace ProceduralWorld.Life
         Transform viewer;
         ParticleSystem haze;
 
+        [Header("Inspector")]
+        public float pickRadius = 55f;          // hold Left Alt + point near a creature to inspect it
+        Ent picked; bool inspecting; FirstPersonController fpc; GUIStyle inspStyle;
+
         void Start()
         {
             rng = new System.Random(seed);
@@ -71,6 +76,7 @@ namespace ProceduralWorld.Life
             sampler = world.Sampler; seaY = world.seaLevelY;
             var oldPlankton = FindFirstObjectByType<Plankton>();
             if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
+            fpc = FindFirstObjectByType<FirstPersonController>();    // disabled while inspecting so the mouse is a pointer
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f) { growth = planktonGrowth };
             BuildHaze();
@@ -106,12 +112,12 @@ namespace ProceduralWorld.Life
             return food.Vents[best];
         }
 
-        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null)
+        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0)
         {
             pop.Add(new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count],
+                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen,
                 speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
             });
         }
@@ -179,6 +185,68 @@ namespace ProceduralWorld.Life
                 hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
                 var hm = haze.main; hm.startColor = hc;
             }
+            UpdateInspector();
+        }
+
+        // Hold Left Alt: free the cursor (disable the FPC) and turn the mouse into a pointer that picks
+        // the nearest creature on screen, showing its name, generation, and full evolved trait profile.
+        void UpdateInspector()
+        {
+            var kb = Keyboard.current; var ms = Mouse.current;
+            if (kb == null || ms == null) return;
+            bool want = kb.leftAltKey.isPressed;
+            if (want != inspecting)
+            {
+                inspecting = want;
+                if (fpc != null) fpc.enabled = !inspecting;
+                Cursor.lockState = inspecting ? CursorLockMode.None : CursorLockMode.Locked;
+                Cursor.visible = inspecting;
+                if (!inspecting) picked = null;
+            }
+            if (inspecting) picked = PickNearest(ms.position.ReadValue());
+        }
+
+        Ent PickNearest(Vector2 screenPos)
+        {
+            var cam = Camera.main; if (cam == null) return null;
+            Vector3 center = viewer != null ? viewer.position : cam.transform.position;
+            float r2 = nearRadius * nearRadius, bestD = pickRadius * pickRadius; Ent best = null;
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var e = pop[i];
+                if ((e.pos - center).sqrMagnitude >= r2) continue;
+                Vector3 sp = cam.WorldToScreenPoint(e.pos);
+                if (sp.z <= 0f) continue;
+                float dd = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
+                if (dd < bestD) { bestD = dd; best = e; }
+            }
+            return best;
+        }
+
+        void OnGUI()
+        {
+            if (!inspecting) return;
+            if (inspStyle == null)
+            {
+                inspStyle = new GUIStyle(GUI.skin.box) { richText = true, alignment = TextAnchor.UpperLeft, fontSize = 14, padding = new RectOffset(10, 10, 8, 8) };
+                inspStyle.normal.textColor = Color.white;
+            }
+            GUI.Label(new Rect(12, Screen.height - 30, 420, 26), "<b>INSPECT</b>  point at a creature  (release Alt to fly)", inspStyle);
+            if (picked == null) return;
+            var ms = Mouse.current; if (ms == null) return;
+            Vector2 m = ms.position.ReadValue();
+            var e = picked;
+            string body =
+                $"<b>{Narrative.Name(e.eff, e.vent)}</b>\n" +
+                $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")}   energy {e.energy:F1}   mass {e.mass:F2}\n" +
+                $"{Narrative.Describe(e.eff, e.vent)}\n" +
+                $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
+                $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}";
+            var content = new GUIContent(body);
+            Vector2 sz = inspStyle.CalcSize(content);
+            float gx = Mathf.Min(m.x + 18f, Screen.width - sz.x - 6f);
+            float gy = Mathf.Min(Screen.height - m.y + 18f, Screen.height - sz.y - 6f);
+            GUI.Label(new Rect(gx, gy, sz.x, sz.y), content, inspStyle);
         }
 
         // a swimmer's true position is the centroid of its articulated parts (the root holds no rigidbody)
@@ -332,12 +400,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce);
-                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce);
+                    if (c.vent) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1);
+                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1);
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, ce);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, c.vent, c.home, ce, c.gen + 1);
         }
 
         void Log()
