@@ -161,7 +161,7 @@ namespace ProceduralWorld.Life
             if (parts >= 28 || depth > 6) return 0f;
             parts++;
             float ey = (p.type == PartType.Surface) ? 0.04f : Mathf.Max(0.08f, p.size.y);
-            float m = Mathf.Max(0.08f, p.size.x) * ey * Mathf.Max(0.2f, p.size.z) * p.density;
+            float m = Mathf.Max(0.08f, p.size.x) * ey * Mathf.Max(0.2f, p.size.z) * 4f;   // fixed density: mass tracks SIZE, so shrinking is visible
             foreach (var c in p.children)
             {
                 m += MassWalk(c, depth + 1, ref parts);
