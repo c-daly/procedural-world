@@ -13,6 +13,7 @@ namespace ProceduralWorld.Life
         public struct Drag { public Rigidbody rb; public float area; }
         public readonly List<Act> acts = new List<Act>();
         public readonly List<Drag> drags = new List<Drag>();
+        public readonly List<PartBuild> builds = new List<PartBuild>();   // parallel to the part walk; carries graph topology for the skinned loft
         public float perpDrag = 18f, alongDrag = 0.06f;   // strong lateral reaction (thrust), very low forward drag so thrust becomes glide
         public Vector3 desiredHeading;   // navigation feeds this in; the body steers toward it (the rudder)
         public float steerTorque = 0.8f;
@@ -58,6 +59,14 @@ namespace ProceduralWorld.Life
         }
     }
 
+    // One per developed part, captured in lockstep with Swimmer.drags. Carries the graph topology the
+    // skinned loft needs (drags flattens it away). parentIndex == -1 for the root part.
+    public struct PartBuild
+    {
+        public PartGene gene; public Transform xf; public Rigidbody rb;
+        public int parentIndex; public int depth; public float side;
+    }
+
     public static class SwimmerBuilder
     {
         const int MaxParts = 16, MaxDepth = 5;
@@ -77,11 +86,11 @@ namespace ProceduralWorld.Life
             root.transform.SetPositionAndRotation(at, Quaternion.identity);
             swimmer = root.AddComponent<Swimmer>();
             var ctx = new Ctx { parts = 0, sw = swimmer, root = root.transform, swimFreq = g.swimFreq, swimWave = g.swimWave, bodyScale = Mathf.Max(0.1f, bodyScale) };
-            BuildPart(g.root, null, 1f, 0, ctx, at, Quaternion.identity);
+            BuildPart(g.root, null, -1, 1f, 0, ctx, at, Quaternion.identity);
             return root;
         }
 
-        static void BuildPart(PartGene p, Rigidbody parentRb, float side, int depth, Ctx ctx, Vector3 worldPos, Quaternion worldRot)
+        static void BuildPart(PartGene p, Rigidbody parentRb, int parentIndex, float side, int depth, Ctx ctx, Vector3 worldPos, Quaternion worldRot)
         {
             if (ctx.parts >= MaxParts || depth > MaxDepth) return;
             ctx.parts++;
@@ -91,7 +100,7 @@ namespace ProceduralWorld.Life
             Quaternion wr = worldRot * localRot;
             Vector3 wp = worldPos + worldRot * localPos;
 
-            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            var go = CreatureMeshes.MakeSphereGO("Part");   // bare ellipsoid, no collider (scaled unit sphere = ellipsoid in the same box the cube filled)
             go.transform.SetParent(ctx.root, true);
             go.transform.SetPositionAndRotation(wp, wr);
             float ey = (p.type == PartType.Surface) ? SurfaceThickness : Mathf.Max(0.12f, p.size.y);
@@ -106,6 +115,8 @@ namespace ProceduralWorld.Life
             Vector3 sc = go.transform.localScale;
             rb.mass = Mathf.Max(0.1f, sc.x * sc.y * sc.z * p.density);
             ctx.sw.drags.Add(new Swimmer.Drag { rb = rb, area = Mathf.Max(0.1f, sc.x * sc.z) });
+            int myIndex = ctx.sw.builds.Count;
+            ctx.sw.builds.Add(new PartBuild { gene = p, xf = go.transform, rb = rb, parentIndex = parentIndex, depth = depth, side = side });
 
             if (parentRb != null)
             {
@@ -124,16 +135,20 @@ namespace ProceduralWorld.Life
 
             foreach (var c in p.children)
             {
-                BuildPart(c, rb, side, depth + 1, ctx, wp, wr);
-                if (c.mirror) BuildPart(c, rb, -side, depth + 1, ctx, wp, wr);
+                BuildPart(c, rb, myIndex, side, depth + 1, ctx, wp, wr);
+                if (c.mirror) BuildPart(c, rb, myIndex, -side, depth + 1, ctx, wp, wr);
             }
         }
 
-        static readonly Dictionary<Color, Material> _mat = new Dictionary<Color, Material>();
-        static void Paint(GameObject go, Color c)
+        static Material _creatureMat;
+        static void Paint(GameObject go, Color _ignored)   // colour now comes from OceanColony.Tint via MPB (_GuildColor)
         {
-            if (!_mat.TryGetValue(c, out var m)) { m = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = c }; _mat[c] = m; }
-            go.GetComponent<Renderer>().sharedMaterial = m;
+            if (_creatureMat == null)
+            {
+                var sh = Shader.Find("ProceduralWorld/CreatureLit") ?? Shader.Find("Universal Render Pipeline/Lit");
+                _creatureMat = new Material(sh) { enableInstancing = true };   // one shared mat -> GPU-instanced parts
+            }
+            go.GetComponent<Renderer>().sharedMaterial = _creatureMat;
         }
     }
 }

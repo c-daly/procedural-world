@@ -99,6 +99,7 @@ namespace ProceduralWorld.Life
             var world = FindFirstObjectByType<InfiniteWorld>();
             if (world == null) { Debug.LogWarning("[LIFE] no InfiniteWorld; disabling"); enabled = false; return; }
             sampler = world.Sampler; seaY = world.seaLevelY;
+            Shader.SetGlobalFloat("_SeaLevelY", seaY);   // feeds CreatureLit's depth-fade water-depth term
             atmo = FindFirstObjectByType<Atmosphere>();
             var oldPlankton = FindFirstObjectByType<Plankton>();
             if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
@@ -220,20 +221,20 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } sw.desiredHeading = FoodHeading(e); sw.waterVel = CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1.5f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) { var prb = sw.drags[k].rb; if (prb == null) continue; prb.position -= new Vector3(0f, over, 0f); var pv = prb.linearVelocity; if (pv.y > 0f) { pv.y = 0f; prb.linearVelocity = pv; } } e.pos.y = seaY - 1.5f; } sw.desiredHeading = FoodHeading(e); sw.waterVel = CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
-            if (avatars.Count > nearIds.Count)
+            // Always reap avatars whose entity is no longer in range OR has died (orphans). The old
+            // `avatars.Count > nearIds.Count` gate skipped this in dense areas, leaving dead-entity bodies
+            // un-culled and -- crucially -- UNCLAMPED, so they drifted free and floated up through the surface.
+            toCull.Clear();
+            foreach (var kv in avatars) if (!nearIds.Contains(kv.Key)) toCull.Add(kv.Key);
+            for (int i = 0; i < toCull.Count; i++)
             {
-                toCull.Clear();
-                foreach (var kv in avatars) if (!nearIds.Contains(kv.Key)) toCull.Add(kv.Key);
-                for (int i = 0; i < toCull.Count; i++)
-                {
-                    var id = toCull[i]; var sw = avatars[id];
-                    if (sw != null) Destroy(sw.gameObject);
-                    avatars.Remove(id);
-                }
+                var id = toCull[i]; var sw = avatars[id];
+                if (sw != null) { var smr = sw.GetComponentInChildren<SkinnedMeshRenderer>(); if (smr != null && smr.sharedMesh != null) Destroy(smr.sharedMesh); Destroy(sw.gameObject); }
+                avatars.Remove(id);
             }
 
             // plankton haze around the player -- thicker where the bloom is richer
@@ -257,26 +258,58 @@ namespace ProceduralWorld.Life
         {
             var kb = Keyboard.current; var ms = Mouse.current;
             if (kb == null || ms == null) return;
-            bool want = kb.leftAltKey.isPressed;
-            if (want != inspecting)
+            if (kb.leftAltKey.wasPressedThisFrame)   // toggle inspect mode (frees the cursor)
             {
-                inspecting = want;
+                inspecting = !inspecting;
                 if (fpc != null) fpc.enabled = !inspecting;
                 Cursor.lockState = inspecting ? CursorLockMode.None : CursorLockMode.Locked;
                 Cursor.visible = inspecting;
                 if (!inspecting) picked = null;
             }
-            if (inspecting) picked = PickNearest(ms.position.ReadValue());
+            if (inspecting)
+            {
+                if (ms.leftButton.wasPressedThisFrame)
+                    picked = PickNearest(ms.position.ReadValue());   // on a creature -> select; empty water -> null (deselect)
+                else if (picked != null && !StillPickable(picked)) picked = null;   // selection died or swam out of range
+            }
+
+            // glow the selected creature's body; clear the previously-highlighted one
+            int curId = (inspecting && picked != null) ? picked.id : -1;
+            if (curId != highlightedId) { ApplyHighlight(highlightedId, 0f); highlightedId = curId; }
+            if (curId != -1) ApplyHighlight(curId, 1f);   // (re)apply each frame in case the avatar was rebuilt
+        }
+
+        void ApplyHighlight(int id, float v)
+        {
+            if (id < 0) return;
+            if (!avatars.TryGetValue(id, out var sw) || sw == null) return;
+            var mpb = new MaterialPropertyBlock();
+            foreach (var r in sw.GetComponentsInChildren<Renderer>())
+            {
+                r.GetPropertyBlock(mpb);
+                mpb.SetFloat(ID_Highlight, v);
+                r.SetPropertyBlock(mpb);
+                mpb.Clear();
+            }
+        }
+
+        bool StillPickable(Ent e)
+        {
+            if (e == null || viewer == null) return false;
+            if ((e.pos - viewer.position).sqrMagnitude >= nearRadius * nearRadius) return false;
+            for (int i = 0; i < pop.Count; i++) if (pop[i] == e) return true;
+            return false;
         }
 
         Ent PickNearest(Vector2 screenPos)
         {
             var cam = Camera.main; if (cam == null) return null;
             Vector3 center = viewer != null ? viewer.position : cam.transform.position;
-            float r2 = nearRadius * nearRadius, bestD = pickRadius * pickRadius; Ent best = null;
+            float r2 = nearRadius * nearRadius, pr = Mathf.Max(pickRadius, 130f), bestD = pr * pr; Ent best = null;
             for (int i = 0; i < pop.Count; i++)
             {
                 var e = pop[i];
+                if (!avatars.ContainsKey(e.id)) continue;          // only pick VISIBLE creatures (those with a body), not data-only records
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 Vector3 sp = cam.WorldToScreenPoint(e.pos);
                 if (sp.z <= 0f) continue;
@@ -289,16 +322,20 @@ namespace ProceduralWorld.Life
         void OnGUI()
         {
             if (!inspecting) return;
+            GUI.depth = -100;   // draw the inspect modal above the other HUD panels
             int fs = Mathf.Clamp(Mathf.RoundToInt(Screen.height / 30f), 24, 46);
             if (inspStyle == null || inspStyle.fontSize != fs)
             {
                 inspStyle = new GUIStyle(GUI.skin.box) { richText = true, alignment = TextAnchor.UpperLeft, fontSize = fs, padding = new RectOffset(14, 14, 12, 12) };
                 inspStyle.normal.textColor = Color.white;
             }
-            GUI.Label(new Rect(12, Screen.height - 30, 420, 26), "<b>INSPECT</b>  point at a creature  (release Alt to fly)", inspStyle);
+            GUI.Label(new Rect(12, Screen.height - 30, 680, 26), "<b>INSPECT</b>  click a creature to select · click water to clear · Alt toggles / flies", inspStyle);
             if (picked == null) return;
-            var ms = Mouse.current; if (ms == null) return;
-            Vector2 m = ms.position.ReadValue();
+            var cam = Camera.main; if (cam == null) return;
+            Vector3 sp = cam.WorldToScreenPoint(picked.pos);
+            if (sp.z <= 0f) return;                  // selected creature is behind the camera
+            float guiY = Screen.height - sp.y;       // GUI space (y down)
+            float box = Mathf.Clamp(1200f / sp.z, 30f, 180f);   // approx on-screen size, for panel placement (body is highlighted via the shader)
             var e = picked;
             string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
             string body =
@@ -313,10 +350,11 @@ namespace ProceduralWorld.Life
                 $"senses ({SeesBy(e)}) — eye {e.eff[F_Sense]:F2} nose {e.eff[F_Smell]:F2} line {e.eff[F_Lateral]:F2} spark {e.eff[F_Electro]:F2}";
             var content = new GUIContent(body);
             Vector2 sz = inspStyle.CalcSize(content);
-            float gx = Mathf.Min(m.x + 18f, Screen.width - sz.x - 6f);
-            float gy = Mathf.Min(Screen.height - m.y + 18f, Screen.height - sz.y - 6f);
+            float gx = Mathf.Clamp(sp.x + box * 0.5f + 10f, 6f, Screen.width - sz.x - 6f);   // panel beside the highlighted creature
+            float gy = Mathf.Clamp(guiY - sz.y * 0.5f, 6f, Screen.height - sz.y - 6f);
             GUI.Label(new Rect(gx, gy, sz.x, sz.y), content, inspStyle);
         }
+
 
         // a swimmer's true position is the centroid of its articulated parts (the root holds no rigidbody)
         Vector3 SwimCenter(Swimmer sw)
@@ -336,11 +374,43 @@ namespace ProceduralWorld.Life
             return sw;
         }
 
+        static Material _creatureMat;
+        static Material CreatureMat()
+        {
+            if (_creatureMat == null)
+            {
+                var sh = Shader.Find("ProceduralWorld/CreatureLit") ?? Shader.Find("Universal Render Pipeline/Lit");
+                _creatureMat = new Material(sh) { enableInstancing = true };
+            }
+            return _creatureMat;
+        }
+
+        static readonly int ID_GuildColor = Shader.PropertyToID("_GuildColor");
+        static readonly int ID_Thickness  = Shader.PropertyToID("_Thickness");
+        static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
+        int highlightedId = -1;
+
         void Tint(GameObject go, Color c)
         {
             var mpb = new MaterialPropertyBlock();
-            mpb.SetColor("_BaseColor", c);
-            foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.SetPropertyBlock(mpb);
+            foreach (var r in go.GetComponentsInChildren<Renderer>())   // MeshRenderer (phase 1) AND SkinnedMeshRenderer (phase 2)
+            {
+                r.GetPropertyBlock(mpb);
+                mpb.SetColor(ID_GuildColor, c);
+                mpb.SetFloat(ID_Thickness, ThicknessOf(r));
+                r.SetPropertyBlock(mpb);
+                mpb.Clear();
+            }
+        }
+
+        // Thin Surface plates read as translucent fins (~0); chunky Segments opaque (~1).
+        // A skinned body is uniform per-creature (one renderer) -> default solid.
+        static float ThicknessOf(Renderer r)
+        {
+            if (r is SkinnedMeshRenderer) return 1f;
+            Vector3 s = r.transform.localScale;
+            float footprint = Mathf.Max(0.001f, 0.5f * (Mathf.Abs(s.x) + Mathf.Abs(s.z)));
+            return Mathf.Clamp01(Mathf.InverseLerp(0.12f, 0.6f, Mathf.Abs(s.y) / footprint));
         }
 
         // The plankton made visible: a drifting green haze of motes in the surface layer around the
@@ -786,7 +856,8 @@ namespace ProceduralWorld.Life
                     if (look.sqrMagnitude > 1e-3f) fpc.transform.rotation = Quaternion.LookRotation(look);
                     if (cc != null) cc.enabled = true;
                 }
-                nearRadius = Mathf.Max(nearRadius, 240f);   // make sure it instantiates as a visible body
+                // no nearRadius inflation: the player lands ~12 m from the target, well within nearRadius, so it
+                // instantiates normally. (Permanently inflating it crowded the view to 200+ bodies and broke inspection.)
                 Debug.Log($"[WARP] -> {full} at ({c.pos.x:F0},{c.pos.y:F0},{c.pos.z:F0})");
                 return true;
             }
