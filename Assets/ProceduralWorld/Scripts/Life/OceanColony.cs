@@ -26,7 +26,7 @@ namespace ProceduralWorld.Life
         public float feedRate = 5f;                 // legacy; grazing uses grazeBite/grazeEnergy now
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
-        public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
+        public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
         public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
         public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
@@ -138,10 +138,10 @@ namespace ProceduralWorld.Life
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
                 mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f, density = g.AvgDensity(),
-                speed = speedSeed >= 0f ? speedSeed : (vent ? riftSpeed : driftSpeed)   // inherit the parent's MEASURED speed; founders start at the type-default
+                speed = vent ? riftSpeed : driftSpeed   // flat, stable data-tier speed (swim-eval decoupled); the body still physically swims, it just doesn't gate survival yet
             };
             pop.Add(e);
-            swimEval.Enqueue(g, s => e.speed = s);   // measure how fast this body really swims -> that becomes its data-tier speed
+            swimEval.Enqueue(g, s => { });   // DECOUPLED: still measure/log swim speed, but don't let it drive the data-tier speed (that was destabilizing the colony to extinction)
             return e;
         }
 
@@ -181,7 +181,7 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } sw.desiredHeading = FoodHeading(e); } }   // the body's own physics drives the data; navigation only feeds it a heading to steer toward
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } sw.desiredHeading = FoodHeading(e); } }   // the body's OWN physics drives its position; navigation only feeds a heading to steer toward
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
@@ -373,7 +373,7 @@ namespace ProceduralWorld.Life
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
-                if (!avatars.ContainsKey(c.id)) Move(c, dt);   // far bodies move by the gradient; near ones swim under their own physics
+                if (!avatars.ContainsKey(c.id)) Move(c, dt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
                 float herb = 1f - c.carnivory;                // carnivores draw less from producers
@@ -561,7 +561,8 @@ namespace ProceduralWorld.Life
             float rPho = r.Count > 0 ? r.Average(c => c.eff[F_Photo]) : 0f, rChm = r.Count > 0 ? r.Average(c => c.eff[F_Chemo]) : 0f;
             float vb = ventMat != null ? ventMat.AvgBiomass() : 0f, vt = ventMat != null ? ventMat.AvgTough() : 0f, vx = ventMat != null ? ventMat.AvgToxic() : 0f;
             float dDen = d.Count > 0 ? d.Average(c => c.density) : 0f, rDen = r.Count > 0 ? r.Average(c => c.density) : 0f;
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float dPlk = d.Count > 0 ? (float)d.Average(c => plankton.DensityAt(c.pos.x, c.pos.z)) : 0f, dCap = d.Count > 0 ? (float)d.Average(c => plankton.CapAt(c.pos.x, c.pos.z)) : 0f;   // is there food WHERE the drifters are?
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);

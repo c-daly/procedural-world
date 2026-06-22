@@ -13,7 +13,7 @@ namespace ProceduralWorld.Life
         public struct Drag { public Rigidbody rb; public float area; }
         public readonly List<Act> acts = new List<Act>();
         public readonly List<Drag> drags = new List<Drag>();
-        public float perpDrag = 12f, alongDrag = 0.25f;   // strong lateral reaction (thrust), low forward drag (glide)
+        public float perpDrag = 18f, alongDrag = 0.06f;   // strong lateral reaction (thrust), very low forward drag so thrust becomes glide
         public Vector3 desiredHeading;   // navigation feeds this in; the body steers toward it (the rudder)
         public float steerTorque = 0.8f;
         float t;
@@ -27,7 +27,7 @@ namespace ProceduralWorld.Life
             {
                 var a = acts[i]; if (a.joint == null) continue;
                 var sp = a.joint.spring;
-                sp.spring = 250f; sp.damper = 18f;   // stiff enough that the joint tracks the wave target instead of lagging it
+                sp.spring = 600f; sp.damper = 28f;   // stiff enough for a clear, visible beat (the undulation is now just animation -- travel comes from the calculated move)
                 sp.targetPosition = a.amp * Mathf.Sin(2f * Mathf.PI * a.freq * t + a.phase);
                 a.joint.spring = sp; a.joint.useSpring = true;
             }
@@ -114,8 +114,7 @@ namespace ProceduralWorld.Life
                 // One coherent body wave: shared frequency, phase lagging by depth -> a tail-ward traveling wave the
                 // drag turns into thrust. Frequency, wavelength, and this joint's amplitude are all EVOLVED genes, so
                 // random bodies swim (with variation) and selection discovers the optimal gait -- structure, not script.
-                if (p.jAmp > 1f)
-                    ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = ctx.swimFreq, phase = -depth * ctx.swimWave, amp = Mathf.Clamp(p.jAmp, 0f, 55f) });
+                ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = ctx.swimFreq, phase = -depth * ctx.swimWave, amp = Mathf.Clamp(p.jAmp + 20f, 32f, 58f) });   // every joint flexes visibly (the wiggle you can SEE); amplitude variation still rides on top
             }
 
             foreach (var c in p.children)

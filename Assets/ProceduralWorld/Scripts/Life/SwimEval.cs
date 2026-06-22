@@ -14,7 +14,7 @@ namespace ProceduralWorld.Life
         public int poolSize = 6;
         public float window = 2.5f;          // seconds of swimming timed per genome
         public int maxQueue = 64;
-        public float baseSpeed = 1.0f, speedScale = 5f, minSpeed = 1.0f, maxSpeed = 2.8f;   // survivable floor + a real edge for better swimmers: the population persists AND selects
+        public float baseSpeed = 1.5f, speedScale = 1.2f, minSpeed = 1.5f, maxSpeed = 3f;   // GENTLE: poor swimmers keep the old stable speed (colony stays dense + watchable), good ones only edge ahead -> selection without suppression
         public Vector3 origin = new Vector3(300000f, -60f, 0f);   // far from the live ocean; eval bodies don't collide anyway
 
         struct Job { public BodyGenome g; public System.Action<float> cb; }

@@ -14,8 +14,8 @@ namespace ProceduralWorld
         readonly float worldSize, cell;
         readonly float[] density, cap, tough, toxic;
         readonly System.Random rng;
-        public float growth = 0.12f;
-        public float seedRate = 0.0015f;
+        public float growth = 0.30f;       // faster logistic regrowth
+        public float seedRate = 0.02f;      // density-INDEPENDENT recovery: stripped patches bounce back instead of staying dead -> damps the grazer boom-bust
         public float defenseCost = 0.45f;    // how much armor+toxin together slow growth
         public float defenseSpread = 0.06f;  // how fast the winning strain colonizes neighbours
         public float defenseMut = 0.03f;     // mutation in each defense
