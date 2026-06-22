@@ -30,6 +30,7 @@ namespace ProceduralWorld.Life
         public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
         public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
+        public float electroKill = 0.6f, lateralEvade = 0.7f;   // electroreception -> hunting bonus (pinpoint kill); lateral line -> evade the strike
         public float baroWobble = 18f;   // pressure SENSE: poor baroreception -> you can't hold your depth (drift off-layer, toward the crush)
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
         public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
@@ -358,7 +359,7 @@ namespace ProceduralWorld.Life
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);
                     preyMass[cell] += c.mass;
-                    predPressure[cell] += c.carnivory * (0.4f + Perception(c));   // tendency x acuity
+                    predPressure[cell] += c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);   // tendency x acuity
                 }
             }
 
@@ -400,7 +401,7 @@ namespace ProceduralWorld.Life
                 if (c.carnivory > 0.01f && preyMass != null)
                 {
                     int hc = plankton.CellOf(c.pos.x, c.pos.z);
-                    float hunt = c.carnivory * (0.4f + Perception(c));            // tendency x acuity
+                    float hunt = c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);            // tendency x acuity
                     float avail = preyMass[hc];
                     float bite = hunt * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
                     c.energy += bite;
@@ -427,8 +428,9 @@ namespace ProceduralWorld.Life
                 if (predPressure != null)
                 {
                     int pc = plankton.CellOf(c.pos.x, c.pos.z);
-                    float others = predPressure[pc] - c.carnivory * (0.4f + Perception(c));   // you don't fall to your own jaws
+                    float others = predPressure[pc] - c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);   // you don't fall to your own jaws
                     float risk = Mathf.Max(0f, others) * predLethality * dt / (1f + c.mass);
+                    risk *= 1f - Mathf.Clamp01(lateralEvade * c.eff[F_Lateral]);   // the lateral line feels the strike coming -> you dodge
                     if (risk > 0f && rng.NextDouble() < risk) { pop.RemoveAt(i); continue; }
                 }
 
@@ -470,16 +472,14 @@ namespace ProceduralWorld.Life
         float Sense(bool hunt, float x, float z) => hunt ? PreyAt(x, z) : plankton.DensityAt(x, z);
         float PreyAt(float x, float z) => (preyMass != null) ? preyMass[plankton.CellOf(x, z)] : 0f;
 
-        // Effective perception -- the best sensory modality the creature's conditions allow. Vision (eyes)
-        // needs light and fails in the deep dark; the dark modalities work blind but reach less far.
+        // What you can FIND at range -- only the long-range finders: sight (needs light) or smell (dark-ok).
+        // Lateral line + electroreception are short-range and earn their keep elsewhere (evasion / the kill).
         float Perception(Ent c)
         {
             float light = Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth);
-            float vision = c.eff[F_Sense] * light;        // eyes, long range, but only in the light
-            float smell = c.eff[F_Smell] * 0.7f;          // chemoreception, dark-ok, gradient
-            float lat = c.eff[F_Lateral] * 0.45f;         // lateral line, nearby motion
-            float elec = c.eff[F_Electro] * 0.3f;         // electroreception, pinpoint but tiny range
-            return Mathf.Max(Mathf.Max(vision, smell), Mathf.Max(lat, elec));
+            float vision = c.eff[F_Sense] * light;   // eyes, long range, but only in the light
+            float smell = c.eff[F_Smell] * 0.8f;     // chemoreception, dark-ok -- the deep's finder
+            return Mathf.Max(vision, smell);
         }
 
         string SeesBy(Ent c)
