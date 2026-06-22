@@ -38,7 +38,8 @@ namespace ProceduralWorld.Life
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
-        public float currentSpeed = 1.5f;           // how fast the ocean current carries a drifting near-field body -- the passive baseline swimming layers on top of
+        public float currentSpeed = 1.5f;           // how fast the surface wind current carries a drifting near-field body
+        public float deepSpeed = 0.6f, deepBlend = 180f;   // deep thermohaline conveyor: slower than the surface, takes over below ~deepBlend metres
 
         [Header("Rifters (vents / flux-sharing)")]
         public float ventEnergy = 8f;               // energy/sec a vent emits, split by proximity
@@ -446,11 +447,17 @@ namespace ProceduralWorld.Life
         }
 
         // The ocean current as a world-space drift velocity at a position -- carries the near-field bodies (passive drift).
+        // Depth-stratified: wind-driven gyres at the surface, a slow thermohaline conveyor toward the equator down deep.
         Vector3 CurrentVel(Vector3 pos)
         {
             if (!fieldReady || field == null) return Vector3.zero;
-            Vector2 c = field.CurrentAt(pos.x, pos.z);
-            return new Vector3(c.x, 0f, c.y) * currentSpeed;
+            Vector2 sc = field.CurrentAt(pos.x, pos.z);
+            Vector3 surf = new Vector3(sc.x, 0f, sc.y) * currentSpeed;        // surface: wind gyres
+            var cfg = sampler.Settings;                                       // deep: thermohaline return flow toward the warm equator,
+            float latA = (pos.z - cfg.equatorZ) / Mathf.Max(cfg.poleDistance, 1f) * 1.5707963f;   // driven by the pole-to-equator temperature gradient
+            Vector3 deep = new Vector3(0f, 0f, -Mathf.Sign(pos.z - cfg.equatorZ) * Mathf.Abs(Mathf.Sin(latA))) * deepSpeed;
+            float t = Mathf.Clamp01((seaY - pos.y) / Mathf.Max(deepBlend, 1f));   // 0 at the surface -> 1 in the deep
+            return Vector3.Lerp(surf, deep, t);
         }
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
@@ -494,6 +501,7 @@ namespace ProceduralWorld.Life
             Vector3 to = target - c.pos;
             float step = c.speed * (1f + effBenefit * c.eff[F_Loco]) * dt;   // locomotion efficiency
             c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
+            c.pos += CurrentVel(c.pos) * dt;   // the SAME current carries the far creature -- both tiers drift on the identical depth-stratified field
             c.pos.y += Rand((1f - Mathf.Clamp01(c.eff[F_Baro])) * baroWobble) * dt;   // without a depth sense you can't hold your layer; sharp baroreception pins it
             c.pos.y += (neutralDensity - c.density) * buoyancyForce * dt;             // gas-light bodies float up, dense ones sink -- a force you swim against to leave your zone
             c.pos.y = Mathf.Clamp(c.pos.y, seaY - 320f, seaY - 1f);                   // stay in the water column -- never breach the surface
@@ -571,7 +579,8 @@ namespace ProceduralWorld.Life
             float vb = ventMat != null ? ventMat.AvgBiomass() : 0f, vt = ventMat != null ? ventMat.AvgTough() : 0f, vx = ventMat != null ? ventMat.AvgToxic() : 0f;
             float dDen = d.Count > 0 ? d.Average(c => c.density) : 0f, rDen = r.Count > 0 ? r.Average(c => c.density) : 0f;
             float dPlk = d.Count > 0 ? (float)d.Average(c => plankton.DensityAt(c.pos.x, c.pos.z)) : 0f, dCap = d.Count > 0 ? (float)d.Average(c => plankton.CapAt(c.pos.x, c.pos.z)) : 0f;   // is there food WHERE the drifters are?
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            float dCur = d.Count > 0 ? (float)d.Average(c => CurrentVel(c.pos).magnitude) : 0f;   // avg current the far drifters are now carried by
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
