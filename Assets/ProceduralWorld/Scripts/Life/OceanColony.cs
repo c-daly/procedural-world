@@ -568,6 +568,32 @@ namespace ProceduralWorld.Life
             Debug.Log($"[PRED] seeded {k} carnivores (carn {carn}, sense {sense})");
         }
 
+        // Fly the player next to a living individual of a given Linnaean form (clicked in the Evolution panel).
+        public bool WarpTo(string genus, string species)
+        {
+            string full = genus + " " + species;
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                if (Narrative.Name(c.eff, c.carnivory) != full) continue;
+                if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
+                if (fpc != null)
+                {
+                    Vector3 dst = c.pos + new Vector3(0f, 1f, -12f);   // a few metres back and facing it
+                    var cc = fpc.GetComponent<CharacterController>();
+                    if (cc != null) cc.enabled = false;
+                    fpc.transform.position = dst;
+                    Vector3 look = c.pos - dst; look.y = 0f;
+                    if (look.sqrMagnitude > 1e-3f) fpc.transform.rotation = Quaternion.LookRotation(look);
+                    if (cc != null) cc.enabled = true;
+                }
+                nearRadius = Mathf.Max(nearRadius, 240f);   // make sure it instantiates as a visible body
+                Debug.Log($"[WARP] -> {full} at ({c.pos.x:F0},{c.pos.y:F0},{c.pos.z:F0})");
+                return true;
+            }
+            return false;
+        }
+
         // --- HUD data (read on the panel's sample timer, not per-frame) ---
         public float AvgCarnivory => pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f;
         public float MaxCarnivory => pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;

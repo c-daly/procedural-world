@@ -193,7 +193,7 @@ namespace ProceduralWorld
         void DrawEvolution(ref float y, float x, float w, float lineH, float smH)
         {
             int forms = census != null ? census.Count : 0;
-            GUI.Label(new Rect(x, y, w, lineH), $"<b>THE RADIATION</b>  <color=#67727f>({forms} forms)</color>", body); y += lineH + 2f;
+            GUI.Label(new Rect(x, y, w, lineH), $"<b>THE RADIATION</b>  <color=#67727f>({forms} forms · hold Alt, click to fly)</color>", body); y += lineH + 2f;
             if (census == null) return;
             int shown = 0;
             foreach (var gg in census.GroupBy(s => s.genus).OrderByDescending(g => g.Sum(s => s.count)))
@@ -204,7 +204,9 @@ namespace ProceduralWorld
                 foreach (var s in sp)
                 {
                     if (shown >= 12) break;
-                    GUI.Label(new Rect(x + 16f, y, w - 16f, smH), $"· {s.species} <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small); y += smH;
+                    if (GUI.Button(new Rect(x + 16f, y, w - 16f, smH), $"· {s.species} <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small) && colony != null)
+                        colony.WarpTo(s.genus, s.species);
+                    y += smH;
                     shown++;
                 }
             }
