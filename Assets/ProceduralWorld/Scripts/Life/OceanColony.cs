@@ -16,7 +16,7 @@ namespace ProceduralWorld.Life
     public class OceanColony : MonoBehaviour
     {
         [Header("Population")]
-        public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 400, seed = 20260621;
+        public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 5000, seed = 20260621;
 
         [Header("Energy economy")]
         public float startEnergy = 6f, reproEnergy = 13f;
@@ -27,14 +27,23 @@ namespace ProceduralWorld.Life
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
-        public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
-        public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
+        public float planktonRefuge = 0.1f;   // a low-density refuge grazers can't reach -> a patch never strips to zero -> no drifter boom-bust, so the surface supports a large STABLE guild
+        public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
+        public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
+        public float snowGrazeRate = 2f, snowImpact = 0.05f;   // detritivory: snow -> energy (kept below grazing -> snow is a scarcity subsidy, not richer than sunlight), and how fast it's grazed down
+        public float detritusDepth = 130f;                      // the layer detritivores sink to (below the photic zone)
+        public int detrPerSite = 2;                             // detritivore founders per site
+        public float feedAreaRef = 1.5f;   // legacy (surface-area feeding); superseded by mouth gape
+        public float mouthRef = 0.4f, mouthCapMax = 3f;   // mouth gape that yields ~1x feeding; saturation ceiling
+        public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality (predGain lowered so hunting doesn't dominate grazing)
+        public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
+        public float sizeDefense = 2.5f;   // how strongly mass protects against predation -- size is a BIG help, not an absolute shield
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
         public float electroKill = 0.6f, lateralEvade = 0.7f;   // electroreception -> hunting bonus (pinpoint kill); lateral line -> evade the strike
         public float baroWobble = 18f;   // pressure SENSE: poor baroreception -> you can't hold your depth (drift off-layer, toward the crush)
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
         public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
-        public float ventGrazeRate = 10f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent bacteria mat: yield split among grazers (stable like the old flux) + depletable/evolvable
+        public float ventGrazeRate = 60f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent yield high enough that a vent feeds a small COLONY (the share-split keeps total depletion constant regardless of grazer count, so no boom-bust)
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
@@ -47,7 +56,7 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Baro = 9, F_Smell = 10, F_Lateral = 11, F_Electro = 12, F_Count = 13;
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Baro = 9, F_Smell = 10, F_Lateral = 11, F_Electro = 12, F_Detritus = 13, F_Count = 14;
         // F_Sense doubles as VISION (light-gated). The dark modalities: F_Smell (chemo, dark-ok, long), F_Lateral
         // (mechano, short omni), F_Electro (very short, pinpoint). Perception() = the best your conditions allow.
 
@@ -55,14 +64,16 @@ namespace ProceduralWorld.Life
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
         System.Random rng;
         OceanFood food; WorldSampler sampler; float seaY;
+        Atmosphere atmo;
         OceanField field; volatile bool fieldReady;
         PlanktonField plankton;
+        MarineSnowField marineSnow;
         float[] preyMass, predPressure;   // per-cell: meat available + local hunting intensity (predation reuses the plankton grid)
         VentMat ventMat;                   // the chemosynthetic producer rifters graze, one mat per vent
         float[] sumProx;
@@ -88,11 +99,14 @@ namespace ProceduralWorld.Life
             var world = FindFirstObjectByType<InfiniteWorld>();
             if (world == null) { Debug.LogWarning("[LIFE] no InfiniteWorld; disabling"); enabled = false; return; }
             sampler = world.Sampler; seaY = world.seaLevelY;
+            atmo = FindFirstObjectByType<Atmosphere>();
             var oldPlankton = FindFirstObjectByType<Plankton>();
             if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
             fpc = FindFirstObjectByType<FirstPersonController>();    // disabled while inspecting so the mouse is a pointer
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
-            plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f) { growth = planktonGrowth };
+            plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f,
+                sampler.Settings.equatorZ, sampler.Settings.poleDistance, plantBands, seaY, sampler) { baseGrowth = planktonGrowth };
+            marineSnow = new MarineSnowField(sampler.Settings.worldSize, 256);
             preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
             BuildHaze();
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
@@ -109,11 +123,16 @@ namespace ProceduralWorld.Life
             for (int k = 0; k < s; k++)
             {
                 Vector3 v = (nv > 0) ? food.Vents[k] : new Vector3(1739f, 0f, 8696f);
+                float ventPress = Mathf.Clamp01((seaY - v.y) / pressDepth);       // adapt vent founders to the vent's ACTUAL depth
+                float detrPress = Mathf.Clamp01(detritusDepth / pressDepth);      // and snow-eaters to the snow layer's depth
                 Vector3 photic = new Vector3(v.x, seaY - photicTarget, v.z);
                 for (int i = 0; i < driftPerSite; i++)
                     Add(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, Vector3.zero, StarterEff(F_Photo));
                 for (int i = 0; i < riftPerSite; i++)
-                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v, VentFounderEff());
+                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v, VentFounderEff(ventPress));
+                Vector3 mid = new Vector3(v.x, seaY - detritusDepth, v.z);
+                for (int i = 0; i < detrPerSite; i++)
+                    Add(BodyGenome.Random(rng), mid + new Vector3(Rand(18f), Rand(8f), Rand(18f)), startEnergy, false, Vector3.zero, DetrFounderEff(detrPress));
             }
             Debug.Log($"[LIFE] seeded {s} founder sites ({driftPerSite} drifters + {riftPerSite} rifters each) across {nv} vents; sea y={seaY:F0}");
         }
@@ -129,21 +148,19 @@ namespace ProceduralWorld.Life
         }
 
         float[] StarterEff(int trophy) { var e = new float[F_Count]; e[trophy] = 1f; return e; }   // founders born specialized in one energy base
-        float[] VentFounderEff() { var e = new float[F_Count]; e[F_Chemo] = 1f; e[F_Press] = 0.9f; return e; }   // vent natives are born deep-adapted
-
-        SwimEval swimEval;
+        float[] VentFounderEff(float press) { var e = new float[F_Count]; e[F_Chemo] = 1f; e[F_Press] = press; return e; }   // born adapted to THIS vent's depth (pressure-both-ways punishes a mismatch)
+        float[] DetrFounderEff(float press) { var e = new float[F_Count]; e[F_Detritus] = 1f; e[F_Press] = press; return e; }   // born adapted to the snow layer's depth
 
         Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0, float carnivory = 0f, float speedSeed = -1f)
         {
-            if (swimEval == null) swimEval = gameObject.AddComponent<SwimEval>();
             var e = new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f, density = g.AvgDensity(),
-                speed = vent ? riftSpeed : driftSpeed   // flat, stable data-tier speed (swim-eval decoupled); the body still physically swims, it just doesn't gate survival yet
+                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f, density = g.AvgDensity(), mouth = g.IntakeCapacity(), bulk = g.Bulk(), bornTime = Time.time,
+                // data-tier cruising speed reflects evolved locomotion (varies + evolves); near-field bodies still self-propel via real physics
+                speed = (vent ? riftSpeed : driftSpeed) * (1f + effBenefit * (eff != null ? eff[F_Loco] : 0f))
             };
-            pop.Add(e);
-            swimEval.Enqueue(g, s => { });   // DECOUPLED: still measure/log swim speed, but don't let it drive the data-tier speed (that was destabilizing the colony to extinction)
+            pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
             return e;
         }
 
@@ -152,6 +169,26 @@ namespace ProceduralWorld.Life
             var e = (float[])src.Clone();
             for (int i = 0; i < e.Length; i++) e[i] = Mathf.Max(0f, e[i] + Rand(effMut));
             return e;
+        }
+
+        // Surface daylight 0..1 from the time-of-day clock (noon=1, night=0). timeOfDay: 0 midnight, .25 sunrise, .5 noon.
+        static float Daylight(float timeOfDay) => Mathf.Max(0f, Mathf.Sin((timeOfDay - 0.25f) * 6.2831853f));
+
+        // Marine snow rains down each column from ALL its plant bands' senescence. Collapse the per-cell-band
+        // plankton Loss into a per-column array (MarineSnowField is a 2D column field aligned to plankton's grid).
+        float[] _colSnow;
+        float[] ColumnSnowSource()
+        {
+            int cells = plankton.Cells, bands = plankton.Bands;
+            if (_colSnow == null || _colSnow.Length != cells) _colSnow = new float[cells];
+            var loss = plankton.Loss;
+            for (int ci = 0; ci < cells; ci++)
+            {
+                float s = 0f; int basei = ci * bands;
+                for (int band = 0; band < bands; band++) s += loss[basei + band];
+                _colSnow[ci] = s;
+            }
+            return _colSnow;
         }
 
         void FixedUpdate()
@@ -203,8 +240,9 @@ namespace ProceduralWorld.Life
             if (haze != null)
             {
                 haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
-                var em = haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z) * 700f;
-                float tg = plankton.ToughAt(center.x, center.z), tx = plankton.ToxicAt(center.x, center.z);
+                int hband = plankton.BandOf(seaY - center.y);
+                var em = haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z, hband) * 700f;
+                float tg = plankton.ToughAt(center.x, center.z, hband), tx = plankton.ToxicAt(center.x, center.z, hband);
                 Color hc = new Color(0.42f, 0.85f, 0.5f, 0.5f);                  // soft green
                 hc = Color.Lerp(hc, new Color(0.60f, 0.66f, 0.72f, 0.55f), tg);  // grey = tough
                 hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
@@ -268,7 +306,8 @@ namespace ProceduralWorld.Life
                 $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}   hull {(e.integrity * 100f):F0}%\n" +
                 $"density {e.density:F1} ({(e.density < 3.4f ? "buoyant" : e.density > 5f ? "dense" : "neutral")})\n" +
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
-                $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
+                $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}  det {e.eff[F_Detritus]:F2}\n" +
+                $"mouth {e.mouth:F2}  bulk {e.bulk:F2}  mass {e.mass:F2}  parts {e.parts}\n" +
                 $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}\n" +
                 $"baro {e.eff[F_Baro]:F2}  carnivory {e.carnivory:F2}\n" +
                 $"senses ({SeesBy(e)}) — eye {e.eff[F_Sense]:F2} nose {e.eff[F_Smell]:F2} line {e.eff[F_Lateral]:F2} spark {e.eff[F_Electro]:F2}";
@@ -289,10 +328,11 @@ namespace ProceduralWorld.Life
 
         Swimmer MakeAvatar(Ent e)
         {
-            var go = SwimmerBuilder.Develop(e.genome, e.pos, out var sw);   // real articulated physics swimmer -- self-propels, the colony only steers it
-            go.name = e.vent ? "Rifter~" : "Drifter~";
+            var go = SwimmerBuilder.Develop(e.genome, e.pos, 1f, out var sw);   // size is intrinsic to the (now larger) parts -> no extra mass-scaling; mass stays visible
+            go.name = e.vent ? "Rifter~" : (TrophyOf(e) == 2 ? "Snow~" : "Drifter~");
             go.transform.SetParent(transform, true);
-            Tint(go, e.vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
+            Color col = e.vent ? new Color(1f, 0.5f, 0.2f) : (TrophyOf(e) == 2 ? new Color(0.82f, 0.85f, 0.92f) : new Color(0.45f, 0.85f, 0.55f));
+            Tint(go, col);
             return sw;
         }
 
@@ -340,9 +380,17 @@ namespace ProceduralWorld.Life
             return _hazeMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = tex };
         }
 
+        int _fieldTick;
+        public int fieldTickEvery = 3;   // throttle the O(n^2) field ticks: run growth/spread/decay every Nth FixedUpdate with scaled dt (grazing still happens every tick)
         void FarTick(float dt)
         {
-            plankton.Tick(dt);
+            if (++_fieldTick >= fieldTickEvery)
+            {
+                float fdt = dt * _fieldTick; _fieldTick = 0;
+                if (atmo != null) plankton.SetSun(atmo.CurrentSeason, Daylight(atmo.timeOfDay));
+                plankton.Tick(fdt);
+                if (marineSnow != null) marineSnow.Tick(fdt, ColumnSnowSource());   // sum each column's band senescence -> snow
+            }
             if (ventMat != null) ventMat.Tick(dt);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
@@ -380,17 +428,19 @@ namespace ProceduralWorld.Life
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
                 float herb = 1f - c.carnivory;                // carnivores draw less from producers
                 float photo = c.eff[F_Photo], chemo = c.eff[F_Chemo];
-                float feedArea = 0.6f + 0.4f * c.area / feedAreaRef;   // surface bonus, used by both energy bases
+                float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // feeding scales with MOUTH gape, not skin -> no mouth, no food
 
                 // PHOTOSYNTHETIC base -- graze the sunlit plankton, gated by how phototrophic you are
                 if (photo > 0.01f)
                 {
-                    float dens = plankton.DensityAt(c.pos.x, c.pos.z);
+                    int pband = plankton.BandOf(seaY - c.pos.y);   // graze the plankton band nearest your depth
+                    float dens = plankton.DensityAt(c.pos.x, c.pos.z, pband);
+                    float grazeable = Mathf.Max(0f, dens - planktonRefuge);   // can't graze below the refuge -> plankton always recovers -> no crash
                     float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
-                    float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z) * (1f - crack))      // crushing vs armor
-                                * (1f - plankton.ToxicAt(c.pos.x, c.pos.z) * (1f - detox));     // detox vs poison
-                    c.energy += grazeRate * dens * palat * photo * fe * feedArea * herb * dt;
-                    plankton.Deplete(c.pos.x, c.pos.z, grazeImpact * palat * photo * feedArea * herb * dt);
+                    float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z, pband) * (1f - crack))      // crushing vs armor
+                                * (1f - plankton.ToxicAt(c.pos.x, c.pos.z, pband) * (1f - detox));     // detox vs poison
+                    c.energy += grazeRate * grazeable * palat * photo * fe * feedArea * herb * dt;
+                    plankton.Deplete(c.pos.x, c.pos.z, pband, grazeImpact * grazeable * palat * photo * feedArea * herb * dt);
                 }
                 // CHEMOSYNTHETIC base -- graze the standing vent bacteria mat (a depletable producer the vent
                 // regrows), gated by chemotrophy. The mat evolves armor + toxin too, so rifters need crack/detox.
@@ -404,6 +454,17 @@ namespace ProceduralWorld.Life
                     c.energy += ventGrazeRate * B * share * palat * fe * herb * dt;
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * dt);
                 }
+                // DETRITAL base -- graze marine snow. It rains everywhere but is the deep's resource: the
+                // gate makes detritivory pay off below the photic zone, where there's no sunlight to compete.
+                float detr = c.eff[F_Detritus];
+                if (detr > 0.01f && marineSnow != null)
+                {
+                    float snow = marineSnow.ConcentrationAt(c.pos.x, c.pos.z);
+                    float dark = Mathf.Clamp01((seaY - c.pos.y) / lightDepth);   // 0 surface .. 1 in the dark
+                    float gate = 0.25f + 0.75f * dark;
+                    c.energy += snowGrazeRate * snow * gate * detr * fe * feedArea * herb * dt;
+                    marineSnow.Deplete(c.pos.x, c.pos.z, snowImpact * snow * gate * detr * feedArea * herb * dt);
+                }
 
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
                 if (c.carnivory > 0.01f && preyMass != null)
@@ -416,30 +477,42 @@ namespace ProceduralWorld.Life
                     preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro];
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro] + c.eff[F_Detritus];
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
-                c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * dt;
+                float carnCost = 1f + carnUpkeep * c.carnivory;   // trait-arch law: every capability costs upkeep -> apex predation must pay its way
+                c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dt;
                 if (c.energy > energyCap) c.energy = energyCap;
 
-                if (c.energy <= 0f) { pop.RemoveAt(i); diedSince++; continue; }
+                if (c.energy <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 0); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
-                // PRESSURE CRUSH: past your depth tolerance the body itself fails -- structural damage no amount
-                // of feeding can offset. Heals in shallower water; at zero integrity the body implodes.
-                float crush = pressure - Mathf.Clamp01(c.eff[F_Press]) - densityCrushScale * (c.density - neutralDensity) - crushMargin;   // dense bodies resist, gas implodes
-                if (crush > 0f) c.integrity -= crushRate * crush * dt;
+                // PRESSURE IS DANGEROUS BOTH WAYS. Too deep -> the hull is CRUSHED. Too shallow for a
+                // deep-adapted body -> it DECOMPRESSES (gas expands, deep-tuned tissues fail). The body is
+                // only safe in the pressure band its tolerance + density fit, so the deep is a commitment,
+                // not a day trip. Gas-light bodies are fragile at BOTH extremes; dense bodies resist both.
+                float tol = Mathf.Clamp01(c.eff[F_Press]);
+                float densAdj = densityCrushScale * (c.density - neutralDensity);
+                float crush = (pressure - tol) - densAdj - crushMargin;    // sank below tolerance
+                float decomp = (tol - pressure) - densAdj - crushMargin;   // rose above the adapted band
+                float damage = Mathf.Max(0f, crush) + Mathf.Max(0f, decomp);
+                if (damage > 0f) c.integrity -= crushRate * damage * dt;
                 else if (c.integrity < 1f) c.integrity += crushHeal * dt;
-                if (c.integrity <= 0f) { pop.RemoveAt(i); diedSince++; crushDiedSince++; continue; }
+                if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
                 if (predPressure != null)
                 {
                     int pc = plankton.CellOf(c.pos.x, c.pos.z);
                     float others = predPressure[pc] - c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);   // you don't fall to your own jaws
-                    float risk = Mathf.Max(0f, others) * predLethality * dt / (1f + c.mass);
+                    // ATTACK vs DEFENCE: hunting pressure here vs how well this body resists. Mass is a BIG defence
+                    // (a predator can still take larger prey under heavy pressure, but rarely) and the lateral line
+                    // lets you feel the strike and dodge -> predators concentrate on the poorly-defended (small,
+                    // senseless), and same-size / same-species predation is uncommon because grown bodies defend well.
+                    float defense = 1f + sizeDefense * c.bulk;   // solid bulk armors you; a thin sheet (low bulk) does not
+                    float risk = Mathf.Max(0f, others) * predLethality * dt / defense;
                     risk *= 1f - Mathf.Clamp01(lateralEvade * c.eff[F_Lateral]);   // the lateral line feels the strike coming -> you dodge
-                    if (risk > 0f && rng.NextDouble() < risk) { pop.RemoveAt(i); diedSince++; predDiedSince++; continue; }
+                    if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 if (c.energy >= reproEnergy && pop.Count < maxCount) Reproduce(c);
@@ -465,7 +538,8 @@ namespace ProceduralWorld.Life
         // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.
         Vector3 FoodHeading(Ent c)
         {
-            if (c.eff[F_Chemo] > c.eff[F_Photo] && c.ventIdx >= 0 && food != null)
+            int troph = TrophyOf(c);
+            if (troph == 1 && c.ventIdx >= 0 && food != null)
             {
                 Vector3 d = food.Vents[c.ventIdx] - c.pos; d.y = 0f;
                 return d.sqrMagnitude > 1e-4f ? d.normalized : Vector3.zero;
@@ -473,33 +547,58 @@ namespace ProceduralWorld.Life
             Vector3 p = c.pos;
             float probe = 35f + 60f * Mathf.Clamp01(Perception(c));
             bool hunt = c.carnivory > 0.5f;
-            float best = Sense(hunt, p.x, p.z); Vector3 dir = Vector3.zero;
-            float e = Sense(hunt, p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
-            float w = Sense(hunt, p.x - probe, p.z); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
-            float nn = Sense(hunt, p.x, p.z + probe); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
-            float ss = Sense(hunt, p.x, p.z - probe); if (ss > best) { dir = new Vector3(0, 0, -1); }
+            int mode = hunt ? 1 : (troph == 2 ? 2 : 0);   // 0 plankton, 1 prey, 2 snow -- branch, no per-call delegate allocation
+            int sband = plankton.BandOf(seaY - p.y);
+            float best = Sense3(mode, p.x, p.z, sband); Vector3 dir = Vector3.zero;
+            float e = Sense3(mode, p.x + probe, p.z, sband); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
+            float w = Sense3(mode, p.x - probe, p.z, sband); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
+            float nn = Sense3(mode, p.x, p.z + probe, sband); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
+            float ss = Sense3(mode, p.x, p.z - probe, sband); if (ss > best) { dir = new Vector3(0, 0, -1); }
             if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(p.x, p.z); dir += new Vector3(cur.x, 0f, cur.y) * 0.4f; }
             return dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector3.zero;
+        }
+
+        float SnowAt(float x, float z) => marineSnow != null ? marineSnow.ConcentrationAt(x, z) : 0f;
+
+        // A corpse sinks as marine snow. Surface/vent corpses are the legitimate biological pump into the deep
+        // (external input -- doesn't scale with detritivore numbers). A detritivore's OWN corpse recycles only
+        // weakly (lossy) so the snow->detritivore->snow loop can't self-amplify into a runaway. `eaten` < 1 for
+        // predation kills (most of the body was already consumed -> only scraps sink).
+        void SinkCorpse(Ent c, float eaten)
+        {
+            if (marineSnow == null) return;
+            float loop = (TrophyOf(c) == 2) ? 0.05f : 1f;   // a detritivore's own corpse barely re-seeds snow -> the guild is bounded by EXTERNAL input (plankton senescence + surface/vent corpses), never self-amplifying
+            marineSnow.Produce(c.pos.x, c.pos.z, c.mass * snowFromDeath * eaten * loop);
+        }
+
+        // The dominant energy base: 0 photo (sunlit plankton), 1 chemo (vent mat), 2 detritus (marine snow).
+        int TrophyOf(Ent c)
+        {
+            float p = c.eff[F_Photo], ch = c.eff[F_Chemo], d = c.eff[F_Detritus];
+            if (ch >= p && ch >= d) return 1;
+            if (d >= p && d >= ch) return 2;
+            return 0;
         }
 
         // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
         void Move(Ent c, float dt)
         {
+            int troph = TrophyOf(c);
             Vector3 target;
-            bool seekVent = c.eff[F_Chemo] > c.eff[F_Photo] && c.ventIdx >= 0 && food != null;
-            if (seekVent)
+            if (troph == 1 && c.ventIdx >= 0 && food != null)
             {
-                target = food.Vents[c.ventIdx];   // a chemotroph holds to its vent (deep); everyone else roams the food gradient
+                target = food.Vents[c.ventIdx];   // a chemotroph holds to its vent (deep)
             }
             else
             {
                 float probe = 35f + 60f * Mathf.Clamp01(Perception(c));
                 Vector3 h = FoodHeading(c);
-                target = new Vector3(c.pos.x + h.x * probe, seaY - photicTarget, c.pos.z + h.z * probe);
+                float ty = (troph == 2) ? seaY - detritusDepth : seaY - photicTarget;   // detritivore: the deep snow layer; photo: the lit surface
+                target = new Vector3(c.pos.x + h.x * probe, ty, c.pos.z + h.z * probe);
             }
             Vector3 to = target - c.pos;
-            float step = c.speed * (1f + effBenefit * c.eff[F_Loco]) * dt;   // locomotion efficiency
+            float step = c.speed * dt;   // F_Loco is already baked into c.speed at birth
             c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
             c.pos += CurrentVel(c.pos) * dt;   // the SAME current carries the far creature -- both tiers drift on the identical depth-stratified field
             c.pos.y += Rand((1f - Mathf.Clamp01(c.eff[F_Baro])) * baroWobble) * dt;   // without a depth sense you can't hold your layer; sharp baroreception pins it
@@ -507,7 +606,7 @@ namespace ProceduralWorld.Life
             c.pos.y = Mathf.Clamp(c.pos.y, seaY - 320f, seaY - 1f);                   // stay in the water column -- never breach the surface
         }
 
-        float Sense(bool hunt, float x, float z) => hunt ? PreyAt(x, z) : plankton.DensityAt(x, z);
+        float Sense3(int mode, float x, float z, int band) => mode == 1 ? PreyAt(x, z) : mode == 2 ? SnowAt(x, z) : plankton.DensityAt(x, z, band);
         float PreyAt(float x, float z) => (preyMass != null) ? preyMass[plankton.CellOf(x, z)] : 0f;
 
         // What you can FIND at range -- only the long-range finders: sight (needs light) or smell (dark-ok).
@@ -529,17 +628,31 @@ namespace ProceduralWorld.Life
             return s[b] > 0.05f ? w[b] : "near-blind";
         }
 
+        // cause: 0 starvation, 1 predation, 2 pressure (crush/decompress). Cumulative + per-interval counters + lifespan.
+        void RecordDeath(Ent c, int cause)
+        {
+            diedSince++; diedTotal++;
+            if (cause == 1) { predDiedSince++; predDiedTotal++; }
+            else if (cause == 2) { crushDiedSince++; crushDiedTotal++; }
+            else starvedTotal++;
+            float age = Time.time - c.bornTime;
+            lifeSum += age; lifeCount++;
+            lifeHist[Mathf.Clamp((int)(age / 5f), 0, lifeHist.Length - 1)]++;
+        }
+
         void Reproduce(Ent c)
         {
             c.energy *= 0.5f;
-            bornSince++;
+            bornSince++; bornTotal++;
             var child = c.genome.Mutate(rng, mutationRate);
             float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
-            bool chemo = ce[F_Chemo] > ce[F_Photo];   // the CHILD's evolved energy base decides where it belongs
+            int ct = (ce[F_Chemo] >= ce[F_Photo] && ce[F_Chemo] >= ce[F_Detritus]) ? 1
+                   : (ce[F_Detritus] >= ce[F_Photo] && ce[F_Detritus] >= ce[F_Chemo]) ? 2 : 0;   // the CHILD's evolved energy base decides where it belongs
+            bool chemo = ct == 1;   // a chemotroph belongs at a vent (deep); used for the vent-seeking flag
             float pressure = chemo
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.1f : 0f)   // crowded vent -> pioneer leaves to colonize another
-                : (1f - plankton.DensityAt(c.pos.x, c.pos.z) / Mathf.Max(plankton.CapAt(c.pos.x, c.pos.z), 1e-3f)) * 0.2f;   // grazed-out water -> pioneer leaves
+                : (1f - plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y)) / plankton.CapAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) * 0.2f;   // grazed-out water -> pioneer leaves
             int nvCount = (food != null) ? food.Vents.Count : 0;
             if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
             {
@@ -548,7 +661,7 @@ namespace ProceduralWorld.Life
                 if (arriveE > 0.5f)
                 {
                     if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1, cv, c.speed);
-                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1, cv, c.speed);
+                    else { float dy = (ct == 2) ? seaY - detritusDepth : seaY - photicTarget; Add(child, new Vector3(dest.x + Rand(20f), dy, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1, cv, c.speed); }
                 }
                 // else: the pioneer starved on the way
             }
@@ -559,17 +672,20 @@ namespace ProceduralWorld.Life
         public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
         public readonly List<GEvent> Events = new List<GEvent>();
         int bornSince, diedSince, predDiedSince, crushDiedSince, prevD = -1, prevR = -1;
+        int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal;
+        double lifeSum; int lifeCount; readonly int[] lifeHist = new int[12];   // ages bucketed 0..60s (5s/bucket; last = 55s+)
         HashSet<string> knownGenera;
         void Emit(string msg, int cat) { Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0); }
 
         void Log()
         {
-            var d = pop.Where(c => !c.vent).ToList();
-            var r = pop.Where(c => c.vent).ToList();
+            // one pass to partition by trophy (was 3 LINQ Where/ToList scans)
+            var d = new List<Ent>(); var r = new List<Ent>(); var sn = new List<Ent>();
+            for (int i = 0; i < pop.Count; i++) { int t = TrophyOf(pop[i]); if (t == 0) d.Add(pop[i]); else if (t == 1) r.Add(pop[i]); else sn.Add(pop[i]); }
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro]) : 0f;
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro] + c.eff[F_Detritus]) : 0f;
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
             float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
             float carnAvg = pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f, carnMax = pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
@@ -578,9 +694,12 @@ namespace ProceduralWorld.Life
             float rPho = r.Count > 0 ? r.Average(c => c.eff[F_Photo]) : 0f, rChm = r.Count > 0 ? r.Average(c => c.eff[F_Chemo]) : 0f;
             float vb = ventMat != null ? ventMat.AvgBiomass() : 0f, vt = ventMat != null ? ventMat.AvgTough() : 0f, vx = ventMat != null ? ventMat.AvgToxic() : 0f;
             float dDen = d.Count > 0 ? d.Average(c => c.density) : 0f, rDen = r.Count > 0 ? r.Average(c => c.density) : 0f;
-            float dPlk = d.Count > 0 ? (float)d.Average(c => plankton.DensityAt(c.pos.x, c.pos.z)) : 0f, dCap = d.Count > 0 ? (float)d.Average(c => plankton.CapAt(c.pos.x, c.pos.z)) : 0f;   // is there food WHERE the drifters are?
+            float dPlk = d.Count > 0 ? (float)d.Average(c => plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) : 0f, dCap = d.Count > 0 ? (float)d.Average(c => plankton.CapAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) : 0f;   // is there food WHERE the drifters are?
             float dCur = d.Count > 0 ? (float)d.Average(c => CurrentVel(c.pos).magnitude) : 0f;   // avg current the far drifters are now carried by
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            var pc = PlantCensus();
+            if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2}"); Debug.Log(psb.ToString()); }
+            Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
@@ -593,7 +712,7 @@ namespace ProceduralWorld.Life
             {
                 string m = $"+{bornSince} born, −{diedSince} died";
                 if (predDiedSince > 0) m += $"  ·  {predDiedSince} to hunters";
-                if (crushDiedSince > 0) m += $"  ·  {crushDiedSince} crushed by the deep";
+                if (crushDiedSince > 0) m += $"  ·  {crushDiedSince} lost to pressure";
                 Emit(m, predDiedSince > 0 ? 2 : 0);
             }
             bornSince = diedSince = predDiedSince = crushDiedSince = 0;
@@ -620,8 +739,10 @@ namespace ProceduralWorld.Life
         }
 
         public int Population => pop.Count;
-        public int Drifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (!pop[i].vent) n++; return n; } }
-        public int Rifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (pop[i].vent) n++; return n; } }
+        public int Drifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (TrophyOf(pop[i]) == 0) n++; return n; } }
+        public int Rifters { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (TrophyOf(pop[i]) == 1) n++; return n; } }
+        public int Detritivores { get { int n = 0; for (int i = 0; i < pop.Count; i++) if (TrophyOf(pop[i]) == 2) n++; return n; } }
+        public float SnowDensity => marineSnow != null ? marineSnow.Average() : 0f;
         public float AvgEnergy { get { if (pop.Count == 0) return 0f; float e = 0f; for (int i = 0; i < pop.Count; i++) e += pop[i].energy; return e / pop.Count; } }
         public bool CurrentsReady => fieldReady;
         public int Colonies { get { var s = new HashSet<int>(); for (int i = 0; i < pop.Count; i++) if (pop[i].vent && pop[i].ventIdx >= 0) s.Add(pop[i].ventIdx); return s.Count; } }
@@ -635,6 +756,15 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < pop.Count; i++)
                 if (rng.NextDouble() < frac) { pop[i].carnivory = carn; pop[i].eff[F_Sense] = sense; k++; }
             Debug.Log($"[PRED] seeded {k} carnivores (carn {carn}, sense {sense})");
+        }
+
+        // debug: convert a fraction of the population to detritivores, to watch the snow guild engage at once
+        public void DebugSeedDetritivory(float frac, float detr, float press)
+        {
+            int k = 0;
+            for (int i = 0; i < pop.Count; i++)
+                if (rng.NextDouble() < frac) { pop[i].eff[F_Detritus] = detr; pop[i].eff[F_Photo] = 0f; pop[i].eff[F_Press] = press; k++; }
+            Debug.Log($"[DETR] seeded {k} detritivores (detr {detr}, press {press})");
         }
 
         // Fly the player next to a living individual of a given Linnaean form (clicked in the Evolution panel).
@@ -669,6 +799,65 @@ namespace ProceduralWorld.Life
         public float PlanktonDensity => plankton != null ? plankton.AverageDensity() : 0f;
         public float PlanktonTough => plankton != null ? plankton.AverageTough() : 0f;
         public float PlanktonToxic => plankton != null ? plankton.AverageToxic() : 0f;
+        public float PlanktonLight => plankton != null ? plankton.AverageLight() : 0f;
+        public int BornTotal => bornTotal;
+        public int DiedTotal => diedTotal;
+        public int StarvedTotal => starvedTotal;
+        public int PredDiedTotal => predDiedTotal;
+        public int CrushDiedTotal => crushDiedTotal;
+        public float AvgLifespan => lifeCount > 0 ? (float)(lifeSum / lifeCount) : 0f;
+        public int[] LifeHistogram => lifeHist;   // live array; readers must not mutate
+        public float AvgMouth { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].mouth; return m / pop.Count; } }
+        public float AvgBulk { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].bulk; return m / pop.Count; } }
+
+        // The plant radiation: sparse-sample the strain grid and group by Linnaean name (cheap; called on the HUD timer).
+        public class PlantSpecies { public string name; public int count; public float frac; public float[] avgEff; public int cell, band; }
+        public System.Collections.Generic.List<PlantSpecies> PlantCensus()
+        {
+            var map = new System.Collections.Generic.Dictionary<string, PlantSpecies>();
+            if (plankton == null) return new System.Collections.Generic.List<PlantSpecies>();
+            int cells = plankton.Cells, step = Mathf.Max(1, cells / 512), total = 0;
+            for (int ci = 0; ci < cells; ci += step)
+            {
+                if (!plankton.IsOcean(ci)) continue;   // only count sea cells -> census %s are meaningful + warp lands in water
+                for (int band = 0; band < plankton.Bands; band++)
+                {
+                    var e = plankton.StrainEffCopy(ci, band);
+                    string nm = Narrative.NamePlant(e);
+                    if (!map.TryGetValue(nm, out var ps)) { ps = new PlantSpecies { name = nm, avgEff = new float[e.Length], cell = ci, band = band }; map[nm] = ps; }
+                    ps.count++;
+                    for (int k = 0; k < e.Length; k++) ps.avgEff[k] += e[k];
+                    total++;
+                }
+            }
+            var list = new System.Collections.Generic.List<PlantSpecies>(map.Values);
+            foreach (var ps in list) { float c = Mathf.Max(1, ps.count); for (int k = 0; k < ps.avgEff.Length; k++) ps.avgEff[k] /= c; ps.frac = total > 0 ? (float)ps.count / total : 0f; }
+            list.Sort((a, b2) => b2.frac.CompareTo(a.frac));
+            return list;
+        }
+
+        // Fly the player to where a clicked plant strain lives (a representative cell-band of that genus).
+        public bool WarpToPlant(string name)
+        {
+            foreach (var ps in PlantCensus())
+                if (ps.name == name)
+                {
+                    Vector2 xz = plankton.CellCenter(ps.cell);
+                    Vector3 dst = new Vector3(xz.x, seaY - 8f, xz.y);   // just under the surface in the ocean (avoid landing under the seafloor); swim down to the band
+                    if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
+                    if (fpc != null)
+                    {
+                        var cc = fpc.GetComponent<CharacterController>();
+                        if (cc != null) cc.enabled = false;
+                        fpc.transform.position = dst;
+                        if (cc != null) cc.enabled = true;
+                    }
+                    nearRadius = Mathf.Max(nearRadius, 120f);
+                    Debug.Log($"[WARP] -> plant {name} at ({xz.x:F0},{xz.y:F0}) band {ps.band}");
+                    return true;
+                }
+            return false;
+        }
         public float[] AvgEffAll() => AvgEff(pop);
         public string[] TraitNames => new[] { "metabolism", "feeding", "locomotion", "jaws", "detox", "pressure", "senses" };
         public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) for (int i = 0; i < F_Count; i++) s += c.eff[i]; return s / pop.Count; } }

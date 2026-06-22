@@ -11,7 +11,7 @@ namespace ProceduralWorld
     {
         Atmosphere mgr;
         new Light light;
-        ParticleSystem.EmissionModule flameEmit, smokeEmit;
+        ParticleSystem flamePS, smokePS;   // keep the systems, fetch .emission fresh each use (a cached EmissionModule struct goes stale -> NullRef)
         float life, age, spreadTimer, baseLight;
         int spreadsLeft;
 
@@ -32,7 +32,7 @@ namespace ProceduralWorld
             fm.simulationSpace = ParticleSystemSimulationSpace.World;
             fm.maxParticles = 220;
             var fsh = flame.shape; fsh.shapeType = ParticleSystemShapeType.Cone; fsh.angle = 12f; fsh.radius = 0.9f; fsh.rotation = new Vector3(-90f, 0f, 0f);
-            flameEmit = flame.emission; flameEmit.rateOverTime = 70f;
+            flamePS = flame; var fe0 = flame.emission; fe0.rateOverTime = 70f;
             var fcol = flame.colorOverLifetime; fcol.enabled = true;
             var fg = new Gradient();
             fg.SetKeys(new[] { new GradientColorKey(new Color(1f, 0.9f, 0.5f), 0f), new GradientColorKey(new Color(1f, 0.35f, 0.05f), 0.7f) },
@@ -48,7 +48,7 @@ namespace ProceduralWorld
             sm.startColor = new Color(0.18f, 0.18f, 0.2f, 0.5f);
             sm.simulationSpace = ParticleSystemSimulationSpace.World; sm.maxParticles = 140;
             var ssh = smoke.shape; ssh.shapeType = ParticleSystemShapeType.Cone; ssh.angle = 16f; ssh.radius = 0.7f; ssh.rotation = new Vector3(-90f, 0f, 0f);
-            smokeEmit = smoke.emission; smokeEmit.rateOverTime = 16f;
+            smokePS = smoke; var se0 = smoke.emission; se0.rateOverTime = 16f;
             var scol = smoke.colorOverLifetime; scol.enabled = true;
             var sg = new Gradient();
             sg.SetKeys(new[] { new GradientColorKey(new Color(0.22f, 0.22f, 0.24f), 0f) },
@@ -76,7 +76,8 @@ namespace ProceduralWorld
 
             if (age > life)
             {
-                flameEmit.rateOverTime = 0f; smokeEmit.rateOverTime = 0f;
+                if (flamePS != null) { var fe = flamePS.emission; fe.rateOverTime = 0f; }
+                if (smokePS != null) { var se = smokePS.emission; se.rateOverTime = 0f; }
                 if (age > life + 4.5f) { if (mgr != null) mgr.OnFireDied(); Destroy(gameObject); }
             }
         }

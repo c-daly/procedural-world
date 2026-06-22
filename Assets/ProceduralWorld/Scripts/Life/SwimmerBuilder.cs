@@ -63,16 +63,20 @@ namespace ProceduralWorld.Life
         const int MaxParts = 16, MaxDepth = 5;
         const float SurfaceThickness = 0.1f;
 
-        class Ctx { public int parts; public Swimmer sw; public Transform root; public float swimFreq, swimWave; }
+        class Ctx { public int parts; public Swimmer sw; public Transform root; public float swimFreq, swimWave, bodyScale; }
 
-        public static GameObject Develop(BodyGenome g, out Swimmer swimmer) => Develop(g, Vector3.zero, out swimmer);
+        public static GameObject Develop(BodyGenome g, out Swimmer swimmer) => Develop(g, Vector3.zero, 1f, out swimmer);
+        public static GameObject Develop(BodyGenome g, Vector3 at, out Swimmer swimmer) => Develop(g, at, 1f, out swimmer);
 
-        public static GameObject Develop(BodyGenome g, Vector3 at, out Swimmer swimmer)
+        // bodyScale uniformly scales the whole body at BUILD time (so masses, drag areas and joint anchors stay
+        // consistent -- scaling the live rigidbody tree would stretch joints and jitter). Used to make a creature's
+        // visible size track its evolved mass.
+        public static GameObject Develop(BodyGenome g, Vector3 at, float bodyScale, out Swimmer swimmer)
         {
             var root = new GameObject("Swimmer");
             root.transform.SetPositionAndRotation(at, Quaternion.identity);
             swimmer = root.AddComponent<Swimmer>();
-            var ctx = new Ctx { parts = 0, sw = swimmer, root = root.transform, swimFreq = g.swimFreq, swimWave = g.swimWave };
+            var ctx = new Ctx { parts = 0, sw = swimmer, root = root.transform, swimFreq = g.swimFreq, swimWave = g.swimWave, bodyScale = Mathf.Max(0.1f, bodyScale) };
             BuildPart(g.root, null, 1f, 0, ctx, at, Quaternion.identity);
             return root;
         }
@@ -83,7 +87,7 @@ namespace ProceduralWorld.Life
             ctx.parts++;
 
             Quaternion localRot = Quaternion.Euler(p.orient.x, p.orient.y * side, p.orient.z * side);
-            Vector3 localPos = new Vector3(p.attach.x * side, p.attach.y, p.attach.z);
+            Vector3 localPos = new Vector3(p.attach.x * side, p.attach.y, p.attach.z) * ctx.bodyScale;
             Quaternion wr = worldRot * localRot;
             Vector3 wp = worldPos + worldRot * localPos;
 
@@ -91,7 +95,7 @@ namespace ProceduralWorld.Life
             go.transform.SetParent(ctx.root, true);
             go.transform.SetPositionAndRotation(wp, wr);
             float ey = (p.type == PartType.Surface) ? SurfaceThickness : Mathf.Max(0.12f, p.size.y);
-            go.transform.localScale = new Vector3(Mathf.Max(0.12f, p.size.x), ey, Mathf.Max(0.3f, p.size.z));
+            go.transform.localScale = new Vector3(Mathf.Max(0.12f, p.size.x), ey, Mathf.Max(0.3f, p.size.z)) * ctx.bodyScale;
             Paint(go, p.type == PartType.Surface ? new Color(0.5f, 0.72f, 0.9f) : new Color(0.55f, 0.45f, 0.4f));
 
             var rb = go.AddComponent<Rigidbody>();

@@ -21,15 +21,17 @@ namespace ProceduralWorld.Life
             var pop = new List<BodyGenome>();
             for (int i = 0; i < population; i++) pop.Add(BodyGenome.Random(rng));
 
-            BodyGenome best = null; float bestDist = -1f, bMass = 0f;
-            const float mutationRate = 0.14f;
+            BodyGenome best = null; float bestFit = -1e9f, bestDist = 0f, bMass = 0f;
+            const float mutationRate = 0.14f, massCost = 0.1f;
 
             for (int gen = 0; gen <= generations; gen++)
             {
                 var dist = Evaluate(pop, out var mass);
-                var order = Enumerable.Range(0, pop.Count).OrderByDescending(i => dist[i]).ToArray();
+                var fit = new float[pop.Count];
+                for (int i = 0; i < pop.Count; i++) fit[i] = dist[i] - massCost * mass[i];   // reward distance per unit mass
+                var order = Enumerable.Range(0, pop.Count).OrderByDescending(i => fit[i]).ToArray();
                 int top = order[0];
-                if (dist[top] > bestDist) { bestDist = dist[top]; best = pop[top].Clone(); bMass = mass[top]; }
+                if (fit[top] > bestFit) { bestFit = fit[top]; bestDist = dist[top]; best = pop[top].Clone(); bMass = mass[top]; }
                 sb.AppendLine($"[SWIM] gen {gen,2}  best {dist[top],5:F1}m  (mass {mass[top]:F2})  avg {dist.Average(),5:F1}m");
                 if (gen == generations) break;
 

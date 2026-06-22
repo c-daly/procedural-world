@@ -68,6 +68,7 @@ namespace ProceduralWorld.Life
             };
             int n = 1 + r.Next(3);
             for (int i = 0; i < n; i++) g.root.children.Add(RandomPart(r, 0));
+            EnsureMouth(g, r);   // a founder must be able to feed
             return g;
         }
 
@@ -101,10 +102,11 @@ namespace ProceduralWorld.Life
 
             foreach (var (p, parent) in nodes)
             {
+                float sg = 1f + J(r, rate * 2.5f);   // multiplicative size drift -> "bigger" ENLARGES the part (size is its own axis, independent of part count)
                 p.size = new Vector3(
-                    Mathf.Clamp(p.size.x + J(r, rate), 0.1f, 2.4f),
-                    Mathf.Clamp(p.size.y + J(r, rate), 0.04f, 0.6f),
-                    Mathf.Clamp(p.size.z + J(r, rate), 0.2f, 2.2f));
+                    Mathf.Clamp(p.size.x * sg + J(r, rate * 0.3f), 0.1f, 6f),
+                    Mathf.Clamp(p.size.y * sg + J(r, rate * 0.3f), 0.04f, 2.5f),
+                    Mathf.Clamp(p.size.z * sg + J(r, rate * 0.3f), 0.2f, 6f));
                 p.density = Mathf.Clamp(p.density + J(r, rate * 4f), 1.2f, 9f);
                 if (parent != null)   // root stays at the origin of the body
                 {
@@ -114,6 +116,7 @@ namespace ProceduralWorld.Life
                     p.orient = new Vector3(Mathf.Clamp(p.orient.x, -25f, 25f), Mathf.Clamp(p.orient.y, -45f, 45f), Mathf.Clamp(p.orient.z, -35f, 35f));
                     if (r.NextDouble() < rate * 0.5) p.mirror = !p.mirror;
                     if (r.NextDouble() < rate * 0.3) p.type = p.type == PartType.Segment ? PartType.Surface : PartType.Segment;
+                    if (r.NextDouble() < rate * 0.4) p.port = (p.port == PortMode.Intake) ? PortMode.None : PortMode.Intake;   // grow / lose a mouth (Intake port)
                     p.jFreq = Mathf.Clamp(p.jFreq + J(r, rate * 1.5f), 0f, 3f);
                     p.jPhase = Mathf.Repeat(p.jPhase + J(r, rate * 3f), 6.283f);
                     p.jAmp = Mathf.Clamp(p.jAmp + J(r, rate * 15f), 0f, 55f);
@@ -138,7 +141,16 @@ namespace ProceduralWorld.Life
                 var (victim, parent) = nodes[1 + r.Next(nodes.Count - 1)];
                 if (parent != null) parent.children.Remove(victim);
             }
+            EnsureMouth(g, r);   // mutation must never leave a body unable to feed
             return g;
+        }
+
+        static void EnsureMouth(BodyGenome g, System.Random r)
+        {
+            var nodes = new List<(PartGene part, PartGene parent)>();
+            Collect(g.root, null, nodes);
+            foreach (var (p, _) in nodes) if (p.port == PortMode.Intake) return;   // already has a mouth
+            nodes[r.Next(nodes.Count)].part.port = PortMode.Intake;                // otherwise give the body one
         }
 
         static void Collect(PartGene p, PartGene parent, List<(PartGene, PartGene)> outList)
@@ -195,6 +207,37 @@ namespace ProceduralWorld.Life
                 if (c.mirror) a += AreaWalk(c, depth + 1, ref parts);
             }
             return a;
+        }
+
+        // Total mouth gape -- only parts flagged as Intake ports feed. An animal eats through mouths, not skin.
+        public float IntakeCapacity()
+        {
+            int parts = 0;
+            return IntakeWalk(root, 0, ref parts);
+        }
+        static float IntakeWalk(PartGene p, int depth, ref int parts)
+        {
+            if (parts >= 28 || depth > 6) return 0f;
+            parts++;
+            float m = (p.port == PortMode.Intake) ? Mathf.Max(0.1f, p.size.x) * Mathf.Max(0.1f, p.size.z) : 0f;
+            foreach (var c in p.children) { m += IntakeWalk(c, depth + 1, ref parts); if (c.mirror) m += IntakeWalk(c, depth + 1, ref parts); }
+            return m;
+        }
+
+        // Solid, armored bulk -- only thick Segment parts count (thin Surface plates give no protection), weighted
+        // by density. This is what resists predation; a tissue-thin sheet has almost none.
+        public float Bulk()
+        {
+            int parts = 0;
+            return BulkWalk(root, 0, ref parts);
+        }
+        static float BulkWalk(PartGene p, int depth, ref int parts)
+        {
+            if (parts >= 28 || depth > 6) return 0f;
+            parts++;
+            float b = (p.type == PartType.Segment) ? Mathf.Max(0.08f, p.size.x) * Mathf.Max(0.08f, p.size.y) * Mathf.Max(0.2f, p.size.z) * p.density : 0f;
+            foreach (var c in p.children) { b += BulkWalk(c, depth + 1, ref parts); if (c.mirror) b += BulkWalk(c, depth + 1, ref parts); }
+            return b;
         }
 
         // Volume-weighted average density -- gas-filled bodies float and implode; solid ones sink and resist crush.

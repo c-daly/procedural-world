@@ -21,9 +21,10 @@ public class UnderwaterTint : MonoBehaviour
         var sm = sampler.Sample(p.x, p.z);
         if (!(sm.isWater && sm.waterLevel < 2f)) return;          // only under actual ocean
 
-        float depth = Mathf.Clamp01((seaY - p.y) / 14f);
+        GUI.depth = 100;                                          // draw BEHIND the HUD panels so they stay readable underwater
+        float depth = Mathf.Clamp01((seaY - p.y) / 40f);          // darken gradually over ~40 m, not 14
         var prev = GUI.color;
-        GUI.color = new Color(0.04f, 0.22f, 0.36f, Mathf.Lerp(0.42f, 0.84f, depth));
+        GUI.color = new Color(0.06f, 0.26f, 0.40f, Mathf.Lerp(0.12f, 0.40f, depth));   // gentle tint, never a full wash-out
         GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
         GUI.color = prev;
     }
