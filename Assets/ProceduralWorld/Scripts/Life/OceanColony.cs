@@ -30,6 +30,7 @@ namespace ProceduralWorld.Life
         public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
         public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
+        public float baroWobble = 18f;   // pressure SENSE: poor baroreception -> you can't hold your depth (drift off-layer, toward the crush)
         public float ventGrazeRate = 10f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent bacteria mat: yield split among grazers (stable like the old flux) + depletable/evolvable
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
@@ -41,7 +42,7 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Count = 9;
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Baro = 9, F_Count = 10;
 
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
@@ -255,7 +256,7 @@ namespace ProceduralWorld.Life
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
                 $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
                 $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}\n" +
-                $"sense {e.eff[F_Sense]:F2}  carnivory {e.carnivory:F2}";
+                $"sense {e.eff[F_Sense]:F2}  baro {e.eff[F_Baro]:F2}  carnivory {e.carnivory:F2}";
             var content = new GUIContent(body);
             Vector2 sz = inspStyle.CalcSize(content);
             float gx = Mathf.Min(m.x + 18f, Screen.width - sz.x - 6f);
@@ -400,7 +401,7 @@ namespace ProceduralWorld.Life
                     preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo];
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro];
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
@@ -456,6 +457,7 @@ namespace ProceduralWorld.Life
             Vector3 to = target - c.pos;
             float step = c.speed * (1f + effBenefit * c.eff[F_Loco]) * dt;   // locomotion efficiency
             c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
+            c.pos.y += Rand((1f - Mathf.Clamp01(c.eff[F_Baro])) * baroWobble) * dt;   // without a depth sense you can't hold your layer; sharp baroreception pins it
         }
 
         float Sense(bool hunt, float x, float z) => hunt ? PreyAt(x, z) : plankton.DensityAt(x, z);
@@ -493,7 +495,7 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo]) : 0f;
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro]) : 0f;
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
             float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
             float carnAvg = pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f, carnMax = pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
