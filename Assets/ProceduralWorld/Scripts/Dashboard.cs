@@ -34,8 +34,9 @@ namespace ProceduralWorld
         Life.OceanColony colony; Atmosphere atmo; OceanFood food; StatsScreen stats;
         float timer; GUIStyle head, body, small;
         public int tab = 1;   // 0 World · 1 Life · 2 Evolution  (cycle with Tab)
-        static readonly string[] tabNames = { "WORLD", "LIFE", "EVOLUTION" };
+        static readonly string[] tabNames = { "WORLD", "LIFE", "EVOLUTION", "EVENTS" };
         System.Collections.Generic.List<Life.OceanColony.Species> census;
+        Life.OceanColony.Species hoverSpecies;
 
         void Start()
         {
@@ -57,7 +58,7 @@ namespace ProceduralWorld
             if (kb != null && kb.f2Key.wasPressedThisFrame) show = !show;
             if (kb != null && kb.equalsKey.wasPressedThisFrame) panelScale = Mathf.Min(2.5f, panelScale + 0.1f);
             if (kb != null && kb.minusKey.wasPressedThisFrame) panelScale = Mathf.Max(0.6f, panelScale - 0.1f);
-            if (kb != null && kb.tabKey.wasPressedThisFrame) tab = (tab + 1) % 3;
+            if (kb != null && kb.tabKey.wasPressedThisFrame) tab = (tab + 1) % 4;
 
             timer += Time.unscaledDeltaTime;
             if (timer < sampleInterval) return;
@@ -143,7 +144,8 @@ namespace ProceduralWorld
             // ---- ACTIVE TAB ----
             if (tab == 0) DrawWorld(ref y, x, w, lineH);
             else if (tab == 1) DrawLife(ref y, x, w, lineH, graphH);
-            else DrawEvolution(ref y, x, w, lineH, smH);
+            else if (tab == 2) DrawEvolution(ref y, x, w, lineH, smH);
+            else DrawEvents(ref y, x, w, smH);
         }
 
         float ContentHeight(float w, float lineH, float graphH, float smH)
@@ -154,6 +156,7 @@ namespace ProceduralWorld
                 return sh + lineH * 1.8f;
             }
             if (tab == 1) return lineH * 2.5f + (lineH + graphH + 10f) * 3f + lineH * 5f;
+            if (tab == 3) return lineH + 15f * smH;   // events feed
             int rows = census != null ? Mathf.Min(census.Count, 12) : 0;
             return lineH * 1.5f + (rows + 4) * smH + smH;
         }
@@ -192,8 +195,9 @@ namespace ProceduralWorld
 
         void DrawEvolution(ref float y, float x, float w, float lineH, float smH)
         {
+            hoverSpecies = null;
             int forms = census != null ? census.Count : 0;
-            GUI.Label(new Rect(x, y, w, lineH), $"<b>THE RADIATION</b>  <color=#67727f>({forms} forms · hold Alt, click to fly)</color>", body); y += lineH + 2f;
+            GUI.Label(new Rect(x, y, w, lineH), $"<b>THE RADIATION</b>  <color=#67727f>({forms} forms · hold Alt: hover for stats, click to fly)</color>", body); y += lineH + 2f;
             if (census == null) return;
             int shown = 0;
             foreach (var gg in census.GroupBy(s => s.genus).OrderByDescending(g => g.Sum(s => s.count)))
@@ -204,11 +208,45 @@ namespace ProceduralWorld
                 foreach (var s in sp)
                 {
                     if (shown >= 12) break;
-                    if (GUI.Button(new Rect(x + 16f, y, w - 16f, smH), $"· {s.species} <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small) && colony != null)
+                    var rr = new Rect(x + 16f, y, w - 16f, smH);
+                    if (GUI.Button(rr, $"· {s.species} <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small) && colony != null)
                         colony.WarpTo(s.genus, s.species);
+                    if (rr.Contains(Event.current.mousePosition)) hoverSpecies = s;
                     y += smH;
                     shown++;
                 }
+            }
+            if (hoverSpecies != null) DrawSpeciesTip(hoverSpecies);
+        }
+
+        void DrawSpeciesTip(Life.OceanColony.Species s)
+        {
+            var eff = s.avgEff; if (eff == null || eff.Length < 13) return;
+            string t =
+                $"<b>{s.genus} {s.species}</b>   ×{s.count}\n" +
+                $"energy {s.avgEnergy:F1}   mass {s.avgMass:F2}   density {s.avgDensity:F1}\n" +
+                $"gen {s.avgGen:F0}   speed {s.avgSpeed:F1}   carnivory {s.avgCarn:F2}\n" +
+                $"feed {eff[1]:F2}  loco {eff[2]:F2}  jaws {eff[3]:F2}  detox {eff[4]:F2}  press {eff[5]:F2}\n" +
+                $"senses  eye {eff[6]:F2}  nose {eff[10]:F2}  line {eff[11]:F2}  spark {eff[12]:F2}  baro {eff[9]:F2}";
+            var content = new GUIContent(t);
+            float tw = Mathf.Clamp(small.fontSize * 28f, 360f, 580f), th = 5f * (small.fontSize + 5f) + 10f;
+            Vector2 m = Event.current.mousePosition;
+            float tx = Mathf.Max(8f, m.x - tw - 12f), ty = Mathf.Clamp(m.y - th * 0.5f, 8f, Screen.height - th - 8f);
+            var prev = GUI.color; GUI.color = new Color(0.04f, 0.06f, 0.09f, 0.96f);
+            GUI.DrawTexture(new Rect(tx - 6f, ty - 6f, tw + 12f, th + 12f), Texture2D.whiteTexture); GUI.color = prev;
+            GUI.Label(new Rect(tx, ty, tw, th), content, small);
+        }
+
+        void DrawEvents(ref float y, float x, float w, float smH)
+        {
+            var ev = colony != null ? colony.Events : null;
+            if (ev == null || ev.Count == 0) { GUI.Label(new Rect(x, y, w, smH), "<color=#67727f>(no events yet — they accrue every few seconds)</color>", small); y += smH; return; }
+            int start = Mathf.Max(0, ev.Count - 14);
+            for (int i = start; i < ev.Count; i++)
+            {
+                var e = ev[i];
+                string hex = e.cat == 1 ? "8cffa6" : e.cat == 2 ? "ff9e4d" : e.cat == 3 ? "ff6a6a" : "c8d0d8";
+                GUI.Label(new Rect(x, y, w, smH), $"<color=#5b6470>{e.t:F0}s</color>  <color=#{hex}>{e.msg}</color>", small); y += smH;
             }
         }
 

@@ -175,7 +175,7 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { sw.transform.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } } }   // physics drives the data; keep the rendered body submerged
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { Vector3 delta = e.pos - SwimCenter(sw); for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position += delta; } }   // the kinematic body follows its gradient-driven, depth-clamped data record
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
@@ -281,7 +281,8 @@ namespace ProceduralWorld.Life
 
         Swimmer MakeAvatar(Ent e)
         {
-            var go = SwimmerBuilder.Develop(e.genome, e.pos, out var sw);   // real articulated physics swimmer
+            var go = SwimmerBuilder.Develop(e.genome, e.pos, out var sw);   // articulated body, driven kinematically for now
+            for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.isKinematic = true;   // follow the data, don't wiggle in place
             go.name = e.vent ? "Rifter~" : "Drifter~";
             go.transform.SetParent(transform, true);
             Tint(go, e.vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
@@ -367,7 +368,7 @@ namespace ProceduralWorld.Life
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
-                if (!avatars.ContainsKey(c.id)) Move(c, dt);   // near entities are moved by their physics swimmer
+                Move(c, dt);   // gradient-follow drives the data for ALL; near bodies (kinematic) follow it
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
                 float herb = 1f - c.carnivory;                // carnivores draw less from producers
@@ -415,14 +416,14 @@ namespace ProceduralWorld.Life
                 c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * dt;
                 if (c.energy > energyCap) c.energy = energyCap;
 
-                if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
+                if (c.energy <= 0f) { pop.RemoveAt(i); diedSince++; continue; }
 
                 // PRESSURE CRUSH: past your depth tolerance the body itself fails -- structural damage no amount
                 // of feeding can offset. Heals in shallower water; at zero integrity the body implodes.
                 float crush = pressure - Mathf.Clamp01(c.eff[F_Press]) - densityCrushScale * (c.density - neutralDensity) - crushMargin;   // dense bodies resist, gas implodes
                 if (crush > 0f) c.integrity -= crushRate * crush * dt;
                 else if (c.integrity < 1f) c.integrity += crushHeal * dt;
-                if (c.integrity <= 0f) { pop.RemoveAt(i); continue; }
+                if (c.integrity <= 0f) { pop.RemoveAt(i); diedSince++; crushDiedSince++; continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
                 if (predPressure != null)
@@ -431,7 +432,7 @@ namespace ProceduralWorld.Life
                     float others = predPressure[pc] - c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);   // you don't fall to your own jaws
                     float risk = Mathf.Max(0f, others) * predLethality * dt / (1f + c.mass);
                     risk *= 1f - Mathf.Clamp01(lateralEvade * c.eff[F_Lateral]);   // the lateral line feels the strike coming -> you dodge
-                    if (risk > 0f && rng.NextDouble() < risk) { pop.RemoveAt(i); continue; }
+                    if (risk > 0f && rng.NextDouble() < risk) { pop.RemoveAt(i); diedSince++; predDiedSince++; continue; }
                 }
 
                 if (c.energy >= reproEnergy && pop.Count < maxCount) Reproduce(c);
@@ -495,6 +496,7 @@ namespace ProceduralWorld.Life
         void Reproduce(Ent c)
         {
             c.energy *= 0.5f;
+            bornSince++;
             var child = c.genome.Mutate(rng, mutationRate);
             float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
@@ -516,6 +518,13 @@ namespace ProceduralWorld.Life
             }
             else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, c.home, ce, c.gen + 1, cv);
         }
+
+        // --- event stream (the EVENTS tab reads this) ---
+        public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
+        public readonly List<GEvent> Events = new List<GEvent>();
+        int bornSince, diedSince, predDiedSince, crushDiedSince, prevD = -1, prevR = -1;
+        HashSet<string> knownGenera;
+        void Emit(string msg, int cat) { Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0); }
 
         void Log()
         {
@@ -540,6 +549,27 @@ namespace ProceduralWorld.Life
                 float dCarn = d.Average(c => c.carnivory), rCarn = r.Average(c => c.carnivory);
                 Debug.Log($"[NAME] photic ~ {Narrative.Name(de, dCarn)} ({Narrative.Describe(de, false)})  |  vent ~ {Narrative.Name(re, rCarn)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
             }
+
+            // --- emit events for the feed ---
+            if (bornSince > 0 || diedSince > 0)
+            {
+                string m = $"+{bornSince} born, −{diedSince} died";
+                if (predDiedSince > 0) m += $"  ·  {predDiedSince} to hunters";
+                if (crushDiedSince > 0) m += $"  ·  {crushDiedSince} crushed by the deep";
+                Emit(m, predDiedSince > 0 ? 2 : 0);
+            }
+            bornSince = diedSince = predDiedSince = crushDiedSince = 0;
+            var genera = new HashSet<string>();
+            foreach (var sp in Census()) genera.Add(sp.genus);
+            if (knownGenera != null)
+            {
+                foreach (var g in genera) if (!knownGenera.Contains(g)) Emit($"{g} has emerged", 1);
+                foreach (var g in knownGenera) if (!genera.Contains(g)) Emit($"{g} has died out", 3);
+            }
+            knownGenera = genera;
+            if (prevD > 0 && d.Count == 0) Emit("the surface drifters are extinct", 3);
+            if (prevR > 0 && r.Count == 0) Emit("the vent rifters are extinct", 3);
+            prevD = d.Count; prevR = r.Count;
         }
 
         float[] AvgEff(List<Ent> list)
@@ -606,7 +636,11 @@ namespace ProceduralWorld.Life
         public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) for (int i = 0; i < F_Count; i++) s += c.eff[i]; return s / pop.Count; } }
 
         // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance.
-        public class Species { public string genus, species, desc; public int count; public bool vent; }
+        public class Species
+        {
+            public string genus, species, desc; public int count; public bool vent;
+            public float[] avgEff; public float avgMass, avgEnergy, avgDensity, avgSpeed, avgGen, avgCarn;
+        }
         public List<Species> Census()
         {
             var map = new Dictionary<string, Species>();
@@ -617,12 +651,20 @@ namespace ProceduralWorld.Life
                 if (!map.TryGetValue(full, out var s))
                 {
                     int sp = full.IndexOf(' ');
-                    s = new Species { genus = sp > 0 ? full.Substring(0, sp) : full, species = sp > 0 ? full.Substring(sp + 1) : "", vent = c.vent, desc = Narrative.Describe(c.eff, c.vent) };
+                    s = new Species { genus = sp > 0 ? full.Substring(0, sp) : full, species = sp > 0 ? full.Substring(sp + 1) : "", vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count] };
                     map[full] = s;
                 }
                 s.count++;
+                s.avgMass += c.mass; s.avgEnergy += c.energy; s.avgDensity += c.density; s.avgSpeed += c.speed; s.avgGen += c.gen; s.avgCarn += c.carnivory;
+                for (int k = 0; k < F_Count; k++) s.avgEff[k] += c.eff[k];
             }
             var list = new List<Species>(map.Values);
+            foreach (var s in list)
+            {
+                float n = Mathf.Max(1, s.count);
+                s.avgMass /= n; s.avgEnergy /= n; s.avgDensity /= n; s.avgSpeed /= n; s.avgGen /= n; s.avgCarn /= n;
+                for (int k = 0; k < F_Count; k++) s.avgEff[k] /= n;
+            }
             list.Sort((a, b) => b.count - a.count);
             return list;
         }
