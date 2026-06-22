@@ -32,6 +32,7 @@ namespace ProceduralWorld.Life
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
         public float baroWobble = 18f;   // pressure SENSE: poor baroreception -> you can't hold your depth (drift off-layer, toward the crush)
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
+        public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
         public float ventGrazeRate = 10f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent bacteria mat: yield split among grazers (stable like the old flux) + depletable/evolvable
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
@@ -43,7 +44,9 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Baro = 9, F_Count = 10;
+        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Baro = 9, F_Smell = 10, F_Lateral = 11, F_Electro = 12, F_Count = 13;
+        // F_Sense doubles as VISION (light-gated). The dark modalities: F_Smell (chemo, dark-ok, long), F_Lateral
+        // (mechano, short omni), F_Electro (very short, pinpoint). Perception() = the best your conditions allow.
 
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
@@ -258,7 +261,8 @@ namespace ProceduralWorld.Life
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
                 $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
                 $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}\n" +
-                $"sense {e.eff[F_Sense]:F2}  baro {e.eff[F_Baro]:F2}  carnivory {e.carnivory:F2}";
+                $"baro {e.eff[F_Baro]:F2}  carnivory {e.carnivory:F2}\n" +
+                $"senses ({SeesBy(e)}) — eye {e.eff[F_Sense]:F2} nose {e.eff[F_Smell]:F2} line {e.eff[F_Lateral]:F2} spark {e.eff[F_Electro]:F2}";
             var content = new GUIContent(body);
             Vector2 sz = inspStyle.CalcSize(content);
             float gx = Mathf.Min(m.x + 18f, Screen.width - sz.x - 6f);
@@ -354,7 +358,7 @@ namespace ProceduralWorld.Life
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);
                     preyMass[cell] += c.mass;
-                    predPressure[cell] += c.carnivory * (0.4f + c.eff[F_Sense]);   // tendency x acuity
+                    predPressure[cell] += c.carnivory * (0.4f + Perception(c));   // tendency x acuity
                 }
             }
 
@@ -396,14 +400,14 @@ namespace ProceduralWorld.Life
                 if (c.carnivory > 0.01f && preyMass != null)
                 {
                     int hc = plankton.CellOf(c.pos.x, c.pos.z);
-                    float hunt = c.carnivory * (0.4f + c.eff[F_Sense]);            // tendency x acuity
+                    float hunt = c.carnivory * (0.4f + Perception(c));            // tendency x acuity
                     float avail = preyMass[hc];
                     float bite = hunt * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
                     c.energy += bite;
                     preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro];
+                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro];
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
@@ -423,7 +427,7 @@ namespace ProceduralWorld.Life
                 if (predPressure != null)
                 {
                     int pc = plankton.CellOf(c.pos.x, c.pos.z);
-                    float others = predPressure[pc] - c.carnivory * (0.4f + c.eff[F_Sense]);   // you don't fall to your own jaws
+                    float others = predPressure[pc] - c.carnivory * (0.4f + Perception(c));   // you don't fall to your own jaws
                     float risk = Mathf.Max(0f, others) * predLethality * dt / (1f + c.mass);
                     if (risk > 0f && rng.NextDouble() < risk) { pop.RemoveAt(i); continue; }
                 }
@@ -445,7 +449,7 @@ namespace ProceduralWorld.Life
             else
             {
                 Vector3 p = c.pos;
-                float probe = 35f + 60f * Mathf.Clamp01(c.eff[F_Sense]);   // acuity: sharper senses reach further
+                float probe = 35f + 60f * Mathf.Clamp01(Perception(c));   // reach of your best modality here (vision needs light)
                 bool hunt = c.carnivory > 0.5f;                            // predators climb the prey gradient, grazers the bloom
                 float best = Sense(hunt, p.x, p.z); Vector3 dir = Vector3.zero;
                 float e = Sense(hunt, p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
@@ -465,6 +469,27 @@ namespace ProceduralWorld.Life
 
         float Sense(bool hunt, float x, float z) => hunt ? PreyAt(x, z) : plankton.DensityAt(x, z);
         float PreyAt(float x, float z) => (preyMass != null) ? preyMass[plankton.CellOf(x, z)] : 0f;
+
+        // Effective perception -- the best sensory modality the creature's conditions allow. Vision (eyes)
+        // needs light and fails in the deep dark; the dark modalities work blind but reach less far.
+        float Perception(Ent c)
+        {
+            float light = Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth);
+            float vision = c.eff[F_Sense] * light;        // eyes, long range, but only in the light
+            float smell = c.eff[F_Smell] * 0.7f;          // chemoreception, dark-ok, gradient
+            float lat = c.eff[F_Lateral] * 0.45f;         // lateral line, nearby motion
+            float elec = c.eff[F_Electro] * 0.3f;         // electroreception, pinpoint but tiny range
+            return Mathf.Max(Mathf.Max(vision, smell), Mathf.Max(lat, elec));
+        }
+
+        string SeesBy(Ent c)
+        {
+            float light = Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth);
+            float[] s = { c.eff[F_Sense] * light, c.eff[F_Smell], c.eff[F_Lateral], c.eff[F_Electro] };
+            string[] w = { "sight", "smell", "lateral line", "electroreception" };
+            int b = 0; for (int i = 1; i < s.Length; i++) if (s[i] > s[b]) b = i;
+            return s[b] > 0.05f ? w[b] : "near-blind";
+        }
 
         void Reproduce(Ent c)
         {
@@ -498,7 +523,7 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro]) : 0f;
+            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro]) : 0f;
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
             float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
             float carnAvg = pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f, carnMax = pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
