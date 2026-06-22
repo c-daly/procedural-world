@@ -203,7 +203,7 @@ namespace ProceduralWorld.Life
             }
             FarTick(dt);
             logTimer += dt;
-            if (logTimer >= 4f) { logTimer = 0f; Log(); }
+            if (logTimer >= 8f) { logTimer = 0f; Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
         }
 
         // Near-field LOD: entities within nearRadius of the camera get a visible body that follows their
@@ -213,16 +213,18 @@ namespace ProceduralWorld.Life
         {
             if (!seeded) return;
             if (viewer == null) { var cam = Camera.main; if (cam == null) return; viewer = cam.transform; }
-            Vector3 center = viewer.position; float r2 = nearRadius * nearRadius;
+            Vector3 center = viewer.position;
+            float addR2 = nearRadius * nearRadius, keepR2 = (nearRadius * 1.15f) * (nearRadius * 1.15f);   // hysteresis: add within nearRadius, keep until 1.15x -> no rebuild churn at the view edge
 
             nearIds.Clear();
             for (int i = 0; i < pop.Count; i++)
             {
                 var e = pop[i];
-                if ((e.pos - center).sqrMagnitude >= r2) continue;
+                float d2 = (e.pos - center).sqrMagnitude;
+                if (d2 >= keepR2) continue;
                 nearIds.Add(e.id);
                 if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1.5f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) { var prb = sw.drags[k].rb; if (prb == null) continue; prb.position -= new Vector3(0f, over, 0f); var pv = prb.linearVelocity; if (pv.y > 0f) { pv.y = 0f; prb.linearVelocity = pv; } } e.pos.y = seaY - 1.5f; } sw.desiredHeading = FoodHeading(e); sw.waterVel = CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
-                else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
+                else if (d2 < addR2 && avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
             // Always reap avatars whose entity is no longer in range OR has died (orphans). The old
@@ -233,12 +235,12 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < toCull.Count; i++)
             {
                 var id = toCull[i]; var sw = avatars[id];
-                if (sw != null) { var smr = sw.GetComponentInChildren<SkinnedMeshRenderer>(); if (smr != null && smr.sharedMesh != null) Destroy(smr.sharedMesh); Destroy(sw.gameObject); }
+                if (sw != null) { var smr = sw.GetComponentInChildren<SkinnedMeshRenderer>(); if (smr != null) { CreatureSkin.Return(smr.sharedMesh); skinnedCount--; } Destroy(sw.gameObject); }
                 avatars.Remove(id);
             }
 
             // plankton haze around the player -- thicker where the bloom is richer
-            if (haze != null)
+            if (haze != null && plankton != null)
             {
                 haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
                 int hband = plankton.BandOf(seaY - center.y);
@@ -370,6 +372,11 @@ namespace ProceduralWorld.Life
             go.name = e.vent ? "Rifter~" : (TrophyOf(e) == 2 ? "Snow~" : "Drifter~");
             go.transform.SetParent(transform, true);
             Color col = e.vent ? new Color(1f, 0.5f, 0.2f) : (TrophyOf(e) == 2 ? new Color(0.82f, 0.85f, 0.92f) : new Color(0.45f, 0.85f, 0.55f));
+            if (skinnedCount < MaxSkins && CreatureSkin.Build(sw.builds, go.transform, CreatureMat(), out _))
+            {
+                skinnedCount++;
+                foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.enabled = false;   // smooth skinned body replaces the phase-1 ellipsoids (cap bounds the cost; the rest stay ellipsoids)
+            }
             Tint(go, col);
             return sw;
         }
@@ -389,6 +396,7 @@ namespace ProceduralWorld.Life
         static readonly int ID_Thickness  = Shader.PropertyToID("_Thickness");
         static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
         int highlightedId = -1;
+        int skinnedCount; const int MaxSkins = 18;   // cap concurrent skinned-loft bodies; the rest stay phase-1 ellipsoids
 
         void Tint(GameObject go, Color c)
         {
@@ -450,17 +458,17 @@ namespace ProceduralWorld.Life
             return _hazeMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = tex };
         }
 
-        int _fieldTick;
-        public int fieldTickEvery = 3;   // throttle the O(n^2) field ticks: run growth/spread/decay every Nth FixedUpdate with scaled dt (grazing still happens every tick)
+        int _planktonRow;
+        public int fieldTickEvery = 3;   // the field grid updates in 1/fieldTickEvery row-slices per FixedUpdate (amortized -> no periodic ~10ms spike)
         void FarTick(float dt)
         {
-            if (++_fieldTick >= fieldTickEvery)
-            {
-                float fdt = dt * _fieldTick; _fieldTick = 0;
-                if (atmo != null) plankton.SetSun(atmo.CurrentSeason, Daylight(atmo.timeOfDay));
-                plankton.Tick(fdt);
-                if (marineSnow != null) marineSnow.Tick(fdt, ColumnSnowSource());   // sum each column's band senescence -> snow
-            }
+            if (plankton == null) return;   // resilient to editor domain-reloads that null non-serialized fields without re-running Start
+            if (atmo != null) plankton.SetSun(atmo.CurrentSeason, Daylight(atmo.timeOfDay));
+            int rows = plankton.Rows, fte = Mathf.Max(1, fieldTickEvery), slice = Mathf.Max(1, rows / fte);
+            int z1 = Mathf.Min(rows, _planktonRow + slice);
+            plankton.TickRows(_planktonRow, z1, dt * fte);                 // each row ticked once per fieldTickEvery FixedUpdates -> same rate, no spike
+            _planktonRow = (z1 >= rows) ? 0 : z1;
+            if (_planktonRow == 0 && marineSnow != null) marineSnow.Tick(dt * fte, ColumnSnowSource());   // snow updates once per full grid sweep
             if (ventMat != null) ventMat.Tick(dt);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
@@ -749,6 +757,7 @@ namespace ProceduralWorld.Life
 
         void Log()
         {
+            if (plankton == null) return;   // skip until fields are ready (resilient to editor domain-reloads)
             // one pass to partition by trophy (was 3 LINQ Where/ToList scans)
             var d = new List<Ent>(); var r = new List<Ent>(); var sn = new List<Ent>();
             for (int i = 0; i < pop.Count; i++) { int t = TrophyOf(pop[i]); if (t == 0) d.Add(pop[i]); else if (t == 1) r.Add(pop[i]); else sn.Add(pop[i]); }

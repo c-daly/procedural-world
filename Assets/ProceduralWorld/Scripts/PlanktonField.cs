@@ -115,11 +115,16 @@ namespace ProceduralWorld
         }
         int Idx(float x, float z, int band) => CellOfXZ(x, z) * b + Mathf.Clamp(band, 0, b - 1);
 
-        public void Tick(float dt)
+        public int Rows => n;
+        public void Tick(float dt) => TickRows(0, n, dt);
+
+        // Update only rows [z0,z1) so OceanColony can amortize the full-grid update across frames (no periodic spike).
+        public void TickRows(int z0, int z1, float dt)
         {
+            z0 = Mathf.Clamp(z0, 0, n); z1 = Mathf.Clamp(z1, 0, n);
             float dielF = Mathf.Lerp(dielFloor, 1f, diel);
             // pass 1: growth + senescence + saturation scratch + one-trait mutation (one growth-eval per cell-band)
-            for (int ci = 0; ci < n * n; ci++)
+            for (int ci = z0 * n; ci < z1 * n; ci++)
             {
                 if (!ocean[ci]) continue;   // land: no plankton (skipped -> also saves CPU)
                 float seasonMul = Mathf.Clamp(1f + seasonW[ci] * seasonAmp * seasonFac * hemiSign[ci], 0.1f, 1.6f);
@@ -144,7 +149,7 @@ namespace ProceduralWorld
                 }
             }
             // pass 2: niche-local spread by SATURATION (closure-free, reads the sat scratch)
-            for (int z = 0; z < n; z++)
+            for (int z = z0; z < z1; z++)
                 for (int x = 0; x < n; x++)
                 {
                     int ci = z * n + x;
