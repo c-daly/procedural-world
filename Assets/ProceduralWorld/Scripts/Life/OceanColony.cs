@@ -29,6 +29,7 @@ namespace ProceduralWorld.Life
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.15f;
         public float feedAreaRef = 1.5f;   // feeding scales with surface area / this; a typical body ~ x1
         public float carnivoryMut = 0.03f, predGain = 6f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality
+        public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
         public float ventGrazeRate = 10f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent bacteria mat: yield split among grazers (stable like the old flux) + depletable/evolvable
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
@@ -46,7 +47,7 @@ namespace ProceduralWorld.Life
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area; public float carnivory;
+            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -127,7 +128,7 @@ namespace ProceduralWorld.Life
             pop.Add(new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
-                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory,
+                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f,
                 speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
             });
         }
@@ -250,7 +251,7 @@ namespace ProceduralWorld.Life
             string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
             string body =
                 $"<b>{Narrative.Name(e.eff, e.carnivory)}</b>\n" +
-                $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}\n" +
+                $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}   hull {(e.integrity * 100f):F0}%\n" +
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
                 $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}\n" +
                 $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}\n" +
@@ -407,6 +408,13 @@ namespace ProceduralWorld.Life
                 if (c.energy > energyCap) c.energy = energyCap;
 
                 if (c.energy <= 0f) { pop.RemoveAt(i); continue; }
+
+                // PRESSURE CRUSH: past your depth tolerance the body itself fails -- structural damage no amount
+                // of feeding can offset. Heals in shallower water; at zero integrity the body implodes.
+                float crush = pressure - Mathf.Clamp01(c.eff[F_Press]) - crushMargin;
+                if (crush > 0f) c.integrity -= crushRate * crush * dt;
+                else if (c.integrity < 1f) c.integrity += crushHeal * dt;
+                if (c.integrity <= 0f) { pop.RemoveAt(i); continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
                 if (predPressure != null)
