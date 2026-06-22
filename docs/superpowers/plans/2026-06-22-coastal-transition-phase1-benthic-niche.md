@@ -42,10 +42,9 @@ Record, per cell, how deep the water is and where the seabed sits — derived fr
 - Consumes: the per-cell `WorldSample sm` already fetched in the constructor.
 - Produces: `public bool IsShelf(int cell)`, `public float SeabedY(int cell)`, `public float WaterDepthAt(int cell)`, `public float shelfDepth`.
 
-- [ ] **Step 1: Confirm the `WorldSample` field names**
+- [ ] **Step 1: Note the `WorldSample` units (CONFIRMED — read carefully)**
 
-Open `Assets/ProceduralWorld/Scripts/WorldSampler.cs` and confirm the `WorldSample` struct exposes `waterDepth` and `height` (the constructor already uses `sm.isWater` and `sm.waterLevel`). If the seabed elevation is named differently (e.g. `terrainHeight`), use that name in Step 3.
-Expected: `waterDepth` (water column metres) and `height` (terrain/seabed elevation) exist.
+`WorldSample` (`WorldSampler.cs:88,92`) exposes `height` (world-space Y, in **metres**) and `waterDepth` (a **normalized 0..1 fraction, NOT metres** — `WorldSampler.cs:198` clamps it 0..1). For an ocean cell `height = -waterDepth * waterDepthScale` (`waterDepthScale = 95`), i.e. the seabed Y in metres below the sea surface (sea level Y = 0). **So shelf depth must come from `height` (metres), never from `waterDepth`** — see Step 3. This is the #1 correctness point in Task 1: using `sm.waterDepth` would make `shelfDepth = 25` flag the entire ocean as shelf.
 
 - [ ] **Step 2: Add the storage fields + dial + queries**
 
@@ -80,8 +79,8 @@ Add the public queries near the other accessors (~line 173):
 In the constructor's per-cell loop, right after the line that sets `ocean[ci]` (`var sm = sampler.Sample(wx, wz); ocean[ci] = sm.isWater && sm.waterLevel < 2f;`, ~line 72), add:
 
 ```csharp
-                    colDepth[ci] = Mathf.Max(0f, sm.waterDepth);
-                    seabedYArr[ci] = sm.height;   // the terrain elevation IS the seabed under an ocean cell
+                    seabedYArr[ci] = sm.height;                 // seabed world-Y in metres (negative, below sea level Y=0)
+                    colDepth[ci] = Mathf.Max(0f, -sm.height);   // water-column depth in METRES (= waterDepth*waterDepthScale). DO NOT use sm.waterDepth -- it's a 0..1 fraction, so shelfDepth=25 would flag the whole ocean.
 ```
 
 - [ ] **Step 4: Add a one-shot debug count (temporary)**
@@ -127,8 +126,10 @@ On shelf cells, structure *raises* growth (anchoring) instead of lowering it; of
 In `PlanktonField.cs` next to `structureCost` (~line 33):
 
 ```csharp
-        public float structureGain = 0.6f;   // on the shelf, structure (anchoring) BOOSTS growth instead of costing it
+        public float structCapGain = 0.6f;   // shelf only: anchoring lets a strain hold MORE standing crop than the bare cap -> it overshoots the base cap, so it wins the saturation contest (real positive selection). Offshore, structure stays a pure growth-rate cost (structureCost), as before.
 ```
+
+> **Why a *cap* overshoot, not a growth-*rate* boost** (this is the corrected fix for the adversarial "structure isn't selected" finding): selection (Tick pass 2) copies the strain with the highest **saturation = biomass/capB**. At carrying capacity every viable strain saturates to ~1, so a faster growth *rate* confers no lasting saturation advantage — structure would just random-walk back down. Note also that simply scaling `capB` does NOT help, because `capB` is the denominator of `sat` too (scaling it leaves `sat≈1`). The fix is to let shelf structure raise the **growth ceiling above the base cap while measuring `sat` against the base cap**, so a structured shelf strain reaches `sat > 1` and genuinely out-saturates its neighbours → structure is positively selected on the shelf.
 
 - [ ] **Step 2: Seed shelf founders with structure (`InitStrain`)**
 
@@ -144,22 +145,54 @@ with:
                                                : 0.1f * (float)rng.NextDouble();          // open water starts as free-floating phytoplankton
 ```
 
-- [ ] **Step 3: Flip the structure term on the shelf (`Tick`)**
+- [ ] **Step 3: Shelf cap-overshoot + don't diffuse structure across the coast (`Tick`)**
 
-In `Tick` pass 1, `ci` is in scope. Replace the growth-cost line (~line 132):
+Leave the growth-cost line (~132) **unchanged** — structure keeps its small growth-rate cost (`structureCost`) *everywhere* (deadweight offshore; a minor cost on the shelf the cap overshoot outweighs).
+
+In `Tick` pass 1, replace the cap / grow / clamp / sat block (~134-141):
 
 ```csharp
-                    float costs = 1f - defenseCost * (eff[o + P_Tough] + eff[o + P_Toxic]) - structureCost * eff[o + P_Structure];
+                    float capB = Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[band] + 0.05f * baseCap[ci]);
+                    float d = biomass[i];
+                    float grow = g * d * (1f - d / capB) * dt + seedRate * capB * dt;
+                    float senesce = mortality * d * (d / capB) * dt;
+                    d += grow - senesce;
+                    Loss[i] = senesce + Mathf.Max(0f, -grow);
+                    biomass[i] = Mathf.Clamp(d, 0f, capB);
+                    sat[i] = biomass[i] / capB;
 ```
 with:
 ```csharp
-                    // structure is a COST in open water (deadweight) but a BENEFIT on the shelf (anchoring captures light + space)
-                    float structTerm = IsShelf(ci) ? -structureGain * eff[o + P_Structure]
-                                                   :  structureCost * eff[o + P_Structure];
-                    float costs = 1f - defenseCost * (eff[o + P_Tough] + eff[o + P_Toxic]) - structTerm;
+                    float capB = Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[band] + 0.05f * baseCap[ci]);
+                    // shelf: anchoring lets a structured strain hold MORE standing crop than the bare cap (overshoots capB)
+                    float capGrow = capB * (1f + structCapGain * eff[o + P_Structure] * (IsShelf(ci) ? 1f : 0f));
+                    float d = biomass[i];
+                    float grow = g * d * (1f - d / capGrow) * dt + seedRate * capB * dt;
+                    float senesce = mortality * d * (d / capGrow) * dt;
+                    d += grow - senesce;
+                    Loss[i] = senesce + Mathf.Max(0f, -grow);
+                    biomass[i] = Mathf.Clamp(d, 0f, capGrow);
+                    sat[i] = biomass[i] / capB;   // saturation vs the BASE cap -> a structured shelf strain reaches sat>1 -> wins the pass-2 spread contest -> structure positively selected on the shelf
 ```
 
-(`costs` can now exceed 1 on the shelf — that's the intended growth boost; the existing `Mathf.Max(0.05f, costs)` clamp at the `g` line only floors it, so nothing else changes.)
+Then in `Tick` pass 2, stop structure diffusing across the shelf↔open-water boundary (which would muddy both niches). Replace the eff-copy (~164-166):
+
+```csharp
+                            int od = i * P_Count, os = best * P_Count;
+                            float rate = disperseSpread * eff[os + P_Disperse] * dt;
+                            for (int kk = 0; kk < P_Count; kk++) eff[od + kk] += (eff[os + kk] - eff[od + kk]) * rate;
+```
+with:
+```csharp
+                            int od = i * P_Count, os = best * P_Count;
+                            float rate = disperseSpread * eff[os + P_Disperse] * dt;
+                            bool cross = IsShelf(i / b) != IsShelf(best / b);   // i and best are cell-band indices; /b -> their cell
+                            for (int kk = 0; kk < P_Count; kk++)
+                            {
+                                float r = (kk == P_Structure && cross) ? 0f : rate;   // structure doesn't bleed shelf<->open water -> crisp niches
+                                eff[od + kk] += (eff[os + kk] - eff[od + kk]) * r;
+                            }
+```
 
 - [ ] **Step 4: Add structure readouts**
 
@@ -183,9 +216,9 @@ In `OceanColony.Log()`, the `[PLANT]` line (~line 701) appends to its `psb`. Bef
 
 `check_compile_errors`. Expected: clean.
 
-- [ ] **Step 7: Run + verify the niche diverges**
+- [ ] **Step 7: Run + verify the niche diverges and HOLDS**
 
-`play_game` ~2-4 min (let the field tick + spread settle; fast-forward helps). `get_unity_logs` for `[PLANT] ... struct shelf X vs open Y`. Expected: **shelf structure stays high (≈0.4+) and open-water structure stays low (≈0)** — the two niches diverge and hold, rather than both collapsing to zero (the old behaviour) or both rising. If shelf structure decays toward zero, raise `structureGain` (0.6 → 1.0); if open-water structure creeps up, the spread is bleeding shelf strains offshore — lower `disperseSpread` slightly or raise `structureCost`.
+`play_game` ~2-4 min (let the field tick + spread settle; fast-forward helps). `get_unity_logs` for `[PLANT] ... struct shelf X vs open Y`. Expected: **shelf structure rises/holds high (≈0.4+) while open-water structure stays low (≈0), and shelf structure does NOT decay over the run** — the cap-overshoot gives it real positive selection, not just a seeded head-start, so watch a few minutes to confirm it's stable rather than a slow seeding-decay artifact. If shelf structure still decays, raise `structCapGain` (0.6 → 1.0) so the `sat>1` advantage is larger; if open-water structure creeps up despite the boundary gate, lower `disperseSpread` slightly.
 
 - [ ] **Step 8: Remove the temporary debug count**
 
@@ -237,12 +270,14 @@ namespace ProceduralWorld.Life
     // avatars -- only the cells near the camera get GameObjects; everything else stays pure field data.
     public class BenthicScatter : MonoBehaviour
     {
-        public float radius = 90f;        // render shelf cells within this of the player
+        public float radius = 160f;       // render shelf cells within this of the player (>= the ~125 m grid pitch, or you'll see only ~1 cell)
         public int maxClumps = 220;       // safety cap on instantiated clumps
         public float showThreshold = 0.12f;   // biomass*structure below this -> no plant here
         public float maxHeight = 6f;      // tallest frond at full biomass
+        public float refreshInterval = 0.25f;   // the field changes slowly (ticked every few FixedUpdates) -> rebuild a few Hz, not every frame
 
-        PlanktonField field; Transform viewer; float seaY;
+        PlanktonField field; float seaY; float _timer;
+        readonly MaterialPropertyBlock _mpb = new MaterialPropertyBlock();   // reused -> no per-frame GC (project memory: per-frame MPB alloc is a known GC trap)
         readonly Dictionary<int, Transform> clumps = new();   // keyed by plankton cell index
         readonly HashSet<int> live = new();
         readonly List<int> cull = new();
@@ -259,7 +294,9 @@ namespace ProceduralWorld.Life
         public void Refresh(Vector3 center)
         {
             if (field == null) return;
-            if (viewer == null) { var cam = Camera.main; if (cam != null) viewer = cam.transform; }
+            _timer += Time.deltaTime;
+            if (_timer < refreshInterval) return;   // throttle: the plant field changes slowly, so don't rebuild every frame
+            _timer = 0f;
             float r2 = radius * radius;
             live.Clear();
 
@@ -303,7 +340,7 @@ namespace ProceduralWorld.Life
                     col = Color.Lerp(col, new Color(0.55f, 0.6f, 0.62f), tough); // grey = armored
                     col = Color.Lerp(col, new Color(0.6f, 0.35f, 0.7f), toxic);  // purple = toxic
                     var mr = t.GetComponent<MeshRenderer>();
-                    var mpb = new MaterialPropertyBlock(); mpb.SetColor("_BaseColor", col); mr.SetPropertyBlock(mpb);
+                    _mpb.Clear(); _mpb.SetColor("_BaseColor", col); mr.SetPropertyBlock(_mpb);   // reused MPB -> no per-frame allocation
                 }
 
             if (clumps.Count > live.Count)
@@ -364,8 +401,8 @@ In `Update()`, inside the haze block (right after the haze update, ~line 250), d
 
 - [ ] **Step 6: Run + verify standing plants on the shelf**
 
-`play_game`. Warp the player into a shallow coastal area (use the plant warp: via `execute_script` call `FindFirstObjectByType<ProceduralWorld.Life.OceanColony>().WarpToPlant(name)` for a benthic genus, or fly to a coast where `[PLANT] struct shelf` is high). Expected: green "kelp" fronds standing up from the seabed on shallow shelf cells, taller where biomass is high, **absent in deep open water**, greying/purpling where the strain is armored/toxic. Confirm fps holds (clumps capped at `maxClumps`). Screenshot (render `Camera.main` to a RenderTexture).
-Tune: `showThreshold` (more/fewer plants), `maxHeight`, `radius`, `maxClumps`.
+`play_game`. Warp the player into a shallow coastal area (use the plant warp: via `execute_script` call `FindFirstObjectByType<ProceduralWorld.Life.OceanColony>().WarpToPlant(name)` for a benthic genus, or fly to a coast where `[PLANT] struct shelf` is high). Expected: green "kelp" fronds standing up from the seabed on shallow shelf cells, taller where biomass is high, **absent in deep open water**, greying/purpling where the strain is armored/toxic. **Check cost with `get_worst_gc_frames` and `get_worst_cpu_frames`, NOT the fps HUD** (project memory: the fps HUD is unreliable and per-frame GC is the exact trap this visualizer must avoid — the reused `_mpb` + the refresh throttle should keep GC flat). Screenshot (render `Camera.main` to a RenderTexture).
+Tune: `showThreshold` (more/fewer plants), `maxHeight`, `radius`, `maxClumps`, `refreshInterval`.
 
 - [ ] **Step 7: Commit**
 
