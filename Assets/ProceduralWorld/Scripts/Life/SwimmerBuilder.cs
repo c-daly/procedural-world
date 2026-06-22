@@ -16,6 +16,7 @@ namespace ProceduralWorld.Life
         public float perpDrag = 18f, alongDrag = 0.06f;   // strong lateral reaction (thrust), very low forward drag so thrust becomes glide
         public Vector3 desiredHeading;   // navigation feeds this in; the body steers toward it (the rudder)
         public float steerTorque = 0.8f;
+        public Vector3 waterVel;   // the current at this body's position -- drag is relative to it, so the moving water CARRIES the body (drift)
         float t;
 
         void FixedUpdate() { Step(Time.fixedDeltaTime); SteerToward(); }   // self-propel, then aim the thrust at the food heading
@@ -34,7 +35,7 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < drags.Count; i++)
             {
                 var d = drags[i]; if (d.rb == null) continue;
-                Vector3 v = d.rb.linearVelocity;
+                Vector3 v = d.rb.linearVelocity - waterVel;   // relative to the MOVING water: the current carries the body, the gait thrusts against the water
                 Vector3 axis = d.rb.transform.forward;
                 Vector3 along = Vector3.Project(v, axis);
                 Vector3 perp = v - along;

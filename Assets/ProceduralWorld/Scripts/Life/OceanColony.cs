@@ -38,6 +38,7 @@ namespace ProceduralWorld.Life
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
+        public float currentSpeed = 1.5f;           // how fast the ocean current carries a drifting near-field body -- the passive baseline swimming layers on top of
 
         [Header("Rifters (vents / flux-sharing)")]
         public float ventEnergy = 8f;               // energy/sec a vent emits, split by proximity
@@ -181,7 +182,7 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } sw.desiredHeading = FoodHeading(e); } }   // the body's OWN physics drives its position; navigation only feeds a heading to steer toward
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } sw.desiredHeading = FoodHeading(e); sw.waterVel = CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
@@ -442,6 +443,14 @@ namespace ProceduralWorld.Life
 
                 if (c.energy >= reproEnergy && pop.Count < maxCount) Reproduce(c);
             }
+        }
+
+        // The ocean current as a world-space drift velocity at a position -- carries the near-field bodies (passive drift).
+        Vector3 CurrentVel(Vector3 pos)
+        {
+            if (!fieldReady || field == null) return Vector3.zero;
+            Vector2 c = field.CurrentAt(pos.x, pos.z);
+            return new Vector3(c.x, 0f, c.y) * currentSpeed;
         }
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
