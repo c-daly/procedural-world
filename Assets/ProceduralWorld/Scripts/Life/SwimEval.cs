@@ -14,7 +14,7 @@ namespace ProceduralWorld.Life
         public int poolSize = 6;
         public float window = 2.5f;          // seconds of swimming timed per genome
         public int maxQueue = 64;
-        public float minSpeed = 0.1f, maxSpeed = 2.5f, speedScale = 6.5f;   // map the measured spread into the data tier's range so it actually selects
+        public float baseSpeed = 1.0f, speedScale = 5f, minSpeed = 1.0f, maxSpeed = 2.8f;   // survivable floor + a real edge for better swimmers: the population persists AND selects
         public Vector3 origin = new Vector3(300000f, -60f, 0f);   // far from the live ocean; eval bodies don't collide anyway
 
         struct Job { public BodyGenome g; public System.Action<float> cb; }
@@ -39,7 +39,7 @@ namespace ProceduralWorld.Life
                 var s = slots[i]; s.t += dt;
                 if (s.t < window) continue;
                 float raw = Horizontal(Center(s.sw) - s.start) / window;   // m/s the body actually covered
-                s.cb(Mathf.Clamp(raw * speedScale, minSpeed, maxSpeed));
+                s.cb(Mathf.Clamp(baseSpeed + raw * speedScale, minSpeed, maxSpeed));
                 if (s.sw != null) Destroy(s.sw.gameObject);
                 slots.RemoveAt(i);
                 evalCount++; speedSum += raw; speedMin = Mathf.Min(speedMin, raw); speedMax = Mathf.Max(speedMax, raw);
