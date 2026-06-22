@@ -175,7 +175,7 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) e.pos = SwimCenter(sw); }   // physics drives the data
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { sw.transform.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } } }   // physics drives the data; keep the rendered body submerged
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
@@ -467,6 +467,7 @@ namespace ProceduralWorld.Life
             c.pos = (to.sqrMagnitude > step * step) ? c.pos + to.normalized * step : target;
             c.pos.y += Rand((1f - Mathf.Clamp01(c.eff[F_Baro])) * baroWobble) * dt;   // without a depth sense you can't hold your layer; sharp baroreception pins it
             c.pos.y += (neutralDensity - c.density) * buoyancyForce * dt;             // gas-light bodies float up, dense ones sink -- a force you swim against to leave your zone
+            c.pos.y = Mathf.Clamp(c.pos.y, seaY - 320f, seaY - 1f);                   // stay in the water column -- never breach the surface
         }
 
         float Sense(bool hunt, float x, float z) => hunt ? PreyAt(x, z) : plankton.DensityAt(x, z);
