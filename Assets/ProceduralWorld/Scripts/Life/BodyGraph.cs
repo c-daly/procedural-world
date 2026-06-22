@@ -190,6 +190,24 @@ namespace ProceduralWorld.Life
             }
             return a;
         }
+
+        // Volume-weighted average density -- gas-filled bodies float and implode; solid ones sink and resist crush.
+        public float AvgDensity()
+        {
+            int parts = 0; float vd = 0f, v = 0f;
+            DensityWalk(root, 0, ref parts, ref vd, ref v);
+            return v > 1e-4f ? vd / v : 4f;
+        }
+
+        static void DensityWalk(PartGene p, int depth, ref int parts, ref float vd, ref float v)
+        {
+            if (parts >= 28 || depth > 6) return;
+            parts++;
+            float ey = (p.type == PartType.Surface) ? 0.04f : Mathf.Max(0.08f, p.size.y);
+            float vol = Mathf.Max(0.08f, p.size.x) * ey * Mathf.Max(0.2f, p.size.z);
+            vd += vol * p.density; v += vol;
+            foreach (var c in p.children) { DensityWalk(c, depth + 1, ref parts, ref vd, ref v); if (c.mirror) DensityWalk(c, depth + 1, ref parts, ref vd, ref v); }
+        }
     }
 
     // ---- DEVELOPMENT: genome -> rigid compound body + aero surfaces -----------------------------
