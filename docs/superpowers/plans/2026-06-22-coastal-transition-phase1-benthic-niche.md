@@ -119,7 +119,7 @@ On shelf cells, structure *raises* growth (anchoring) instead of lowering it; of
 
 **Interfaces:**
 - Consumes: `IsShelf` (Task 1), `P_Structure`, `structureCost`.
-- Produces: `public float structureGain`; `public float AverageStructure()`; `public float ShelfStructure()`; `public float OffshoreStructure()`.
+- Produces: `public float structCapGain`; `public float AverageStructure()`; `public float ShelfStructure()`; `public float OffshoreStructure()`.
 
 - [ ] **Step 1: Add the shelf-benefit dial**
 
@@ -423,7 +423,7 @@ git commit -m "BenthicScatter: standing plants on the shelf seabed, keyed to bio
 
 **Placeholder scan:** No TBD/TODO; every code step is complete. Verification uses the project's runtime loop. The one external dependency (WorldSample field names) is a confirm-step (Task 1 Step 1), not a placeholder.
 
-**Type consistency:** `IsShelf`/`SeabedY`/`WaterDepthAt` defined in Task 1, consumed in Tasks 2 & 3; `structureGain` defined Task 2 Step 1, used Step 3; `ShelfStructure`/`OffshoreStructure` defined Task 2 Step 4, used Step 5; `BiomassCell`/`StructureCell`/`ToughCell`/`ToxicCell`/`WorldSize`/`GridN` defined in Task 3 (Steps 1 & 3), consumed by `BenthicScatter`; `BenthicScatter.Init(PlanktonField,float)`/`Refresh(Vector3)` defined Task 3 Step 2, called Task 3 Step 4. The temporary debug log (Task 1 Step 4) is explicitly removed in Task 2 Step 8.
+**Type consistency:** `IsShelf`/`SeabedY`/`WaterDepthAt` defined in Task 1, consumed in Tasks 2 & 3; `structCapGain` defined Task 2 Step 1, used Step 3; `ShelfStructure`/`OffshoreStructure` defined Task 2 Step 4, used Step 5; `BiomassCell`/`StructureCell`/`ToughCell`/`ToxicCell`/`WorldSize`/`GridN` defined in Task 3 (Steps 1 & 3), consumed by `BenthicScatter`; `BenthicScatter.Init(PlanktonField,float)`/`Refresh(Vector3)` defined Task 3 Step 2, called Task 3 Step 4. The temporary debug log (Task 1 Step 4) is explicitly removed in Task 2 Step 8.
 
 **Scope check:** One barrier (drift→root) + its visualization — self-contained, no `P_Count` change, independently shippable. Good.
 
