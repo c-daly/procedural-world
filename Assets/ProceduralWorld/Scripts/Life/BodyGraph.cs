@@ -44,8 +44,10 @@ namespace ProceduralWorld.Life
     public class BodyGenome
     {
         public PartGene root = new PartGene();
+        public float swimFreq = 1f;   // body-level swimming frequency (Hz) -- one coherent rhythm for the whole body
+        public float swimWave = 1f;   // phase lag per body segment (rad) -- sets the traveling wave's wavelength
 
-        public BodyGenome Clone() => new BodyGenome { root = root.Clone() };
+        public BodyGenome Clone() => new BodyGenome { root = root.Clone(), swimFreq = swimFreq, swimWave = swimWave };
 
         static float F(System.Random r) => (float)r.NextDouble();
         static float J(System.Random r, float a) => (float)(r.NextDouble() - 0.5) * 2f * a;
@@ -55,6 +57,8 @@ namespace ProceduralWorld.Life
         {
             var g = new BodyGenome
             {
+                swimFreq = 0.5f + 1.5f * F(r),   // born with a coherent wave -> random bodies actually swim, with variation
+                swimWave = 0.4f + 1.6f * F(r),
                 root = new PartGene
                 {
                     type = PartType.Segment,
@@ -90,6 +94,8 @@ namespace ProceduralWorld.Life
         public BodyGenome Mutate(System.Random r, float rate)
         {
             var g = Clone();
+            g.swimFreq = Mathf.Clamp(g.swimFreq + J(r, rate * 1.5f), 0.2f, 2.5f);   // gait frequency + wavelength evolve...
+            g.swimWave = Mathf.Clamp(g.swimWave + J(r, rate * 2f), 0f, 3.5f);        // ...so optimal joint use is discovered
             var nodes = new List<(PartGene part, PartGene parent)>();
             Collect(g.root, null, nodes);
 

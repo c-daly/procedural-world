@@ -13,10 +13,12 @@ namespace ProceduralWorld.Life
         public struct Drag { public Rigidbody rb; public float area; }
         public readonly List<Act> acts = new List<Act>();
         public readonly List<Drag> drags = new List<Drag>();
-        public float perpDrag = 1.8f, alongDrag = 0.25f;
+        public float perpDrag = 12f, alongDrag = 0.25f;   // strong lateral reaction (thrust), low forward drag (glide)
+        public Vector3 desiredHeading;   // navigation feeds this in; the body steers toward it (the rudder)
+        public float steerTorque = 0.8f;
         float t;
 
-        void FixedUpdate() { Step(Time.fixedDeltaTime); }   // interactive; the evaluator drives Step() manually
+        void FixedUpdate() { Step(Time.fixedDeltaTime); SteerToward(); }   // self-propel, then aim the thrust at the food heading
 
         public void Step(float dt)
         {
@@ -25,7 +27,7 @@ namespace ProceduralWorld.Life
             {
                 var a = acts[i]; if (a.joint == null) continue;
                 var sp = a.joint.spring;
-                sp.spring = 40f; sp.damper = 5f;
+                sp.spring = 250f; sp.damper = 18f;   // stiff enough that the joint tracks the wave target instead of lagging it
                 sp.targetPosition = a.amp * Mathf.Sin(2f * Mathf.PI * a.freq * t + a.phase);
                 a.joint.spring = sp; a.joint.useSpring = true;
             }
@@ -39,6 +41,20 @@ namespace ProceduralWorld.Life
                 d.rb.AddForce(-(perpDrag * perp + alongDrag * along) * d.area);   // anisotropic: undulation -> thrust
             }
         }
+
+        // The rudder: torque the body about vertical so its forward axis (the thrust direction) turns
+        // toward the heading the colony's navigation chose. Propulsion stays the body's own physics.
+        void SteerToward()
+        {
+            Vector3 want = desiredHeading; want.y = 0f;
+            if (want.sqrMagnitude < 1e-4f) return; want.Normalize();
+            Vector3 fwd = Vector3.zero;
+            for (int i = 0; i < drags.Count; i++) if (drags[i].rb != null) fwd += drags[i].rb.transform.forward;
+            fwd.y = 0f; if (fwd.sqrMagnitude < 1e-4f) return; fwd.Normalize();
+            float ang = Vector3.SignedAngle(fwd, want, Vector3.up);   // degrees to turn about vertical
+            float yaw = Mathf.Clamp(ang / 45f, -1f, 1f) * steerTorque;
+            for (int i = 0; i < drags.Count; i++) if (drags[i].rb != null) drags[i].rb.AddTorque(0f, yaw * drags[i].rb.mass, 0f);
+        }
     }
 
     public static class SwimmerBuilder
@@ -46,7 +62,7 @@ namespace ProceduralWorld.Life
         const int MaxParts = 16, MaxDepth = 5;
         const float SurfaceThickness = 0.1f;
 
-        class Ctx { public int parts; public Swimmer sw; public Transform root; }
+        class Ctx { public int parts; public Swimmer sw; public Transform root; public float swimFreq, swimWave; }
 
         public static GameObject Develop(BodyGenome g, out Swimmer swimmer) => Develop(g, Vector3.zero, out swimmer);
 
@@ -55,7 +71,7 @@ namespace ProceduralWorld.Life
             var root = new GameObject("Swimmer");
             root.transform.SetPositionAndRotation(at, Quaternion.identity);
             swimmer = root.AddComponent<Swimmer>();
-            var ctx = new Ctx { parts = 0, sw = swimmer, root = root.transform };
+            var ctx = new Ctx { parts = 0, sw = swimmer, root = root.transform, swimFreq = g.swimFreq, swimWave = g.swimWave };
             BuildPart(g.root, null, 1f, 0, ctx, at, Quaternion.identity);
             return root;
         }
@@ -78,7 +94,10 @@ namespace ProceduralWorld.Life
             Paint(go, p.type == PartType.Surface ? new Color(0.5f, 0.72f, 0.9f) : new Color(0.55f, 0.45f, 0.4f));
 
             var rb = go.AddComponent<Rigidbody>();
-            rb.useGravity = false; rb.linearDamping = 0.15f; rb.angularDamping = 0.6f;
+            rb.useGravity = false; rb.linearDamping = 0.3f; rb.angularDamping = 0.8f;
+            rb.maxLinearVelocity = 8f;      // hard cap: an unstable gait can wobble but never launch off the map
+            rb.detectCollisions = false;    // parts don't collide (thrust comes from the drag list) -> stable + cheap
+            rb.solverIterations = 12;
             Vector3 sc = go.transform.localScale;
             rb.mass = Mathf.Max(0.1f, sc.x * sc.y * sc.z * p.density);
             ctx.sw.drags.Add(new Swimmer.Drag { rb = rb, area = Mathf.Max(0.1f, sc.x * sc.z) });
@@ -92,8 +111,11 @@ namespace ProceduralWorld.Life
                 hj.connectedAnchor = parentRb.transform.InverseTransformPoint(wp);
                 hj.axis = Vector3.up;                                   // vertical hinge -> side-to-side undulation
                 hj.useLimits = true; hj.limits = new JointLimits { min = -65f, max = 65f };
-                if (p.jAmp > 1f && p.jFreq > 0.05f)
-                    ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = p.jFreq, phase = p.jPhase, amp = Mathf.Clamp(p.jAmp, 0f, 60f) });
+                // One coherent body wave: shared frequency, phase lagging by depth -> a tail-ward traveling wave the
+                // drag turns into thrust. Frequency, wavelength, and this joint's amplitude are all EVOLVED genes, so
+                // random bodies swim (with variation) and selection discovers the optimal gait -- structure, not script.
+                if (p.jAmp > 1f)
+                    ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = ctx.swimFreq, phase = -depth * ctx.swimWave, amp = Mathf.Clamp(p.jAmp, 0f, 55f) });
             }
 
             foreach (var c in p.children)

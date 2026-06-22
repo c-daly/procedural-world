@@ -129,14 +129,20 @@ namespace ProceduralWorld.Life
         float[] StarterEff(int trophy) { var e = new float[F_Count]; e[trophy] = 1f; return e; }   // founders born specialized in one energy base
         float[] VentFounderEff() { var e = new float[F_Count]; e[F_Chemo] = 1f; e[F_Press] = 0.9f; return e; }   // vent natives are born deep-adapted
 
-        void Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0, float carnivory = 0f)
+        SwimEval swimEval;
+
+        Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0, float carnivory = 0f, float speedSeed = -1f)
         {
-            pop.Add(new Ent
+            if (swimEval == null) swimEval = gameObject.AddComponent<SwimEval>();
+            var e = new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
                 mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f, density = g.AvgDensity(),
-                speed = vent ? riftSpeed : driftSpeed   // type-default until physics gives it a real speed
-            });
+                speed = speedSeed >= 0f ? speedSeed : (vent ? riftSpeed : driftSpeed)   // inherit the parent's MEASURED speed; founders start at the type-default
+            };
+            pop.Add(e);
+            swimEval.Enqueue(g, s => e.speed = s);   // measure how fast this body really swims -> that becomes its data-tier speed
+            return e;
         }
 
         float[] MutateEff(float[] src)
@@ -175,7 +181,7 @@ namespace ProceduralWorld.Life
                 var e = pop[i];
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { Vector3 delta = e.pos - SwimCenter(sw); for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position += delta; } }   // the kinematic body follows its gradient-driven, depth-clamped data record
+                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.position -= new Vector3(0f, over, 0f); e.pos.y = seaY - 1f; } sw.desiredHeading = FoodHeading(e); } }   // the body's own physics drives the data; navigation only feeds it a heading to steer toward
                 else if (avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
             }
 
@@ -281,8 +287,7 @@ namespace ProceduralWorld.Life
 
         Swimmer MakeAvatar(Ent e)
         {
-            var go = SwimmerBuilder.Develop(e.genome, e.pos, out var sw);   // articulated body, driven kinematically for now
-            for (int k = 0; k < sw.drags.Count; k++) if (sw.drags[k].rb != null) sw.drags[k].rb.isKinematic = true;   // follow the data, don't wiggle in place
+            var go = SwimmerBuilder.Develop(e.genome, e.pos, out var sw);   // real articulated physics swimmer -- self-propels, the colony only steers it
             go.name = e.vent ? "Rifter~" : "Drifter~";
             go.transform.SetParent(transform, true);
             Tint(go, e.vent ? new Color(1f, 0.5f, 0.2f) : new Color(0.45f, 0.85f, 0.55f));
@@ -368,7 +373,7 @@ namespace ProceduralWorld.Life
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
-                Move(c, dt);   // gradient-follow drives the data for ALL; near bodies (kinematic) follow it
+                if (!avatars.ContainsKey(c.id)) Move(c, dt);   // far bodies move by the gradient; near ones swim under their own physics
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
                 float herb = 1f - c.carnivory;                // carnivores draw less from producers
@@ -439,6 +444,28 @@ namespace ProceduralWorld.Life
             }
         }
 
+        // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
+        // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
+        // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.
+        Vector3 FoodHeading(Ent c)
+        {
+            if (c.eff[F_Chemo] > c.eff[F_Photo] && c.ventIdx >= 0 && food != null)
+            {
+                Vector3 d = food.Vents[c.ventIdx] - c.pos; d.y = 0f;
+                return d.sqrMagnitude > 1e-4f ? d.normalized : Vector3.zero;
+            }
+            Vector3 p = c.pos;
+            float probe = 35f + 60f * Mathf.Clamp01(Perception(c));
+            bool hunt = c.carnivory > 0.5f;
+            float best = Sense(hunt, p.x, p.z); Vector3 dir = Vector3.zero;
+            float e = Sense(hunt, p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
+            float w = Sense(hunt, p.x - probe, p.z); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
+            float nn = Sense(hunt, p.x, p.z + probe); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
+            float ss = Sense(hunt, p.x, p.z - probe); if (ss > best) { dir = new Vector3(0, 0, -1); }
+            if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(p.x, p.z); dir += new Vector3(cur.x, 0f, cur.y) * 0.4f; }
+            return dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector3.zero;
+        }
+
         // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
         void Move(Ent c, float dt)
@@ -451,17 +478,9 @@ namespace ProceduralWorld.Life
             }
             else
             {
-                Vector3 p = c.pos;
-                float probe = 35f + 60f * Mathf.Clamp01(Perception(c));   // reach of your best modality here (vision needs light)
-                bool hunt = c.carnivory > 0.5f;                            // predators climb the prey gradient, grazers the bloom
-                float best = Sense(hunt, p.x, p.z); Vector3 dir = Vector3.zero;
-                float e = Sense(hunt, p.x + probe, p.z); if (e > best) { best = e; dir = new Vector3(1, 0, 0); }
-                float w = Sense(hunt, p.x - probe, p.z); if (w > best) { best = w; dir = new Vector3(-1, 0, 0); }
-                float nn = Sense(hunt, p.x, p.z + probe); if (nn > best) { best = nn; dir = new Vector3(0, 0, 1); }
-                float ss = Sense(hunt, p.x, p.z - probe); if (ss > best) { dir = new Vector3(0, 0, -1); }
-                if (fieldReady && field != null) { Vector2 cur = field.CurrentAt(p.x, p.z); dir += new Vector3(cur.x, 0f, cur.y) * 0.4f; }
-                Vector3 h = dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector3.zero;
-                target = new Vector3(p.x + h.x * probe, seaY - photicTarget, p.z + h.z * probe);
+                float probe = 35f + 60f * Mathf.Clamp01(Perception(c));
+                Vector3 h = FoodHeading(c);
+                target = new Vector3(c.pos.x + h.x * probe, seaY - photicTarget, c.pos.z + h.z * probe);
             }
             Vector3 to = target - c.pos;
             float step = c.speed * (1f + effBenefit * c.eff[F_Loco]) * dt;   // locomotion efficiency
@@ -511,12 +530,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1, cv);
-                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1, cv);
+                    if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1, cv, c.speed);
+                    else Add(child, new Vector3(dest.x + Rand(20f), seaY - photicTarget, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1, cv, c.speed);
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, c.home, ce, c.gen + 1, cv);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, c.home, ce, c.gen + 1, cv, c.speed);
         }
 
         // --- event stream (the EVENTS tab reads this) ---
