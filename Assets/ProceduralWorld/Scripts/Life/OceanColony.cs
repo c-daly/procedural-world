@@ -24,6 +24,11 @@ namespace ProceduralWorld.Life
         public float carryingCap = 3000f;   // density-dependent reproduction brake: reproduction chance falls to 0 as pop -> carryingCap, so births can't run to maxCount no matter how weak/escaped predation is (route-independent fix for the population explosion). maxCount stays the hard safety ceiling.
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
 
+        [Header("Carrying capacity (shared-flux)")]
+        public float productivityScale = 1f;          // fps/population knob: linearly scales emergent yields
+        [Range(0, 1)] public float kBlend = 0f;       // 0 = today's flat cap (DEFAULT, behavior-neutral); 1 = pure emergent economy
+        public float[] grazeClaim, snowClaim;         // per plankton cell: total grazing pressure this tick (filled PASS 1c)
+
         [Header("Drifters (plankton grazers)")]
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
@@ -106,6 +111,7 @@ namespace ProceduralWorld.Life
                 sampler.Settings.equatorZ, sampler.Settings.poleDistance, plantBands, seaY, sampler) { baseGrowth = planktonGrowth };
             marineSnow = new MarineSnowField(sampler.Settings.worldSize, 256);
             preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
+            grazeClaim = new float[plankton.Cells]; snowClaim = new float[plankton.Cells];
             BuildHaze();
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }

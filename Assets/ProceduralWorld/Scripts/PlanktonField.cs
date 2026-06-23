@@ -172,6 +172,25 @@ namespace ProceduralWorld
         // --- band-aware queries (grazers read/deplete the band nearest their depth) ---
         public float DensityAt(float x, float z, int band) => biomass[Idx(x, z, band)];
         public float CapAt(float x, float z, int band) { int ci = CellOfXZ(x, z); return Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[Mathf.Clamp(band, 0, b - 1)]); }
+
+        // The real per-tick regrowth flux at a cell-band (the same g·d·(1−d/capB) computed in TickRows,
+        // exposed so grazers can split FLUX, not standing stock). Sun-state via SetSun. Pure read -- no mutation.
+        public float GrowthAt(float x, float z, int band)
+        {
+            int ci = CellOfXZ(x, z); if (!ocean[ci]) return 0f;
+            band = Mathf.Clamp(band, 0, b - 1);
+            float dielF = Mathf.Lerp(dielFloor, 1f, diel);
+            float seasonMul = Mathf.Clamp(1f + seasonW[ci] * seasonAmp * seasonFac * hemiSign[ci], 0.1f, 1.6f);
+            float env0 = warmRow[ci] * seasonMul * dielF;
+            int i = ci * b + band, o = i * P_Count;
+            float light = env0 * bandLightArr[band];
+            float photo = light * (1f + lightGain * eff[o + P_Light]);
+            float costs = 1f - defenseCost * (eff[o + P_Tough] + eff[o + P_Toxic]) - structureCost * eff[o + P_Structure];
+            float g = baseGrowth * (1f + growthGain * eff[o + P_Growth]) * photo * Mathf.Max(0.05f, costs);
+            float capB = Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[band] + 0.05f * baseCap[ci]);
+            float d = biomass[i];
+            return Mathf.Max(0f, g * d * (1f - d / capB));   // seedRate term omitted (recruitment, not grazeable flux)
+        }
         public float ToughAt(float x, float z, int band) => eff[Idx(x, z, band) * P_Count + P_Tough];
         public float ToxicAt(float x, float z, int band) => eff[Idx(x, z, band) * P_Count + P_Toxic];
         public void Deplete(float x, float z, int band, float amount) { int i = Idx(x, z, band); biomass[i] = Mathf.Max(0f, biomass[i] - amount); }
