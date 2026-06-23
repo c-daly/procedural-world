@@ -9,7 +9,7 @@ public class Minimap : MonoBehaviour
     const int N = 128;
     public float zoom = 0.38f;   // fraction of the world visible across the minimap
 
-    Transform player; WorldSampler sampler; Texture2D map, arrow; float worldSize; GUIStyle nLabel; OceanFood food;
+    Transform player; WorldSampler sampler; Texture2D map, arrow; float worldSize; GUIStyle nLabel; OceanFood food; Camera _cam;
 
     void Start()
     {
@@ -24,6 +24,7 @@ public class Minimap : MonoBehaviour
     {
         if (food == null) food = FindFirstObjectByType<OceanFood>();
         if (player == null) { var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform; }
+        _cam = Camera.main;
 
         var kb = Keyboard.current;
         if (kb != null && kb.vKey.wasPressedThisFrame && player != null && food != null && food.Vents.Count > 0)
@@ -54,6 +55,8 @@ public class Minimap : MonoBehaviour
     void OnGUI()
     {
         if (map == null || player == null) return;
+        if (Event.current.type != EventType.Repaint) return;
+
         int size = Mathf.RoundToInt(Screen.height * 0.27f);
         var r = new Rect(Screen.width - size - 14f, 14f, size, size);
 
@@ -83,7 +86,7 @@ public class Minimap : MonoBehaviour
 
         // heading arrow, fixed at centre, pointing where you look
         float heading = 0f;
-        if (Camera.main != null) { var f = Camera.main.transform.forward; heading = Mathf.Repeat(Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg, 360f); }
+        if (_cam != null) { var f = _cam.transform.forward; heading = Mathf.Repeat(Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg, 360f); }
         var ctr = new Vector2(r.center.x, r.center.y);
         var mtx = GUI.matrix; GUIUtility.RotateAroundPivot(heading, ctr);
         GUI.color = new Color(1f, 0.25f, 0.2f); GUI.DrawTexture(new Rect(ctr.x - 9, ctr.y - 11, 18, 22), arrow);
