@@ -9,6 +9,7 @@ public class StatsScreen : MonoBehaviour
 {
     Transform player; Atmosphere atmo; WorldSampler sampler;
     bool show = true; public bool standalone = true; string text = ""; GUIStyle style; float seaY;
+    float _buildTimer; readonly StringBuilder _sb = new StringBuilder();
     public string Readout => text;   // the unified panel's World tab draws this instead of a second panel
 
     void Start()
@@ -22,7 +23,8 @@ public class StatsScreen : MonoBehaviour
     {
         var kb = Keyboard.current;
         if (kb != null && kb.f1Key.wasPressedThisFrame) show = !show;
-        text = Build();
+        _buildTimer += Time.deltaTime;
+        if (_buildTimer >= 0.3f) { _buildTimer = 0f; text = Build(); }
     }
 
     string Build()
@@ -35,7 +37,7 @@ public class StatsScreen : MonoBehaviour
         bool water = sm.isWater && sm.waterLevel < 2f;
         bool north = p.z >= sampler.Settings.equatorZ;
 
-        var sb = new StringBuilder();
+        var sb = _sb; _sb.Clear();
         if (atmo != null)
         {
             sb.AppendLine($"<b>day</b> {atmo.timeOfDay:F2}   <b>season</b> {atmo.CurrentSeason:F2} ({Season(atmo.CurrentSeason, north)})   yr-day {t:F1}");
