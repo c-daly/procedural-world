@@ -286,7 +286,7 @@ namespace ProceduralWorld.Life
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
         }
 
-        Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f)
+        Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f, int prevPlan = -1)
         {
             var m = g.Measure();   // single walk for all five morphometric aggregates
             // audit #15: reuse a pooled Ent if available (full reset below), else allocate fresh.
@@ -294,7 +294,7 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
-            e.plan = Narrative.PlanCode(m, e.parts, -1, binQ);   // Leg C: prevPlan=-1 (founders; Task 5 will thread parent plan); e.parts set by ResetEnt above
+            e.plan = Narrative.PlanCode(m, e.parts, prevPlan, binQ);   // Leg C: hysteresis anchored to parent plan; founders pass -1 (default)
             pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
             return e;
         }
@@ -1058,12 +1058,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, ce, c.gen + 1, cv);
-                    else { float dy = (ct == 2) ? seaY - detritusDepth : seaY - photicTarget; Add(child, new Vector3(dest.x + Rand(20f), dy, dest.z + Rand(20f)), arriveE, false, ce, c.gen + 1, cv); }
+                    if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, ce, c.gen + 1, cv, c.plan);
+                    else { float dy = (ct == 2) ? seaY - detritusDepth : seaY - photicTarget; Add(child, new Vector3(dest.x + Rand(20f), dy, dest.z + Rand(20f)), arriveE, false, ce, c.gen + 1, cv, c.plan); }
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, ce, c.gen + 1, cv);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, ce, c.gen + 1, cv, c.plan);
         }
 
         // --- event stream (the EVENTS tab reads this) ---
