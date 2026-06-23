@@ -1075,7 +1075,10 @@ namespace ProceduralWorld.Life
         // --- event stream (the EVENTS tab reads this) ---
         public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
         public readonly List<GEvent> Events = new List<GEvent>();
-        int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince, prevD = -1, prevR = -1;
+        int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince;
+        // prevD/prevR/prevPop/knownGenera are SCAN-OWNED (read+written only in ScanPopulation, M4 single-writer).
+        // prevD/prevR initialized -1 so a zero population at first scan fires no false extinct.
+        int prevD = -1, prevR = -1, prevPop = -1;
         int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal, ageDiedTotal;
         // birth-rate watch (per-interval births by child trophy + sudden-spike alarm)
         int bornPhotoI, bornChemoI, bornDetrI; float birthRateTimer, prevBirthRate;
@@ -1084,7 +1087,8 @@ namespace ProceduralWorld.Life
         public float birthSpikeFloor = 200f;   // ...and is above this absolute births/s (ignore low-rate noise)
         public bool birthRateLog = true;        // also emit a steady [BIRTHS] line each interval
         double lifeSum; int lifeCount; readonly int[] lifeHist = new int[12];   // ages bucketed 0..60s (5s/bucket; last = 55s+)
-        HashSet<string> knownGenera;
+        HashSet<string> knownGenera;   // scan-owned: genus emergence/extinction tracking (M4 single-writer)
+        readonly HashSet<int> _genMilestonesHit = new HashSet<int>();  // scan-owned: tracks which gen-N milestones have been announced
 
         // Analytics gate + epoch clock (design §14.6, M5). AnalyticsWanted is set by the screen on open/close.
         // When false, the hot-loop death enqueue costs nothing. AnalyticsEpoch ticks up each sample edge;
@@ -1465,6 +1469,78 @@ namespace ProceduralWorld.Life
 
             // build the morph->function map from live FarTick fields (M2; no hardcoded coefficients)
             BuildMorphFunction();
+
+            // --- Event detectors (M4 single-writer): spike/crash/milestone/emerge/extinct ---
+            // All writers live HERE (the 0.5s scan edge), not in Log() (8s timer).
+            // prevPop/prevD/prevR/knownGenera are read+written exclusively in ScanPopulation.
+            int curPop = _snap.pop;
+            int curD   = _snap.drifters;
+            int curR   = _snap.rifters;
+
+            // Population spike and crash
+            if (prevPop >= 0)
+            {
+                if (curPop >= prevPop * 1.5f && curPop > 200)
+                    EmitLog(LogKind.Bloom,  1, $"population bloom: {prevPop} → {curPop}");
+                else if (prevPop > 100 && curPop <= prevPop * 0.6f)
+                    EmitLog(LogKind.Crash,  3, $"population crash: {prevPop} → {curPop}");
+            }
+
+            // Guild extinction (drifters / rifters) -- once only per extinction event
+            if (prevD > 0 && curD == 0) EmitLog(LogKind.Extinct, 3, "the surface drifters are extinct");
+            if (prevR > 0 && curR == 0) EmitLog(LogKind.Extinct, 3, "the vent rifters are extinct");
+
+            // Genus emerge / extinct from the fresh CensusCached (single-writer, M4)
+            if (CensusCached != null)
+            {
+                var genera = new HashSet<string>();
+                foreach (var sp in CensusCached) genera.Add(sp.genus);
+                if (knownGenera != null)
+                {
+                    foreach (var g2 in genera)      if (!knownGenera.Contains(g2)) EmitLog(LogKind.Emerge,  1, $"{g2} has emerged");
+                    foreach (var g2 in knownGenera) if (!genera.Contains(g2))      EmitLog(LogKind.Extinct, 3, $"{g2} has died out");
+                }
+                knownGenera = genera;
+            }
+
+            // First-predator milestone (once; fired when the apex-hunter Notable is first set)
+            if (_notables != null && _notables[(int)Notable.FirstPredator].score <= 0f &&
+                _outliers != null && _outliers[(int)OutDim.Carnivory].carnivory > 0.3f)
+            {
+                Ent fpBest = null; float fpMax = 0f;
+                for (int i = 0; i < pop.Count; i++)
+                    if (pop[i].carnivory > fpMax) { fpMax = pop[i].carnivory; fpBest = pop[i]; }
+                if (fpBest != null && fpMax > 0.3f)
+                {
+                    _notables[(int)Notable.FirstPredator].score      = fpMax;
+                    _notables[(int)Notable.FirstPredator].recordedAt = Time.time;
+                    SnapInto(ref _notables[(int)Notable.FirstPredator].snap, fpBest);
+                    string fpWhy = BuildNotableWhy(Notable.FirstPredator, fpBest, fpMax);
+                    _notables[(int)Notable.FirstPredator].why = fpWhy;
+                    NotableEpoch++;
+                    EmitLog(LogKind.Milestone, 2, fpWhy, linkId: fpBest.id);
+                }
+            }
+
+            // Gen-N milestones (10 / 25 / 50 / 100 / 250 / 500 / 1000) fired once each
+            if (_outliers != null && _outliers[(int)OutDim.Generation].gen > 0)
+            {
+                int topGen = _outliers[(int)OutDim.Generation].gen;
+                int[] milestones = { 10, 25, 50, 100, 250, 500, 1000 };
+                foreach (int ms in milestones)
+                {
+                    if (topGen >= ms && !_genMilestonesHit.Contains(ms))
+                    {
+                        _genMilestonesHit.Add(ms);
+                        EmitLog(LogKind.Milestone, 2, $"generation {ms} reached (top gen {topGen})");
+                    }
+                }
+            }
+
+            // Update scan-owned prev counters
+            prevPop = curPop;
+            prevD   = curD;
+            prevR   = curR;
         }
 
         // MorphLink: one row of the morph->function map. All values interpolated from live public dials
@@ -1743,17 +1819,9 @@ namespace ProceduralWorld.Life
                 if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[5, k] = Mathf.Lerp(T_niche[5, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
             }
 
-            var genera = new HashSet<string>();
-            foreach (var sp in Census()) genera.Add(sp.genus);
-            if (knownGenera != null)
-            {
-                foreach (var g in genera) if (!knownGenera.Contains(g)) Emit($"{g} has emerged", 1);
-                foreach (var g in knownGenera) if (!genera.Contains(g)) Emit($"{g} has died out", 3);
-            }
-            knownGenera = genera;
-            if (prevD > 0 && d.Count == 0) Emit("the surface drifters are extinct", 3);
-            if (prevR > 0 && r.Count == 0) Emit("the vent rifters are extinct", 3);
-            prevD = d.Count; prevR = r.Count;
+            // Genus emerge/extinct, guild extinction, and prevD/prevR/prevPop are now handled exclusively
+            // by ScanPopulation (the 0.5s scan edge, M4 single-writer). Log() no longer writes any of these
+            // so they cannot double-emit. The [LIFE]/[PLANT]/[METRICS] console lines above are kept.
         }
 
         float[] AvgEff(List<Ent> list)
