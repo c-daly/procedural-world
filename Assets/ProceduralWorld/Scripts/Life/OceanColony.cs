@@ -572,7 +572,7 @@ namespace ProceduralWorld.Life
                     preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
-                float invest = c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro] + c.eff[F_Detritus];
+                float invest = InvestSum(c.eff);
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
@@ -782,7 +782,7 @@ namespace ProceduralWorld.Life
             string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
             string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
             var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Met] + c.eff[F_Feed] + c.eff[F_Loco] + c.eff[F_Crack] + c.eff[F_Detox] + c.eff[F_Press] + c.eff[F_Sense] + c.eff[F_Photo] + c.eff[F_Chemo] + c.eff[F_Baro] + c.eff[F_Smell] + c.eff[F_Lateral] + c.eff[F_Electro] + c.eff[F_Detritus]) : 0f;
+            float invAvg = pop.Count > 0 ? pop.Average(c => InvestSum(c.eff)) : 0f;
             float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
             float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
             float carnAvg = pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f, carnMax = pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
@@ -957,7 +957,7 @@ namespace ProceduralWorld.Life
             return false;
         }
         public float[] AvgEffAll() => AvgEff(pop);
-        public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) for (int i = 0; i < F_Count; i++) s += c.eff[i]; return s / pop.Count; } }
+        public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) s += InvestSum(c.eff); return s / pop.Count; } }
 
         // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance.
         public class Species

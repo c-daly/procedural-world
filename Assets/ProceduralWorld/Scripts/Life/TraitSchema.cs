@@ -23,6 +23,15 @@ namespace ProceduralWorld.Life
             return 0;
         }
 
+        // Total trait investment = sum of all F_Count eff slots (drives upkeep). One definition so a new
+        // trait is automatically taxed.
+        public static float InvestSum(float[] eff)
+        {
+            float s = 0f;
+            for (int i = 0; i < F_Count; i++) s += eff[i];
+            return s;
+        }
+
         static TraitSchema()
         {
             if (Names.Length != F_Count)
