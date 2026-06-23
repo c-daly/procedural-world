@@ -81,6 +81,22 @@ namespace ProceduralWorld.Life
         public float huntAgility = 0f;     // A4: hunt-acuity bonus for streamlined predators
         public float reachFromSpeed = 0f;  // A1: opt-in speed-to-probe-radius coupling (default 0 = step-length only)
 
+        [Header("Form selection")]
+        public float formSelectionStrength = 0f;   // Leg B: 0 = identity (byte-identical); ramp in Task 14
+        public float sigma = 0.5f;                  // morpho-distance scale for Gaussian fit (exp(-misfit/sigma))
+        public float nicheMeanBlend = 0.1f;         // weak blend of T_niche toward survivor mean (fix H1 -- small keeps exogenous anchor dominant)
+        public float nicheRecoveryFloor = 30f;      // don't apply formFit while a niche has fewer creatures than this (fix H2)
+
+        // Leg B state: running accumulators reset each Log() tick; refreshed means + niche optima
+        float meanRawFit = 1f;          // population mean of raw_i (Gaussian fitness); initialized 1 so formFit=1 before first refresh
+        int[] nichePop;                 // count per trophy guild (size 3: photo/chemo/detritus)
+        // T_niche[troph*2 + carnBand, component]: morphospace optimum per (trophy, carn/herb) x 4-component FormVec
+        // Exogenous anchors (fix H1): photic=broad/low-fineness, vent=compact/dense, detritus=slender/mid, hunter=streamlined
+        float[,] T_niche;              // [6 niches, 4 components]: niche optima in FormVec space
+        // PASS-2 accumulators for meanRawFit (reset in Log())
+        double rawFitSum;
+        int rawFitCount;
+
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
         // F_*/F_Count defined in TraitSchema (using static above); bare names resolve there.
@@ -142,6 +158,23 @@ namespace ProceduralWorld.Life
             marineSnow = new MarineSnowField(sampler.Settings.worldSize, 256);
             preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
             grazeClaim = new float[plankton.Cells]; snowClaim = new float[plankton.Cells];
+            // Leg B: allocate niche-optima state (Task 13)
+            nichePop = new int[3];   // 3 trophy guilds: 0=photo, 1=chemo, 2=detritus
+            T_niche  = new float[6, 4];   // 6 niches (troph 0-2 × carnBand 0-1), 4-component FormVec {fineness, bulk/area, propArea, asymmetry}
+            // Exogenous anchors (fix H1): fixed morphospace targets per niche (do NOT move with the population).
+            // FormVec = { fineness, bulk/area, propArea, asymmetry }
+            // Photic herbivore (troph=0, carnBand=0): broad/flat, low fineness, low propArea (filter feeder)
+            T_niche[0, 0] = 2.0f; T_niche[0, 1] = 0.3f; T_niche[0, 2] = 0.05f; T_niche[0, 3] = 0.1f;
+            // Photic predator / pelagic hunter (troph=0, carnBand=1): streamlined, high fineness, high propArea, low asymmetry
+            T_niche[1, 0] = 6.0f; T_niche[1, 1] = 0.5f; T_niche[1, 2] = 0.35f; T_niche[1, 3] = 0.05f;
+            // Vent rifter herbivore (troph=1, carnBand=0): compact, dense, broad body, sessile (low propArea)
+            T_niche[2, 0] = 2.5f; T_niche[2, 1] = 0.8f; T_niche[2, 2] = 0.05f; T_niche[2, 3] = 0.15f;
+            // Vent rifter carnivore (troph=1, carnBand=1): slightly more streamlined, still dense
+            T_niche[3, 0] = 3.5f; T_niche[3, 1] = 0.7f; T_niche[3, 2] = 0.15f; T_niche[3, 3] = 0.1f;
+            // Detritus cruiser herbivore (troph=2, carnBand=0): slender, neutral, mid propArea
+            T_niche[4, 0] = 4.5f; T_niche[4, 1] = 0.4f; T_niche[4, 2] = 0.15f; T_niche[4, 3] = 0.1f;
+            // Detritus cruiser carnivore (troph=2, carnBand=1): more streamlined, higher propArea
+            T_niche[5, 0] = 5.5f; T_niche[5, 1] = 0.45f; T_niche[5, 2] = 0.25f; T_niche[5, 3] = 0.05f;
             BuildHaze();
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
@@ -263,6 +296,25 @@ namespace ProceduralWorld.Life
         // Streamline multiplier: slender bodies (high fineness) cruise faster; stubby ones pay drag.
         // Maps fineness [1.5, 8] → [0.7, 1.3]. Used by ResetEnt to set e.agility at birth.
         float StreamlineOf(Morpho m) => Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, m.fineness));
+
+        // Leg B (Task 13): inline morpho-distance from Ent to a T_niche row (allocation-free hot path).
+        // FormVec = { fineness, bulk/area, propArea, asymmetry }; equal weights (design §6 default).
+        float MorphoDistance(Ent c, int nicheRow)
+        {
+            float d0 = c.fineness              - T_niche[nicheRow, 0];
+            float d1 = c.bulk / Mathf.Max(c.area, 1e-3f) - T_niche[nicheRow, 1];
+            float d2 = c.propArea              - T_niche[nicheRow, 2];
+            float d3 = c.asymmetry             - T_niche[nicheRow, 3];
+            return Mathf.Sqrt(d0*d0 + d1*d1 + d2*d2 + d3*d3);
+        }
+
+        // FormVec for a creature: used only in the Log() slow-timer survivor-mean blend (allocates once per creature per 8s, not per tick).
+        static float[] FormVec(Ent c) => new float[] {
+            c.fineness,
+            c.bulk / Mathf.Max(c.area, 1e-3f),
+            c.propArea,
+            c.asymmetry
+        };
 
         // Marine snow rains down each column from ALL its plant bands' senescence. Collapse the per-cell-band
         // plankton Loss into a per-column array (MarineSnowField is a 2D column field aligned to plankton's grid).
@@ -778,11 +830,27 @@ namespace ProceduralWorld.Life
 
                 // density-dependent: reproduction chance falls to 0 as pop -> carryingCap, so births can't outrun the cap however weak predation is (route-independent brake)
                 // kBlend=0 → flat (today's behavior); kBlend=1 → pure-energetic (no density brake beyond hard maxCount ceiling)
-                if (c.energy >= reproEnergy && pop.Count < maxCount)
+                // Leg B (Task 13): accumulate raw fitness for meanRawFit BEFORE the energy/maxCount gate,
+                // so every living creature contributes (not just those with energy to reproduce).
+                // raw_i accumulation runs at strength=0 but feeds only meanRawFit (→ formFit=1 at strength=0 → no effect).
                 {
-                    float flat = Mathf.Clamp01(1f - pop.Count / carryingCap);
-                    float chance = Mathf.Lerp(flat, 1f, kBlend);
-                    if (rng.NextDouble() < chance) Reproduce(c);
+                    int troph13 = TrophyOf(c);
+                    int carnBand13 = c.carnivory > 0.5f ? 1 : 0;
+                    int nicheRow13 = troph13 * 2 + carnBand13;
+                    float misfit13 = MorphoDistance(c, nicheRow13);
+                    float raw_i13 = Mathf.Exp(-misfit13 / Mathf.Max(sigma, 1e-3f));
+                    rawFitSum += raw_i13; rawFitCount++;
+                    if (c.energy >= reproEnergy && pop.Count < maxCount)
+                    {
+                        float flat = Mathf.Clamp01(1f - pop.Count / carryingCap);
+                        // formFit: mean-normalized Gaussian niche fitness, clamped and lerped by strength.
+                        // At strength=0: Lerp(1, *, 0) = 1 → chance is EXACTLY Lerp(flat,1,kBlend) → byte-identical to Task-4 gate.
+                        float formFit13 = Mathf.Clamp(raw_i13 / Mathf.Max(meanRawFit, 1e-4f), 0.5f, 1.5f);
+                        formFit13 = Mathf.Lerp(1f, formFit13, formSelectionStrength);   // == 1 at strength=0 → IDENTITY
+                        bool floorOK13 = nichePop != null && nichePop[troph13] > nicheRecoveryFloor;
+                        float chance = Mathf.Lerp(flat, 1f, kBlend) * (floorOK13 ? formFit13 : 1f);
+                        if (rng.NextDouble() < chance) Reproduce(c);
+                    }
                 }
             }
         }
@@ -1093,6 +1161,46 @@ namespace ProceduralWorld.Life
                 Emit(m, predDiedSince > 0 ? 2 : 0);
             }
             bornSince = diedSince = predDiedSince = crushDiedSince = ageDiedSince = 0;
+
+            // Leg B (Task 13): refresh meanRawFit + nichePop + T_niche on the slow timer (off the per-frame path).
+            // rawFitSum/rawFitCount were accumulated in PASS 2 over all creatures since the last Log().
+            meanRawFit = rawFitCount > 0 ? (float)(rawFitSum / rawFitCount) : 1f;
+            rawFitSum = 0; rawFitCount = 0;
+            // Refresh nichePop from the live population partition (d/r/sn built above in this same Log() call).
+            if (nichePop != null)
+            {
+                nichePop[0] = dc;       // photo drifters (trophy 0)
+                nichePop[1] = rc;       // chemo rifters (trophy 1)
+                nichePop[2] = sn.Count; // detritivores (trophy 2)
+            }
+            // Blend T_niche toward survivor mean (fix H1: weak blend so the exogenous anchor stays dominant).
+            // survivorMean per niche: recompute FormVec sums from the partitioned lists.
+            if (T_niche != null && nicheMeanBlend > 0f)
+            {
+                // Photic herbivores (row 0) and photic hunters (row 1) from d list
+                var fvAccum = new double[4];
+                int fvCount = 0;
+                foreach (var c in d) if (c.carnivory <= 0.5f) { var fv = FormVec(c); for (int k = 0; k < 4; k++) fvAccum[k] += fv[k]; fvCount++; }
+                if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[0, k] = Mathf.Lerp(T_niche[0, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
+                for (int k = 0; k < 4; k++) fvAccum[k] = 0; fvCount = 0;
+                foreach (var c in d) if (c.carnivory > 0.5f) { var fv = FormVec(c); for (int k = 0; k < 4; k++) fvAccum[k] += fv[k]; fvCount++; }
+                if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[1, k] = Mathf.Lerp(T_niche[1, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
+                // Vent rifters (rows 2-3) from r list
+                for (int k = 0; k < 4; k++) fvAccum[k] = 0; fvCount = 0;
+                foreach (var c in r) if (c.carnivory <= 0.5f) { var fv = FormVec(c); for (int k = 0; k < 4; k++) fvAccum[k] += fv[k]; fvCount++; }
+                if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[2, k] = Mathf.Lerp(T_niche[2, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
+                for (int k = 0; k < 4; k++) fvAccum[k] = 0; fvCount = 0;
+                foreach (var c in r) if (c.carnivory > 0.5f) { var fv = FormVec(c); for (int k = 0; k < 4; k++) fvAccum[k] += fv[k]; fvCount++; }
+                if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[3, k] = Mathf.Lerp(T_niche[3, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
+                // Detritivores (rows 4-5) from sn list
+                for (int k = 0; k < 4; k++) fvAccum[k] = 0; fvCount = 0;
+                foreach (var c in sn) if (c.carnivory <= 0.5f) { var fv = FormVec(c); for (int k = 0; k < 4; k++) fvAccum[k] += fv[k]; fvCount++; }
+                if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[4, k] = Mathf.Lerp(T_niche[4, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
+                for (int k = 0; k < 4; k++) fvAccum[k] = 0; fvCount = 0;
+                foreach (var c in sn) if (c.carnivory > 0.5f) { var fv = FormVec(c); for (int k = 0; k < 4; k++) fvAccum[k] += fv[k]; fvCount++; }
+                if (fvCount > 0) for (int k = 0; k < 4; k++) T_niche[5, k] = Mathf.Lerp(T_niche[5, k], (float)(fvAccum[k] / fvCount), nicheMeanBlend);
+            }
+
             var genera = new HashSet<string>();
             foreach (var sp in Census()) genera.Add(sp.genus);
             if (knownGenera != null)
