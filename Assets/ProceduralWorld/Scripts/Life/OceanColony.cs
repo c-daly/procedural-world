@@ -565,8 +565,17 @@ namespace ProceduralWorld.Life
                     float grazeable = Mathf.Max(0f, dens - planktonRefuge);   // can't graze below the refuge -> plankton always recovers -> no crash
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                plankton.ToughAt(c.pos.x, c.pos.z, pband), plankton.ToxicAt(c.pos.x, c.pos.z, pband));
-                    c.energy += grazeRate * grazeable * palat * photo * fe * feedArea * herb * dt;
-                    plankton.Deplete(c.pos.x, c.pos.z, pband, grazeImpact * grazeable * palat * photo * feedArea * herb * dt);
+                    float stockGain = grazeRate * grazeable * palat * photo * fe * feedArea * herb * dt;
+                    // FLUX path: split this tick's regrowth ~1/N; lone grazer -> share~1 (founder floor via max(claim,w))
+                    int pcell = plankton.CellOf(c.pos.x, c.pos.z);
+                    float pw = photo * feedArea * herb;
+                    float pshare = pw / Mathf.Max(grazeClaim != null ? grazeClaim[pcell] : pw, pw);
+                    float pflux = plankton.GrowthAt(c.pos.x, c.pos.z, pband);
+                    float fluxGain = grazeRate * productivityScale * pflux * pshare * palat * fe * dt;
+                    c.energy += Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * dt;
+                    float fluxDep  = grazeImpact * pflux * pshare * palat * dt;
+                    plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
                 // CHEMOSYNTHETIC base -- graze the standing vent bacteria mat (a depletable producer the vent
                 // regrows), gated by chemotrophy. The mat evolves armor + toxin too, so rifters need crack/detox.
@@ -588,8 +597,16 @@ namespace ProceduralWorld.Life
                     float snow = marineSnow.ConcentrationAt(c.pos.x, c.pos.z);
                     float dark = Mathf.Clamp01((seaY - c.pos.y) / lightDepth);   // 0 surface .. 1 in the dark
                     float gate = 0.25f + 0.75f * dark;
-                    c.energy += snowGrazeRate * snow * gate * detr * fe * feedArea * herb * dt;
-                    marineSnow.Deplete(c.pos.x, c.pos.z, snowImpact * snow * gate * detr * feedArea * herb * dt);
+                    float stockGain = snowGrazeRate * snow * gate * detr * fe * feedArea * herb * dt;
+                    // FLUX path: split snow stock ~1/N by claim; lone grazer -> sshare~1 (founder floor via max(claim,sw))
+                    int scell = plankton.CellOf(c.pos.x, c.pos.z);
+                    float sw = detr * feedArea * herb;
+                    float sshare = sw / Mathf.Max(snowClaim != null ? snowClaim[scell] : sw, sw);
+                    float fluxGain = snowGrazeRate * productivityScale * snow * gate * sshare * fe * dt;
+                    c.energy += Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    float stockDep = snowImpact * snow * gate * detr * feedArea * herb * dt;
+                    float fluxDep  = snowImpact * snow * gate * sshare * dt;
+                    marineSnow.Deplete(c.pos.x, c.pos.z, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
 
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
