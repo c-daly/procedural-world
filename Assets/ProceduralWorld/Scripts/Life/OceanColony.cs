@@ -128,6 +128,7 @@ namespace ProceduralWorld.Life
             public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
             // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
             public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
+            public int plan = -1;   // Leg C bauplan code (0..26); -1 = unbinned/founder until bins are valid
         }
         readonly List<Ent> pop = new List<Ent>();
         // audit #15: pools to cut per-birth GC. Dead Ent records and eff[] arrays are returned here on
@@ -280,6 +281,7 @@ namespace ProceduralWorld.Life
             e.speed = Mathf.Lerp(rawSpeed, Mathf.Clamp(rawSpeed, speedFloor, speedCeil), swimGain01); // clamp RAMPS in; at swimGain=0 e.speed == rawSpeed UNCLAMPED
             e.intakeThisTick = 0f;
             e.burnThisTick   = 0f;
+            e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
         }
 
         Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f)
