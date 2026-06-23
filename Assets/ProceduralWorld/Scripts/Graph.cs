@@ -41,6 +41,20 @@ namespace ProceduralWorld
             tex.SetPixels32(px); tex.Apply();
         }
 
+        // Inverts Render's x-map to read a value under a mouse position (H4 graph hover, Phase 3).
+        // cnt==0 -> false (nothing drawn yet). cnt==1 -> the single sample for any x (guards NaN at first open).
+        // drawnTexRect is the GUI-space Rect where the texture was drawn (not the full graph rect).
+        public static bool ValueAt(Rect drawnTexRect, Series s, Vector2 mouse, out float v, out int sampleAgo)
+        {
+            v = 0f; sampleAgo = 0;
+            if (s == null || s.cnt == 0) return false;
+            if (s.cnt == 1) { v = s.buf[(s.head - 1 + N) % N]; sampleAgo = 0; return true; }
+            float fx = Mathf.Clamp01((mouse.x - drawnTexRect.x) / Mathf.Max(drawnTexRect.width, 1e-3f));
+            int k = Mathf.Clamp(Mathf.RoundToInt(fx * (s.cnt - 1)), 0, s.cnt - 1);
+            int idx = (s.head - s.cnt + k + N * 2) % N;
+            v = s.buf[idx]; sampleAgo = s.cnt - 1 - k; return true;
+        }
+
         // Draw a titled graph filling Rect r. The label style supplies the font.
         public static void Draw(Rect r, Texture2D tex, GUIStyle label, string title)
         {
