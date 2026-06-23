@@ -20,6 +20,7 @@ namespace ProceduralWorld.Life
 
         [Header("Energy economy")]
         public float startEnergy = 6f, reproEnergy = 13f;
+        public float carryingCap = 3000f;   // density-dependent reproduction brake: reproduction chance falls to 0 as pop -> carryingCap, so births can't run to maxCount no matter how weak/escaped predation is (route-independent fix for the population explosion). maxCount stays the hard safety ceiling.
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
 
         [Header("Drifters (plankton grazers)")]
@@ -202,8 +203,28 @@ namespace ProceduralWorld.Life
                 return;
             }
             FarTick(dt);
+            SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             logTimer += dt;
             if (logTimer >= 8f) { logTimer = 0f; Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
+        }
+
+        // Birth-rate watch: each interval, report births/sec (overall + by child energy base) and WARN on a sudden
+        // spike (>= birthSpikeFactor x the previous interval, above birthSpikeFloor). Cheap: plain counters, one log/s.
+        void SampleBirthRate(float dt)
+        {
+            birthRateTimer += dt;
+            if (birthRateTimer < birthRateInterval) return;
+            float secs = birthRateTimer; birthRateTimer = 0f;
+            float rate = (bornPhotoI + bornChemoI + bornDetrI) / secs;
+            float ph = bornPhotoI / secs, ve = bornChemoI / secs, sn = bornDetrI / secs;
+            if (birthRateLog) Debug.Log($"[BIRTHS] {rate:F0}/s  photic {ph:F0} vent {ve:F0} snow {sn:F0}  | pop {pop.Count}");
+            if (prevBirthRate >= 1f && rate >= birthSpikeFloor && rate >= prevBirthRate * birthSpikeFactor)
+            {
+                string g = (bornDetrI >= bornPhotoI && bornDetrI >= bornChemoI) ? "snow-eaters" : (bornChemoI >= bornPhotoI ? "rifters" : "drifters");
+                Debug.LogWarning($"[BIRTHSPIKE] {rate:F0}/s (x{rate / Mathf.Max(prevBirthRate, 1f):F1} jump) driven by {g} | photic {ph:F0}/s vent {ve:F0}/s snow {sn:F0}/s | pop {pop.Count}");
+            }
+            prevBirthRate = rate;
+            bornPhotoI = bornChemoI = bornDetrI = 0;
         }
 
         // Near-field LOD: entities within nearRadius of the camera get a visible body that follows their
@@ -593,7 +614,8 @@ namespace ProceduralWorld.Life
                     if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
-                if (c.energy >= reproEnergy && pop.Count < maxCount) Reproduce(c);
+                // density-dependent: reproduction chance falls to 0 as pop -> carryingCap, so births can't outrun the cap however weak predation is (route-independent brake)
+                if (c.energy >= reproEnergy && pop.Count < maxCount && rng.NextDouble() < Mathf.Clamp01(1f - pop.Count / carryingCap)) Reproduce(c);
             }
         }
 
@@ -727,6 +749,7 @@ namespace ProceduralWorld.Life
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
             int ct = (ce[F_Chemo] >= ce[F_Photo] && ce[F_Chemo] >= ce[F_Detritus]) ? 1
                    : (ce[F_Detritus] >= ce[F_Photo] && ce[F_Detritus] >= ce[F_Chemo]) ? 2 : 0;   // the CHILD's evolved energy base decides where it belongs
+            if (ct == 1) bornChemoI++; else if (ct == 2) bornDetrI++; else bornPhotoI++;   // birth-rate watch, by child trophy
             bool chemo = ct == 1;   // a chemotroph belongs at a vent (deep); used for the vent-seeking flag
             float pressure = chemo
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.1f : 0f)   // crowded vent -> pioneer leaves to colonize another
@@ -751,6 +774,12 @@ namespace ProceduralWorld.Life
         public readonly List<GEvent> Events = new List<GEvent>();
         int bornSince, diedSince, predDiedSince, crushDiedSince, prevD = -1, prevR = -1;
         int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal;
+        // birth-rate watch (per-interval births by child trophy + sudden-spike alarm)
+        int bornPhotoI, bornChemoI, bornDetrI; float birthRateTimer, prevBirthRate;
+        public float birthRateInterval = 1f;   // sample births/sec this often
+        public float birthSpikeFactor = 3f;    // WARN when the rate jumps >= this x the previous interval...
+        public float birthSpikeFloor = 200f;   // ...and is above this absolute births/s (ignore low-rate noise)
+        public bool birthRateLog = true;        // also emit a steady [BIRTHS] line each interval
         double lifeSum; int lifeCount; readonly int[] lifeHist = new int[12];   // ages bucketed 0..60s (5s/bucket; last = 55s+)
         HashSet<string> knownGenera;
         void Emit(string msg, int cat) { Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0); }
