@@ -81,6 +81,10 @@ namespace ProceduralWorld.Life
             public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
         }
         readonly List<Ent> pop = new List<Ent>();
+        // audit #15: pools to cut per-birth GC. Dead Ent records and eff[] arrays are returned here on
+        // death and reused on birth. ResetEnt() zeroes EVERY field before reuse; id=nextId++ always.
+        readonly Stack<Ent> entPool = new Stack<Ent>();
+        readonly Stack<float[]> effPool = new Stack<float[]>();
         int nextId;
         System.Random rng;
         OceanFood food; WorldSampler sampler; float seaY;
@@ -161,28 +165,58 @@ namespace ProceduralWorld.Life
             return food.Vents[best];
         }
 
-        float[] StarterEff(int trophy) { var e = new float[F_Count]; e[trophy] = 1f; return e; }   // founders born specialized in one energy base
-        float[] VentFounderEff(float press) { var e = new float[F_Count]; e[F_Chemo] = 1f; e[F_Press] = press; return e; }   // born adapted to THIS vent's depth (pressure-both-ways punishes a mismatch)
-        float[] DetrFounderEff(float press) { var e = new float[F_Count]; e[F_Detritus] = 1f; e[F_Press] = press; return e; }   // born adapted to the snow layer's depth
+        // audit #15: founder eff[] also sourced from the pool (pool is empty at colony seed, so these
+        // always allocate fresh on first use; on restart/mid-run they may reuse pooled arrays).
+        float[] StarterEff(int trophy) { var e = effPool.Count > 0 ? effPool.Pop() : new float[F_Count]; System.Array.Clear(e, 0, e.Length); e[trophy] = 1f; return e; }   // founders born specialized in one energy base
+        float[] VentFounderEff(float press) { var e = effPool.Count > 0 ? effPool.Pop() : new float[F_Count]; System.Array.Clear(e, 0, e.Length); e[F_Chemo] = 1f; e[F_Press] = press; return e; }   // born adapted to THIS vent's depth (pressure-both-ways punishes a mismatch)
+        float[] DetrFounderEff(float press) { var e = effPool.Count > 0 ? effPool.Pop() : new float[F_Count]; System.Array.Clear(e, 0, e.Length); e[F_Detritus] = 1f; e[F_Press] = press; return e; }   // born adapted to the snow layer's depth
+
+        // audit #15: reset EVERY Ent field to the values a fresh new Ent() + Add() initializer would produce.
+        // Called on pooled reuse -- a stale field or reused id breaks determinism, so we enumerate ALL fields here.
+        // intakeThisTick/burnThisTick are per-tick scratch overwritten at the top of PASS 2; no reset needed, but
+        // we zero them anyway for safety (the plan notes they're fine dirty, but zeroing costs nothing here).
+        void ResetEnt(Ent e, BodyGenome g, Vector3 at, float energy, bool vent, float[] eff, int gen, float carnivory, int id, Morpho m)
+        {
+            e.id          = id;
+            e.pos         = at;
+            e.energy      = energy;
+            e.genome      = g;
+            e.vent        = vent;
+            e.ventIdx     = -1;
+            e.prox        = 0f;
+            e.mass        = m.mass;
+            e.parts       = g.PartCount();
+            e.eff         = eff;
+            e.gen         = gen;
+            e.area        = m.area;
+            e.carnivory   = carnivory;
+            e.integrity   = 1f;
+            e.density     = m.avgDensity;
+            e.mouth       = m.intake;
+            e.bulk        = m.bulk;
+            e.bornTime    = Time.time;
+            e.speed       = (vent ? riftSpeed : driftSpeed) * (1f + effBenefit * (eff != null ? eff[F_Loco] : 0f));
+            e.intakeThisTick = 0f;
+            e.burnThisTick   = 0f;
+        }
 
         Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f)
         {
             var m = g.Measure();   // single walk for all five morphometric aggregates
-            var e = new Ent
-            {
-                id = nextId++, pos = at, energy = energy, genome = g, vent = vent,
-                mass = m.mass, parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = m.area, carnivory = carnivory, integrity = 1f, density = m.avgDensity, mouth = m.intake, bulk = m.bulk, bornTime = Time.time,
-                // data-tier cruising speed reflects evolved locomotion (varies + evolves); near-field bodies still self-propel via real physics
-                speed = (vent ? riftSpeed : driftSpeed) * (1f + effBenefit * (eff != null ? eff[F_Loco] : 0f))
-            };
+            // audit #15: reuse a pooled Ent if available (full reset below), else allocate fresh.
+            var e = entPool.Count > 0 ? entPool.Pop() : new Ent();
+            float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
+            if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
+            ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
             pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
             return e;
         }
 
         float[] MutateEff(float[] src)
         {
-            var e = (float[])src.Clone();
-            for (int i = 0; i < e.Length; i++) e[i] = Mathf.Max(0f, e[i] + Rand(effMut));
+            // audit #15: reuse a pooled eff[] if available (same length == F_Count), zero it before filling.
+            float[] e = effPool.Count > 0 ? effPool.Pop() : new float[F_Count];
+            for (int i = 0; i < src.Length; i++) e[i] = Mathf.Max(0f, src[i] + Rand(effMut));
             return e;
         }
 
@@ -661,7 +695,7 @@ namespace ProceduralWorld.Life
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
 
-                if (c.energy <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 0); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                if (c.energy <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 0); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PRESSURE IS DANGEROUS BOTH WAYS. Too deep -> the hull is CRUSHED. Too shallow for a
                 // deep-adapted body -> it DECOMPRESSES (gas expands, deep-tuned tissues fail). The body is
@@ -674,7 +708,7 @@ namespace ProceduralWorld.Life
                 float damage = Mathf.Max(0f, crush) + Mathf.Max(0f, decomp);
                 if (damage > 0f) c.integrity -= crushRate * damage * dt;
                 else if (c.integrity < 1f) c.integrity += crushHeal * dt;
-                if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
                 if (predPressure != null)
@@ -687,7 +721,7 @@ namespace ProceduralWorld.Life
                     float defense = 1f + sizeDefense * c.bulk;   // solid bulk armors you; a thin sheet (low bulk) does not
                     float risk = Mathf.Max(0f, others) * predLethality * dt / defense;
                     risk *= 1f - Mathf.Clamp01(lateralEvade * c.eff[F_Lateral]);   // the lateral line feels the strike coming -> you dodge
-                    if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                    if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 // SENESCENCE -- past maturity, a small RISING per-tick death hazard (density-INDEPENDENT turnover;
@@ -697,7 +731,7 @@ namespace ProceduralWorld.Life
                 {
                     float ageOver = (Time.time - c.bornTime) - matureAge;
                     if (ageOver > 0f && rng.NextDouble() < senesceRate * ageOver * dt)
-                    { SinkCorpse(c, 1f); RecordDeath(c, 3); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                    { SinkCorpse(c, 1f); RecordDeath(c, 3); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 // density-dependent: reproduction chance falls to 0 as pop -> carryingCap, so births can't outrun the cap however weak predation is (route-independent brake)
