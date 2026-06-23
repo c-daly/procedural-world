@@ -873,37 +873,116 @@ namespace ProceduralWorld.Life
         void Log()
         {
             if (plankton == null) return;   // skip until fields are ready (resilient to editor domain-reloads)
-            // one pass to partition by trophy (was 3 LINQ Where/ToList scans)
+
+            // single-pass partition + accumulate all per-guild stats in double (audit #14: drop per-stat LINQ)
+            // double sums match Enumerable.Average's internal accumulation precision exactly.
             var d = new List<Ent>(); var r = new List<Ent>(); var sn = new List<Ent>();
-            for (int i = 0; i < pop.Count; i++) { int t = TrophyOf(pop[i]); if (t == 0) d.Add(pop[i]); else if (t == 1) r.Add(pop[i]); else sn.Add(pop[i]); }
-            string ds = d.Count > 0 ? $"D {d.Count,3} e{d.Average(c => c.energy),4:F1} m{d.Average(c => c.mass):F2} p{(float)d.Average(c => c.parts):F1}" : "D   0 (extinct)";
-            string rs = r.Count > 0 ? $"R {r.Count,3} e{r.Average(c => c.energy),4:F1} m{r.Average(c => c.mass):F2} p{(float)r.Average(c => c.parts):F1}" : "R   0 (extinct)";
-            var occ = new HashSet<int>(); foreach (var c in r) if (c.ventIdx >= 0) occ.Add(c.ventIdx);
-            float invAvg = pop.Count > 0 ? pop.Average(c => InvestSum(c.eff)) : 0f;
-            float crAvg = d.Count > 0 ? d.Average(c => c.eff[F_Crack]) : 0f, dxAvg = d.Count > 0 ? d.Average(c => c.eff[F_Detox]) : 0f;
-            float rpAvg = r.Count > 0 ? r.Average(c => c.eff[F_Press]) : 0f;
-            float carnAvg = pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f, carnMax = pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
-            float snsAvg = pop.Count > 0 ? pop.Average(c => c.eff[F_Sense]) : 0f;
-            float dPho = d.Count > 0 ? d.Average(c => c.eff[F_Photo]) : 0f, dChm = d.Count > 0 ? d.Average(c => c.eff[F_Chemo]) : 0f;
-            float rPho = r.Count > 0 ? r.Average(c => c.eff[F_Photo]) : 0f, rChm = r.Count > 0 ? r.Average(c => c.eff[F_Chemo]) : 0f;
+            double dESum = 0, dMSum = 0, dPrSum = 0, dCrSum = 0, dDxSum = 0;
+            double dPhoSum = 0, dChmSum = 0, dDenSum = 0, dPlkSum = 0, dCapSum = 0, dCurSum = 0;
+            double dIntakeSum = 0, dBurnSum = 0, dCarnSum = 0;
+            double rESum = 0, rMSum = 0, rPrSum = 0, rPrsSum = 0;
+            double rPhoSum = 0, rChmSum = 0, rDenSum = 0;
+            double rIntakeSum = 0, rBurnSum = 0, rCarnSum = 0;
+            double snIntakeSum = 0, snBurnSum = 0;
+            double popInvSum = 0, popCarnSum = 0, popSnsSum = 0;
+            float popCarnMax = 0f;
+            var occ = new HashSet<int>();
+
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                int t = TrophyOf(c);
+                // population-wide accumulators (all guilds)
+                popInvSum  += InvestSum(c.eff);
+                popCarnSum += c.carnivory;
+                popSnsSum  += c.eff[F_Sense];
+                if (c.carnivory > popCarnMax) popCarnMax = c.carnivory;
+
+                if (t == 0)
+                {
+                    d.Add(c);
+                    dESum   += c.energy;
+                    dMSum   += c.mass;
+                    dPrSum  += c.parts;
+                    dCrSum  += c.eff[F_Crack];
+                    dDxSum  += c.eff[F_Detox];
+                    dPhoSum += c.eff[F_Photo];
+                    dChmSum += c.eff[F_Chemo];
+                    dDenSum += c.density;
+                    dPlkSum += plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y));
+                    dCapSum += plankton.CapAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y));
+                    dCurSum += CurrentVel(c.pos).magnitude;
+                    dIntakeSum += c.intakeThisTick;
+                    dBurnSum   += c.burnThisTick;
+                    dCarnSum   += c.carnivory;
+                }
+                else if (t == 1)
+                {
+                    r.Add(c);
+                    if (c.ventIdx >= 0) occ.Add(c.ventIdx);
+                    rESum   += c.energy;
+                    rMSum   += c.mass;
+                    rPrSum  += c.parts;
+                    rPrsSum += c.eff[F_Press];
+                    rPhoSum += c.eff[F_Photo];
+                    rChmSum += c.eff[F_Chemo];
+                    rDenSum += c.density;
+                    rIntakeSum += c.intakeThisTick;
+                    rBurnSum   += c.burnThisTick;
+                    rCarnSum   += c.carnivory;
+                }
+                else
+                {
+                    sn.Add(c);
+                    snIntakeSum += c.intakeThisTick;
+                    snBurnSum   += c.burnThisTick;
+                }
+            }
+
+            // compute averages (guard empty guilds exactly as old LINQ did: return 0f when count==0)
+            int dc = d.Count, rc = r.Count, pc2 = pop.Count;
+            float dEnergy  = dc > 0 ? (float)(dESum   / dc) : 0f;
+            float dMass    = dc > 0 ? (float)(dMSum   / dc) : 0f;
+            float dParts   = dc > 0 ? (float)(dPrSum  / dc) : 0f;
+            float rEnergy  = rc > 0 ? (float)(rESum   / rc) : 0f;
+            float rMass    = rc > 0 ? (float)(rMSum   / rc) : 0f;
+            float rParts   = rc > 0 ? (float)(rPrSum  / rc) : 0f;
+            float invAvg   = pc2 > 0 ? (float)(popInvSum  / pc2) : 0f;
+            float crAvg    = dc > 0 ? (float)(dCrSum  / dc) : 0f;
+            float dxAvg    = dc > 0 ? (float)(dDxSum  / dc) : 0f;
+            float rpAvg    = rc > 0 ? (float)(rPrsSum / rc) : 0f;
+            float carnAvg  = pc2 > 0 ? (float)(popCarnSum / pc2) : 0f;
+            float carnMax  = popCarnMax;
+            float snsAvg   = pc2 > 0 ? (float)(popSnsSum  / pc2) : 0f;
+            float dPho     = dc > 0 ? (float)(dPhoSum / dc) : 0f;
+            float dChm     = dc > 0 ? (float)(dChmSum / dc) : 0f;
+            float rPho     = rc > 0 ? (float)(rPhoSum / rc) : 0f;
+            float rChm     = rc > 0 ? (float)(rChmSum / rc) : 0f;
+            float dDen     = dc > 0 ? (float)(dDenSum / dc) : 0f;
+            float rDen     = rc > 0 ? (float)(rDenSum / rc) : 0f;
+            float dPlk     = dc > 0 ? (float)(dPlkSum / dc) : 0f;
+            float dCap     = dc > 0 ? (float)(dCapSum / dc) : 0f;
+            float dCur     = dc > 0 ? (float)(dCurSum / dc) : 0f;
+            float dCarnAvg = dc > 0 ? (float)(dCarnSum / dc) : 0f;
+            float rCarnAvg = rc > 0 ? (float)(rCarnSum / rc) : 0f;
+            // [CAP] ratios via single-pass sums (already per-guild float sums — no LINQ needed)
+            float dRatio  = dc > 0 ? (float)(dIntakeSum / Mathf.Max((float)dBurnSum, 1e-4f)) : 0f;
+            float rRatio  = rc > 0 ? (float)(rIntakeSum / Mathf.Max((float)rBurnSum, 1e-4f)) : 0f;
+            float snRatio = sn.Count > 0 ? (float)(snIntakeSum / Mathf.Max((float)snBurnSum, 1e-4f)) : 0f;
+
             float vb = ventMat != null ? ventMat.AvgBiomass() : 0f, vt = ventMat != null ? ventMat.AvgTough() : 0f, vx = ventMat != null ? ventMat.AvgToxic() : 0f;
-            float dDen = d.Count > 0 ? d.Average(c => c.density) : 0f, rDen = r.Count > 0 ? r.Average(c => c.density) : 0f;
-            float dPlk = d.Count > 0 ? (float)d.Average(c => plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) : 0f, dCap = d.Count > 0 ? (float)d.Average(c => plankton.CapAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) : 0f;   // is there food WHERE the drifters are?
-            float dCur = d.Count > 0 ? (float)d.Average(c => CurrentVel(c.pos).magnitude) : 0f;   // avg current the far drifters are now carried by
+            string ds = dc > 0 ? $"D {dc,3} e{dEnergy,4:F1} m{dMass:F2} p{dParts:F1}" : "D   0 (extinct)";
+            string rs = rc > 0 ? $"R {rc,3} e{rEnergy,4:F1} m{rMass:F2} p{rParts:F1}" : "R   0 (extinct)";
             Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             // [CAP] per-guild mean intake/metabolism ratio (equilibrium watch; ~1.0 = at K)
-            float dRatio = 0f, rRatio = 0f, snRatio = 0f;
-            if (d.Count > 0) { float si = 0f, sb = 0f; for (int i = 0; i < d.Count; i++) { si += d[i].intakeThisTick; sb += d[i].burnThisTick; } dRatio = si / Mathf.Max(sb, 1e-4f); }
-            if (r.Count > 0) { float si = 0f, sb = 0f; for (int i = 0; i < r.Count; i++) { si += r[i].intakeThisTick; sb += r[i].burnThisTick; } rRatio = si / Mathf.Max(sb, 1e-4f); }
-            if (sn.Count > 0) { float si = 0f, sb = 0f; for (int i = 0; i < sn.Count; i++) { si += sn[i].intakeThisTick; sb += sn[i].burnThisTick; } snRatio = si / Mathf.Max(sb, 1e-4f); }
             Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
             var pc = PlantCensus();
             if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2}"); Debug.Log(psb.ToString()); }
             Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
-            if (d.Count > 0 && r.Count > 0)
+            if (dc > 0 && rc > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
-                float dCarn = d.Average(c => c.carnivory), rCarn = r.Average(c => c.carnivory);
+                float dCarn = dCarnAvg, rCarn = rCarnAvg;
                 Debug.Log($"[NAME] photic ~ {Narrative.Name(de, dCarn)} ({Narrative.Describe(de, false)})  |  vent ~ {Narrative.Name(re, rCarn)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
             }
 
