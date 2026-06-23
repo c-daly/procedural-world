@@ -3,6 +3,7 @@ using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using ProceduralWorld;
+using static ProceduralWorld.Life.TraitSchema;
 
 namespace ProceduralWorld.Life
 {
@@ -54,7 +55,7 @@ namespace ProceduralWorld.Life
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
-        const int F_Met = 0, F_Feed = 1, F_Loco = 2, F_Crack = 3, F_Detox = 4, F_Press = 5, F_Sense = 6, F_Photo = 7, F_Chemo = 8, F_Baro = 9, F_Smell = 10, F_Lateral = 11, F_Electro = 12, F_Detritus = 13, F_Count = 14;
+        // F_*/F_Count defined in TraitSchema (using static above); bare names resolve there.
         // F_Sense doubles as VISION (light-gated). The dark modalities: F_Smell (chemo, dark-ok, long), F_Lateral
         // (mechano, short omni), F_Electro (very short, pinpoint). Perception() = the best your conditions allow.
 

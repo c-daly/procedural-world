@@ -1,0 +1,23 @@
+namespace ProceduralWorld.Life
+{
+    // Single source of truth for the creature trait-vector indices + names. F_Count must equal the
+    // eff[] length used everywhere; the static assert below makes a silent renumber a compile/boot error.
+    public static class TraitSchema
+    {
+        public const int F_Met=0, F_Feed=1, F_Loco=2, F_Crack=3, F_Detox=4, F_Press=5, F_Sense=6,
+                         F_Photo=7, F_Chemo=8, F_Baro=9, F_Smell=10, F_Lateral=11, F_Electro=12,
+                         F_Detritus=13, F_Count=14;
+
+        // Length MUST equal F_Count (one name per slot). Order matches the F_* indices above.
+        public static readonly string[] Names = {
+            "metabolism","feeding","locomotion","jaws","detox","pressure","senses",
+            "photosynthesis","chemosynthesis","baroreception","smell","lateral line","electroreception","detritus"
+        };
+
+        static TraitSchema()
+        {
+            if (Names.Length != F_Count)
+                throw new System.Exception($"[TraitSchema] Names.Length {Names.Length} != F_Count {F_Count}");
+        }
+    }
+}
