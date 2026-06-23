@@ -127,6 +127,7 @@ namespace ProceduralWorld.Life
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
             public BodyGenome genome; public bool vent; public int ventIdx; public float prox; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
             public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
+            public int births;   // analytics counter: how many offspring this individual has produced (never read by selection)
             // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
             public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
             public int plan = -1;   // Leg C bauplan code (0..26); -1 = unbinned/founder until bins are valid
@@ -283,6 +284,7 @@ namespace ProceduralWorld.Life
             e.speed = Mathf.Lerp(rawSpeed, Mathf.Clamp(rawSpeed, speedFloor, speedCeil), swimGain01); // clamp RAMPS in; at swimGain=0 e.speed == rawSpeed UNCLAMPED
             e.intakeThisTick = 0f;
             e.burnThisTick   = 0f;
+            e.births         = 0;   // G7: analytics counter reset on pooled reuse so reused Ent starts clean
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
         }
 
@@ -1041,6 +1043,7 @@ namespace ProceduralWorld.Life
         void Reproduce(Ent c)
         {
             c.energy *= 0.5f;
+            c.births++;   // analytics: count offspring produced (never read by selection math)
             bornSince++; bornTotal++;
             var child = c.genome.Mutate(rng, mutationRate);
             float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
