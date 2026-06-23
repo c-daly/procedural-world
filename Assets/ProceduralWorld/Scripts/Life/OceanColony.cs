@@ -67,6 +67,15 @@ namespace ProceduralWorld.Life
         public float matureAge = 30f;    // seconds before the rising-hazard death clock starts
         public float senesceRate = 0f;   // rising per-tick death hazard slope (0 = disabled, byte-identical to pre-change)
 
+        [Header("Form")]
+        public float swimGain = 0f;       // ramp from 0; 0 == today's abstract speed exactly (byte-identical)
+        public float swimBias = 1f;       // swimProxy scale at swimGain=1 (bias so swimProxy≈1 at neutral form is neutral)
+        public float speedFloor = 0.8f;   // anti-collapse floor (preserves commit 93a4144); RAMPS IN with swimGain
+        public float speedCeil = 2.8f;    // speed ceiling; RAMPS IN with swimGain (no clamp at swimGain=0)
+        public float agilK = 0.5f;        // compactness contribution to agility
+        public float swimGainMax = 1f;    // ramp denominator; swimGain01 = clamp01(swimGain / swimGainMax)
+        public float massAgilK = 0.15f;   // mass (inertia) penalty on agility: heavier bodies turn slower
+
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
         // F_*/F_Count defined in TraitSchema (using static above); bare names resolve there.
@@ -79,6 +88,8 @@ namespace ProceduralWorld.Life
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
             public BodyGenome genome; public bool vent; public int ventIdx; public float prox; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
             public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
+            // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
+            public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
         }
         readonly List<Ent> pop = new List<Ent>();
         // audit #15: pools to cut per-birth GC. Dead Ent records and eff[] arrays are returned here on
@@ -195,7 +206,23 @@ namespace ProceduralWorld.Life
             e.mouth       = m.intake;
             e.bulk        = m.bulk;
             e.bornTime    = Time.time;
-            e.speed       = (vent ? riftSpeed : driftSpeed) * (1f + effBenefit * (eff != null ? eff[F_Loco] : 0f));
+            // Leg A form cache: copy Morpho shape descriptors (Task 11); consumed by FarTick form-fitness terms (Tasks 12+)
+            e.fineness    = m.fineness;
+            e.girth       = m.girth;
+            e.propArea    = m.propArea;
+            e.asymmetry   = m.asymmetry;
+            e.compactness = m.compactness;
+            e.swimProxy   = m.swimProxy;
+            // agility: compact + streamlined = agile; heavy = slow to turn (mass ~ inertia)
+            e.agility     = (1f + agilK * m.compactness) * StreamlineOf(m) / (1f + massAgilK * m.mass);
+            // Ramped form-speed: at swimGain=0 → locoCoef=effBenefit, formSpeed=1, clamp disabled
+            // → e.speed == (vent?riftSpeed:driftSpeed)*(1+effBenefit*eff[F_Loco]) == today exactly.
+            float swimGain01 = Mathf.Clamp01(swimGain / Mathf.Max(1e-3f, swimGainMax));
+            float locoCoef   = Mathf.Lerp(effBenefit, 0.5f * effBenefit, swimGain01);             // == effBenefit at swimGain=0 (F_Loco demotion ramps in)
+            float locoEff    = 1f + locoCoef * (eff != null ? eff[F_Loco] : 0f);
+            float formSpeed  = Mathf.Lerp(1f, swimBias + swimGain * e.swimProxy, swimGain01);     // == 1 at swimGain=0
+            float rawSpeed   = (vent ? riftSpeed : driftSpeed) * locoEff * formSpeed;
+            e.speed = Mathf.Lerp(rawSpeed, Mathf.Clamp(rawSpeed, speedFloor, speedCeil), swimGain01); // clamp RAMPS in; at swimGain=0 e.speed == rawSpeed UNCLAMPED
             e.intakeThisTick = 0f;
             e.burnThisTick   = 0f;
         }
@@ -227,6 +254,10 @@ namespace ProceduralWorld.Life
         // crack and detox must be pre-clamped to [0,1] by the caller.
         static float Palatability(float crack, float detox, float tough, float toxic)
             => (1f - tough * (1f - crack)) * (1f - toxic * (1f - detox));
+
+        // Streamline multiplier: slender bodies (high fineness) cruise faster; stubby ones pay drag.
+        // Maps fineness [1.5, 8] → [0.7, 1.3]. Used by ResetEnt to set e.agility at birth.
+        float StreamlineOf(Morpho m) => Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, m.fineness));
 
         // Marine snow rains down each column from ALL its plant bands' senescence. Collapse the per-cell-band
         // plankton Loss into a per-column array (MarineSnowField is a 2D column field aligned to plankton's grid).
