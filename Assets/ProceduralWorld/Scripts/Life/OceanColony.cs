@@ -75,6 +75,11 @@ namespace ProceduralWorld.Life
         public float agilK = 0.5f;        // compactness contribution to agility
         public float swimGainMax = 1f;    // ramp denominator; swimGain01 = clamp01(swimGain / swimGainMax)
         public float massAgilK = 0.15f;   // mass (inertia) penalty on agility: heavier bodies turn slower
+        // Leg A FarTick form-fitness dials (Task 12). ALL default to 0 = identity (byte-identical to pre-Task-12 behavior).
+        public float swimCostK = 0f;       // A2: niche-gated propulsion drag-tax multiplier (sessile guilds gated to ≈0)
+        public float escapeAgility = 0f;   // A3: agile-escape factor; multiplies (1+sizeDefense*bulk) -- armored OR fast
+        public float huntAgility = 0f;     // A4: hunt-acuity bonus for streamlined predators
+        public float reachFromSpeed = 0f;  // A1: opt-in speed-to-probe-radius coupling (default 0 = step-length only)
 
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
@@ -608,7 +613,7 @@ namespace ProceduralWorld.Life
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);
                     preyMass[cell] += c.mass;
-                    predPressure[cell] += c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);   // tendency x acuity
+                    predPressure[cell] += c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // tendency x acuity; + A4 agility bonus (huntAgility=0 → identity)
                 }
             }
 
@@ -710,7 +715,8 @@ namespace ProceduralWorld.Life
                 if (c.carnivory > 0.01f && preyMass != null)
                 {
                     float avail = preyMass[cCell];   // cCell/cAcuity cached post-Move (audit #13)
-                    float bite = cAcuity * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
+                    float huntStr = cAcuity + huntAgility * c.agility;   // A4: agile predators hunt better (huntAgility=0 → huntStr==cAcuity, identity)
+                    float bite = huntStr * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
                     c.energy += bite;
                     c.intakeThisTick += bite;
                     preyMass[cCell] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
@@ -721,7 +727,10 @@ namespace ProceduralWorld.Life
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
                 float carnCost = 1f + carnUpkeep * c.carnivory;   // trait-arch law: every capability costs upkeep -> apex predation must pay its way
-                float burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dt;
+                // A2 niche-gated drag-tax: propulsive fins cost upkeep only for niches that actively use them.
+                // swimCostK=0 → dragTax=1 → byte-identical to pre-Task-12 burn. (fix C3: sessile guilds gate≈0.)
+                float dragTax = 1f + swimCostK * SessileGate(c) * c.propArea * c.genome.swimFreq / Mathf.Max(c.mass, 0.2f);
+                float burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * dt;
                 c.burnThisTick = burn;
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
@@ -749,7 +758,9 @@ namespace ProceduralWorld.Life
                     // (a predator can still take larger prey under heavy pressure, but rarely) and the lateral line
                     // lets you feel the strike and dodge -> predators concentrate on the poorly-defended (small,
                     // senseless), and same-size / same-species predation is uncommon because grown bodies defend well.
-                    float defense = 1f + sizeDefense * c.bulk;   // solid bulk armors you; a thin sheet (low bulk) does not
+                    // A3 two-strategy escape: armored (bulk) OR fast (agile) -- both are viable body plans.
+                    // escapeAgility=0 → (1+0*agility)=1 → factor collapses → byte-identical to pre-Task-12 defense.
+                    float defense = (1f + sizeDefense * c.bulk) * (1f + escapeAgility * c.agility);   // size defense × agility escape (escapeAgility=0 → identity)
                     float risk = Mathf.Max(0f, others) * predLethality * dt / defense;
                     risk *= 1f - Mathf.Clamp01(lateralEvade * c.eff[F_Lateral]);   // the lateral line feels the strike coming -> you dodge
                     if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
@@ -802,7 +813,8 @@ namespace ProceduralWorld.Life
                 return d.sqrMagnitude > 1e-4f ? d.normalized : Vector3.zero;
             }
             Vector3 p = c.pos;
-            float probe = 35f + 60f * Mathf.Clamp01(Perception(c));
+            // A1 probe-reach: opt-in speed coupling to foraging radius (reachFromSpeed=0 → +0 → identity, fix M2).
+            float probe = 35f + 60f * Mathf.Clamp01(Perception(c)) + reachFromSpeed * (c.speed - 1f);
             bool hunt = c.carnivory > 0.5f;
             int mode = hunt ? 1 : (troph == 2 ? 2 : 0);   // 0 plankton, 1 prey, 2 snow -- branch, no per-call delegate allocation
             int sband = plankton.BandOf(seaY - p.y);
@@ -831,6 +843,26 @@ namespace ProceduralWorld.Life
         // The dominant energy base: 0 photo (sunlit plankton), 1 chemo (vent mat), 2 detritus (marine snow).
         int TrophyOf(Ent c) => TraitSchema.TrophyOf(c.eff);
 
+        // A2 (Task 12): how much this creature's niche RELIES on active propulsion (fix C3: niche-gated drag-tax).
+        // Returns ≈1 for pelagic hunters (full tax), ≈0 for sessile / low-propulsion niches (vent rifters,
+        // detritus cruisers, photic filterers). Prevents "shed all fins → converge" for guilds where locomotion
+        // isn't the fitness axis.  swimCostK=0 makes the caller (1+swimCostK*SessileGate*…) = 1 → byte-identical.
+        float SessileGate(Ent c)
+        {
+            // Sessility rises with herbivory / non-carnivory AND with non-pelagic trophy.
+            // Pelagic hunter (high carnivory, trophy=0/photo niche by location): gate ≈ 1 (full tax).
+            // Vent rifter (trophy=1, chemo):        sessile — pinned to a vent — gate ≈ 0.
+            // Detritus cruiser (trophy=2, detritus): slow drifter — gate ≈ 0.25 (modest tax).
+            // Photic filterer (trophy=0, low carnivory): broad-sheet filter, not a chaser — gate ≈ 0.
+            int troph = TrophyOf(c);
+            float carnPelagic = c.carnivory;   // 0 = pure herbivore, 1 = pure carnivore
+            float sessility;
+            if (troph == 1)       sessility = 0.95f;   // vent rifter: essentially sessile (holds station)
+            else if (troph == 2)  sessility = 0.7f;    // detritus cruiser: slow drift, not an active chaser
+            else                  sessility = Mathf.Lerp(0.8f, 0f, carnPelagic);   // photo: filterer (sessile) → pelagic hunter (active)
+            return Mathf.Clamp01(1f - sessility);
+        }
+
         // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
         void Move(Ent c, float dt)
@@ -843,7 +875,8 @@ namespace ProceduralWorld.Life
             }
             else
             {
-                float probe = 35f + 60f * Mathf.Clamp01(Perception(c));
+                // A1 probe-reach: same opt-in speed coupling as FoodHeading (reachFromSpeed=0 → identity, fix M2).
+                float probe = 35f + 60f * Mathf.Clamp01(Perception(c)) + reachFromSpeed * (c.speed - 1f);
                 Vector3 h = FoodHeading(c);
                 float ty = (troph == 2) ? seaY - detritusDepth : seaY - photicTarget;   // detritivore: the deep snow layer; photo: the lit surface
                 target = new Vector3(c.pos.x + h.x * probe, ty, c.pos.z + h.z * probe);
