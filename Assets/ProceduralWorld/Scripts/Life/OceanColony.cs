@@ -526,6 +526,26 @@ namespace ProceduralWorld.Life
                 }
             }
 
+            // PASS 1c -- shared-flux claims: each grazer's pressure on its plankton cell + snow column,
+            // so feeding can fall ~1/N as a cell fills (emergent carrying capacity). Same grid + same
+            // weight the feed uses (feedArea * herb * eff[F_*]) -- Task 3 will divide by this total.
+            // Uses plankton.CellOf which wraps GridMath.CellOf(...) -- same index as PASS 1b/feed.
+            if (grazeClaim != null)
+            {
+                System.Array.Clear(grazeClaim, 0, grazeClaim.Length);
+                System.Array.Clear(snowClaim, 0, snowClaim.Length);
+                for (int i = 0; i < pop.Count; i++)
+                {
+                    var c = pop[i];
+                    int cell = plankton.CellOf(c.pos.x, c.pos.z);   // same cell index as PASS 1b and PASS 2 feed sites
+                    float herb = 1f - c.carnivory;
+                    float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // same formula as PASS 2 feedArea
+                    float w = feedArea * herb;
+                    if (c.eff[F_Photo] > 0.01f)    grazeClaim[cell] += c.eff[F_Photo] * w;
+                    if (c.eff[F_Detritus] > 0.01f) snowClaim[cell]  += c.eff[F_Detritus] * w;
+                }
+            }
+
             // PASS 2 -- move (toward food) + feed + birth/death
             for (int i = pop.Count - 1; i >= 0; i--)
             {
