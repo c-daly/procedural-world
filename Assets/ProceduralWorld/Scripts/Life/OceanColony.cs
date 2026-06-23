@@ -69,6 +69,7 @@ namespace ProceduralWorld.Life
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
             public BodyGenome genome; public bool vent; public int ventIdx; public float prox; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
+            public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -551,6 +552,7 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (!avatars.ContainsKey(c.id)) Move(c, dt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
+                c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
                 float herb = 1f - c.carnivory;                // carnivores draw less from producers
@@ -572,7 +574,9 @@ namespace ProceduralWorld.Life
                     float pshare = pw / Mathf.Max(grazeClaim != null ? grazeClaim[pcell] : pw, pw);
                     float pflux = plankton.GrowthAt(c.pos.x, c.pos.z, pband);
                     float fluxGain = grazeRate * productivityScale * pflux * pshare * palat * fe * dt;
-                    c.energy += Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    c.energy += photoIntake;
+                    c.intakeThisTick += photoIntake;
                     float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * dt;
                     float fluxDep  = grazeImpact * pflux * pshare * palat * dt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
@@ -586,7 +590,9 @@ namespace ProceduralWorld.Life
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                ventMat.ToughAt(v), ventMat.ToxicAt(v));
                     float share = (c.prox * c.area * chemo) / sumProx[v];   // the mat's yield is SPLIT among its grazers -> smooth density-dependence, no boom-bust
-                    c.energy += ventGrazeRate * B * share * palat * fe * herb * dt;
+                    float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * dt;
+                    c.energy += chemoIntake;
+                    c.intakeThisTick += chemoIntake;
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * dt);
                 }
                 // DETRITAL base -- graze marine snow. It rains everywhere but is the deep's resource: the
@@ -603,7 +609,9 @@ namespace ProceduralWorld.Life
                     float sw = detr * feedArea * herb;
                     float sshare = sw / Mathf.Max(snowClaim != null ? snowClaim[scell] : sw, sw);
                     float fluxGain = snowGrazeRate * productivityScale * snow * gate * sshare * fe * dt;
-                    c.energy += Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    float snowIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    c.energy += snowIntake;
+                    c.intakeThisTick += snowIntake;
                     float stockDep = snowImpact * snow * gate * detr * feedArea * herb * dt;
                     float fluxDep  = snowImpact * snow * gate * sshare * dt;
                     marineSnow.Deplete(c.pos.x, c.pos.z, Mathf.Lerp(stockDep, fluxDep, kBlend));
@@ -617,6 +625,7 @@ namespace ProceduralWorld.Life
                     float avail = preyMass[hc];
                     float bite = hunt * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
                     c.energy += bite;
+                    c.intakeThisTick += bite;
                     preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
@@ -625,7 +634,9 @@ namespace ProceduralWorld.Life
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
                 float carnCost = 1f + carnUpkeep * c.carnivory;   // trait-arch law: every capability costs upkeep -> apex predation must pay its way
-                c.energy -= metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dt;
+                float burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dt;
+                c.burnThisTick = burn;
+                c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
 
                 if (c.energy <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 0); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
@@ -848,6 +859,12 @@ namespace ProceduralWorld.Life
             float dPlk = d.Count > 0 ? (float)d.Average(c => plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) : 0f, dCap = d.Count > 0 ? (float)d.Average(c => plankton.CapAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) : 0f;   // is there food WHERE the drifters are?
             float dCur = d.Count > 0 ? (float)d.Average(c => CurrentVel(c.pos).magnitude) : 0f;   // avg current the far drifters are now carried by
             Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            // [CAP] per-guild mean intake/metabolism ratio (equilibrium watch; ~1.0 = at K)
+            float dRatio = 0f, rRatio = 0f, snRatio = 0f;
+            if (d.Count > 0) { float si = 0f, sb = 0f; for (int i = 0; i < d.Count; i++) { si += d[i].intakeThisTick; sb += d[i].burnThisTick; } dRatio = si / Mathf.Max(sb, 1e-4f); }
+            if (r.Count > 0) { float si = 0f, sb = 0f; for (int i = 0; i < r.Count; i++) { si += r[i].intakeThisTick; sb += r[i].burnThisTick; } rRatio = si / Mathf.Max(sb, 1e-4f); }
+            if (sn.Count > 0) { float si = 0f, sb = 0f; for (int i = 0; i < sn.Count; i++) { si += sn[i].intakeThisTick; sb += sn[i].burnThisTick; } snRatio = si / Mathf.Max(sb, 1e-4f); }
+            Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
             var pc = PlantCensus();
             if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2}"); Debug.Log(psb.ToString()); }
             Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
