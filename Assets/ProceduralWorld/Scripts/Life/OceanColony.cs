@@ -1381,6 +1381,21 @@ namespace ProceduralWorld.Life
             return false;
         }
 
+        // WarpToId: linear scan for a living entity by id; on hit warps and returns true; returns false
+        // if the id is no longer in pop (click-time liveness check, M1). Ent.id is nextId++ -- never reused,
+        // so there is no ABA problem. Reuses WarpToEnt -- no duplicated teleport code.
+        public bool WarpToId(int id)
+        {
+            for (int i = 0; i < pop.Count; i++)
+            {
+                if (pop[i].id != id) continue;
+                WarpToEnt(pop[i]);
+                Debug.Log($"[WARP] -> #{id}");
+                return true;
+            }
+            return false;   // creature is dead or was never in pop; caller greys the row (M1)
+        }
+
         // 3-key warp: matches the form-bearing name the Evolution panel now displays (audit #L4).
         public bool WarpTo(string genus, string species, int plan)
         {
