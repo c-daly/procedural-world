@@ -62,7 +62,7 @@ namespace ProceduralWorld.Life
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
-            public BodyGenome genome; public bool vent; public Vector3 home; public int ventIdx; public float prox; public int shade; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
+            public BodyGenome genome; public bool vent; public int ventIdx; public float prox; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
         }
         readonly List<Ent> pop = new List<Ent>();
         int nextId;
@@ -126,12 +126,12 @@ namespace ProceduralWorld.Life
                 float detrPress = Mathf.Clamp01(detritusDepth / pressDepth);      // and snow-eaters to the snow layer's depth
                 Vector3 photic = new Vector3(v.x, seaY - photicTarget, v.z);
                 for (int i = 0; i < driftPerSite; i++)
-                    Add(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, Vector3.zero, StarterEff(F_Photo));
+                    Add(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, StarterEff(F_Photo));
                 for (int i = 0; i < riftPerSite; i++)
-                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, v, VentFounderEff(ventPress));
+                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, VentFounderEff(ventPress));
                 Vector3 mid = new Vector3(v.x, seaY - detritusDepth, v.z);
                 for (int i = 0; i < detrPerSite; i++)
-                    Add(BodyGenome.Random(rng), mid + new Vector3(Rand(18f), Rand(8f), Rand(18f)), startEnergy, false, Vector3.zero, DetrFounderEff(detrPress));
+                    Add(BodyGenome.Random(rng), mid + new Vector3(Rand(18f), Rand(8f), Rand(18f)), startEnergy, false, DetrFounderEff(detrPress));
             }
             Debug.Log($"[LIFE] seeded {s} founder sites ({driftPerSite} drifters + {riftPerSite} rifters each) across {nv} vents; sea y={seaY:F0}");
         }
@@ -150,11 +150,11 @@ namespace ProceduralWorld.Life
         float[] VentFounderEff(float press) { var e = new float[F_Count]; e[F_Chemo] = 1f; e[F_Press] = press; return e; }   // born adapted to THIS vent's depth (pressure-both-ways punishes a mismatch)
         float[] DetrFounderEff(float press) { var e = new float[F_Count]; e[F_Detritus] = 1f; e[F_Press] = press; return e; }   // born adapted to the snow layer's depth
 
-        Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, Vector3 home, float[] eff = null, int gen = 0, float carnivory = 0f)
+        Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f)
         {
             var e = new Ent
             {
-                id = nextId++, pos = at, energy = energy, genome = g, vent = vent, home = home,
+                id = nextId++, pos = at, energy = energy, genome = g, vent = vent,
                 mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f, density = g.AvgDensity(), mouth = g.IntakeCapacity(), bulk = g.Bulk(), bornTime = Time.time,
                 // data-tier cruising speed reflects evolved locomotion (varies + evolves); near-field bodies still self-propel via real physics
                 speed = (vent ? riftSpeed : driftSpeed) * (1f + effBenefit * (eff != null ? eff[F_Loco] : 0f))
@@ -758,12 +758,12 @@ namespace ProceduralWorld.Life
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
                 if (arriveE > 0.5f)
                 {
-                    if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, dest, ce, c.gen + 1, cv);
-                    else { float dy = (ct == 2) ? seaY - detritusDepth : seaY - photicTarget; Add(child, new Vector3(dest.x + Rand(20f), dy, dest.z + Rand(20f)), arriveE, false, Vector3.zero, ce, c.gen + 1, cv); }
+                    if (chemo) Add(child, dest + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), arriveE, true, ce, c.gen + 1, cv);
+                    else { float dy = (ct == 2) ? seaY - detritusDepth : seaY - photicTarget; Add(child, new Vector3(dest.x + Rand(20f), dy, dest.z + Rand(20f)), arriveE, false, ce, c.gen + 1, cv); }
                 }
                 // else: the pioneer starved on the way
             }
-            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, c.home, ce, c.gen + 1, cv);
+            else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, ce, c.gen + 1, cv);
         }
 
         // --- event stream (the EVENTS tab reads this) ---
