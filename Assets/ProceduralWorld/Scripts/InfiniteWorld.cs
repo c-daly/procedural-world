@@ -56,7 +56,9 @@ namespace ProceduralWorld
         readonly Dictionary<TerrainChunk, Task<TerrainChunk.ChunkData>> computing = new();      // sampling+meshing off-thread
         readonly Queue<KeyValuePair<TerrainChunk, TerrainChunk.ChunkData>> applyQueue = new();   // computed, awaiting main-thread upload
         readonly List<TerrainChunk> finishedTmp = new();
-        readonly Queue<TerrainChunk> colliderQueue = new(); // mesh uploaded, collider assign deferred
+        readonly Dictionary<TerrainChunk, Task> colliderBaking = new();  // off-thread PhysX bakes in flight
+        readonly Queue<TerrainChunk> colliderReadyQueue = new();          // bake done, awaiting main-thread assign
+        readonly List<TerrainChunk> bakeDoneTmp = new();
         Vector2Int lastCoord = new Vector2Int(int.MaxValue, int.MaxValue);
         int radius;
 
@@ -168,7 +170,7 @@ namespace ProceduralWorld
             }
 
             // Upload finished chunks on the main thread (cheap), budgeted so tree scatter stays spread out.
-            // Collider assignment is deferred to the budgeted loop below so mesh cooking is spread across frames.
+            // Collider bake runs off the main thread (Physics.BakeMesh by entity ID); assign is budgeted below.
             int applied = 0;
             while (applyQueue.Count > 0 && applied < chunksBuiltPerFrame)
             {
@@ -179,15 +181,27 @@ namespace ProceduralWorld
                     c.Apply(kv.Value, sampler, true, deferCollider: true);
                     c.SetActive(true);
                     applied++;
-                    colliderQueue.Enqueue(c);
+                    // Kick the PhysX bake off the main thread; entity ID was captured inside Apply.
+                    colliderBaking[c] = c.BakeColliderAsync();
                 }
             }
 
-            // Assign colliders at most collidersBakedPerFrame per frame, spreading the cook cost.
-            int collidersDone = 0;
-            while (colliderQueue.Count > 0 && collidersDone < collidersBakedPerFrame)
+            // Move completed off-thread bakes into the budgeted assign queue.
+            bakeDoneTmp.Clear();
+            foreach (var kv in colliderBaking) if (kv.Value.IsCompleted) bakeDoneTmp.Add(kv.Key);
+            foreach (var c in bakeDoneTmp)
             {
-                TerrainChunk c = colliderQueue.Dequeue();
+                Task t = colliderBaking[c];
+                colliderBaking.Remove(c);
+                if (t.IsFaulted) { Debug.LogException(t.Exception); continue; }
+                colliderReadyQueue.Enqueue(c);
+            }
+
+            // Assign pre-baked colliders on the main thread — cheap because PhysX already cooked them.
+            int collidersDone = 0;
+            while (colliderReadyQueue.Count > 0 && collidersDone < collidersBakedPerFrame)
+            {
+                TerrainChunk c = colliderReadyQueue.Dequeue();
                 if (c.gameObject != null) { c.ApplyCollider(); collidersDone++; }
             }
         }

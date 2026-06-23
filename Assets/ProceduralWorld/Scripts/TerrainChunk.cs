@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -20,6 +21,7 @@ namespace ProceduralWorld
         readonly MeshCollider meshCollider;
         readonly TreeScatter.Mats mats;
         Mesh mesh;
+        UnityEngine.EntityId meshEntityId; // entity ID captured on main thread, used by off-thread bake
         GameObject waterGO;
         MeshFilter waterFilter;
         Mesh waterMesh;
@@ -173,6 +175,13 @@ namespace ProceduralWorld
         }
 
         /// <summary>
+        /// Bake the PhysX collision mesh off the main thread by entity ID.
+        /// Safe to call from a worker thread — only uses the captured <see cref="meshEntityId"/>,
+        /// not any Unity Object reference. Call only after <see cref="Apply"/> has run.
+        /// </summary>
+        public Task BakeColliderAsync() => Task.Run(() => Physics.BakeMesh(meshEntityId, false));
+
+        /// <summary>
         /// Upload computed chunk data to Unity meshes on the main thread.
         /// </summary>
         /// <param name="d">Computed chunk data.</param>
@@ -197,6 +206,7 @@ namespace ProceduralWorld
             mesh.RecalculateBounds();
 
             meshFilter.sharedMesh = mesh;
+            meshEntityId = mesh.GetEntityId(); // capture on main thread before any off-thread bake
 
             if (!deferCollider && meshCollider != null)
                 meshCollider.sharedMesh = mesh; // synchronous path: solid on frame 0
