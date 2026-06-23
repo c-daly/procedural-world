@@ -403,6 +403,7 @@ namespace ProceduralWorld.Life
             }
             FarTick(dt);
             SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
+            SampleAnalytics(dt);   // analytics epoch clock (M5); gated by AnalyticsWanted, phase 2 fills real scan
             logTimer += dt;
             if (logTimer >= 8f) { logTimer = 0f; RecomputeBinQuantiles(); Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
         }
@@ -1090,6 +1091,7 @@ namespace ProceduralWorld.Life
         // the screen reacts to changes so it never needs its own timer.
         public bool AnalyticsWanted { get; set; }
         public int AnalyticsEpoch { get; private set; }
+        float analyticsTimer;
 
         // Death id queue: hot loop enqueues only an int (O(1), gated). DrainNotableDeaths (Phase 4)
         // flips alive flags on the sample edge. Cap at DeathQCap; overflow is caught by WarpToId's false return (M1).
@@ -1123,6 +1125,17 @@ namespace ProceduralWorld.Life
             Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0);
             LogKind k = cat == 1 ? LogKind.Bloom : cat == 2 ? LogKind.Death : cat == 3 ? LogKind.Crash : LogKind.Info;
             EmitLog(k, cat, msg);
+        }
+
+        // Single sample clock (M5, Task 1.6): 0.5s timer, gated by AnalyticsWanted.
+        // Phase 1 body: only bumps AnalyticsEpoch so the screen reacts. Phase 2 fills the real scan.
+        void SampleAnalytics(float dt)
+        {
+            if (!AnalyticsWanted) return;
+            analyticsTimer += dt;
+            if (analyticsTimer < 0.5f) return;
+            analyticsTimer = 0f;
+            AnalyticsEpoch++;
         }
 
         void Log()

@@ -1,20 +1,34 @@
+using System.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using static ProceduralWorld.Life.TraitSchema;
 
 namespace ProceduralWorld
 {
-    // F3: a full-screen, live analytics view. Samples OceanColony on a 0.5s timer into ring buffers and
-    // draws tabbed time-series graphs. The sim keeps running underneath. F2 stays the orientation HUD.
+    // F3: a full-screen, live analytics view. Reacts to OceanColony.AnalyticsEpoch (0.5s colony clock)
+    // via LateUpdate instead of maintaining its own timer -- single sample clock (M5).
+    // 8 tabs: POPULATION · MORPHOLOGY · TRAITS · PLANTS · RADIATION · OUTLIERS · ECONOMY · LOG
     public class AnalyticsScreen : MonoBehaviour
     {
-        public float sampleInterval = 0.5f;
         bool show;
-        int tab;   // 0 Population · 1 Traits · 2 Life · 3 Radiation · 4 Economy
-        static readonly string[] tabNames = { "POPULATION", "TRAITS", "LIFE", "RADIATION", "ECONOMY" };
+        int tab;
+        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG" };
 
         Life.OceanColony colony; Atmosphere atmo; FirstPersonController fpc; bool cursorWasLocked;
-        float timer; GUIStyle head, body, small, lbl;
+        int lastEpoch = -1;
+        GUIStyle head, body, small, lbl;
+
+        // --- CachedText primitive (design §7): rebuilds GUIContent only when the epoch stamp changes. ---
+        sealed class CachedText
+        {
+            readonly StringBuilder sb = new StringBuilder();
+            GUIContent _content = new GUIContent();
+            int stamp = -1;
+            public GUIContent Content => _content;
+            public bool Dirty(int epoch) => epoch != stamp;
+            public StringBuilder Begin(int epoch) { stamp = epoch; sb.Clear(); return sb; }
+            public void End() { _content.text = sb.ToString(); }
+        }
 
         // --- Population tab ---
         Graph.Series sPop, sDrift, sRift, sSnow, sBirthRate, sDeathRate, sStarve, sPred, sPress;
@@ -22,19 +36,26 @@ namespace ProceduralWorld
         Color32[] pxPop, pxNiche, pxVital, pxCause;
         int lastBorn, lastDied, lastStarve, lastPred, lastPress;
 
-        // --- Traits tab (Task 3) ---
+        // --- Traits tab ---
         Graph.Series sCarn, sMass, sMouth, sBulk, sJaws, sSenses, sInvest;
         Texture2D txCarn, txBody, txEff; Color32[] pxCarn, pxBody, pxEff;
 
-        // --- Life tab (Task 4) ---
+        // --- Life tab ---
         Graph.Series sLife; Texture2D txLife; Color32[] pxLife;
 
-        // --- Radiation tab (Task 5) ---
+        // --- Radiation tab ---
         System.Collections.Generic.List<Life.OceanColony.Species> census;
         System.Collections.Generic.List<Life.OceanColony.PlantSpecies> plantCensus;
 
-        // --- Economy tab (Task 6) ---
+        // --- Economy tab ---
         Graph.Series sPlk, sSnowD, sTough, sToxic, sPLight; Texture2D txProd, txDef; Color32[] pxProd, pxDef;
+
+        // --- Log tab ---
+        Vector2 logScroll;
+        const float LogRowH = 22f;
+
+        // --- CachedText instances (pre-allocated; populated in RebuildCachedText on epoch edge) ---
+        readonly CachedText cachedTraitsNow = new CachedText();
 
         void Start()
         {
@@ -63,25 +84,39 @@ namespace ProceduralWorld
         {
             var kb = Keyboard.current; if (kb == null) return;
             if (kb.f3Key.wasPressedThisFrame) ToggleShow();
-            if (show && kb.tabKey.wasPressedThisFrame) tab = (tab + 1) % tabNames.Length;
-            if (!show || colony == null) return;
+            if (show && kb.tabKey.wasPressedThisFrame)
+            {
+                bool shift = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+                int n = tabNames.Length;
+                tab = (tab + (shift ? -1 : 1) + n) % n;
+            }
+        }
 
-            timer += Time.unscaledDeltaTime;
-            if (timer < sampleInterval) return;
-            timer = 0f;
+        // LateUpdate: react to the colony epoch edge (single clock, M5). Screen has no own timer.
+        void LateUpdate()
+        {
+            if (!show || colony == null) return;
+            int epoch = colony.AnalyticsEpoch;
+            if (epoch == lastEpoch) return;
+            lastEpoch = epoch;
             Sample();
+            RebuildCachedText();
         }
 
         void ToggleShow()
         {
             show = !show;
-            if (fpc != null) fpc.enabled = !show;            // free the mouse for clicks while open
+            if (colony != null) colony.AnalyticsWanted = show;
+            if (fpc != null) fpc.enabled = !show;
             if (show) { cursorWasLocked = Cursor.lockState == CursorLockMode.Locked; Cursor.lockState = CursorLockMode.None; Cursor.visible = true; }
             else { Cursor.lockState = cursorWasLocked ? CursorLockMode.Locked : CursorLockMode.None; Cursor.visible = !cursorWasLocked; }
         }
 
+        // Push all series and render graph textures (on the epoch edge only).
         void Sample()
         {
+            if (colony == null) return;
+
             sPop.Push(colony.Population); sDrift.Push(colony.Drifters); sRift.Push(colony.Rifters); sSnow.Push(colony.Detritivores);
             int b = colony.BornTotal, d = colony.DiedTotal, st = colony.StarvedTotal, pr = colony.PredDiedTotal, ps = colony.CrushDiedTotal;
             sBirthRate.Push(Mathf.Max(0, b - lastBorn)); sDeathRate.Push(Mathf.Max(0, d - lastDied));
@@ -104,7 +139,7 @@ namespace ProceduralWorld
             sCarn.Push(colony.AvgCarnivory); sInvest.Push(colony.AvgInvest);
             sMass.Push((colony.DrifterMass + colony.RifterMass) * 0.5f); sMouth.Push(colony.AvgMouth); sBulk.Push(colony.AvgBulk);
             var eff = colony.AvgEffAll();
-            if (eff != null && eff.Length >= F_Count) { sJaws.Push(eff[F_Crack]); sSenses.Push(eff[F_Sense]); }   // F_Crack=3 (jaws), F_Sense=6
+            if (eff != null && eff.Length >= F_Count) { sJaws.Push(eff[F_Crack]); sSenses.Push(eff[F_Sense]); }
             Graph.Render(txCarn, pxCarn, (sCarn, new Color(1f, 0.5f, 0.4f), 1f), (sInvest, new Color(0.7f, 0.7f, 0.7f), Mathf.Max(sInvest.vmax, 1f)));
             float bMax = Mathf.Max(sMass.vmax, sBulk.vmax, sMouth.vmax, 1f);
             Graph.Render(txBody, pxBody, (sMass, new Color(0.6f, 0.8f, 1f), bMax), (sBulk, new Color(1f, 0.8f, 0.4f), bMax), (sMouth, new Color(0.5f, 1f, 0.6f), bMax));
@@ -121,6 +156,24 @@ namespace ProceduralWorld
         }
         void SampleRadiation() { census = colony.Census(); plantCensus = colony.PlantCensus(); }
 
+        // Rebuild any CachedText instances on the epoch edge. Minimal for Phase 1; expanded in Phase 2-3.
+        void RebuildCachedText()
+        {
+            if (colony == null) return;
+            int epoch = lastEpoch;
+            if (cachedTraitsNow.Dirty(epoch))
+            {
+                var sb = cachedTraitsNow.Begin(epoch);
+                sb.Append("now:\ncarnivory "); sb.Append(colony.AvgCarnivory.ToString("F2"));
+                sb.Append(" (max "); sb.Append(colony.MaxCarnivory.ToString("F2")); sb.Append(")\nmass ");
+                sb.Append(((colony.DrifterMass + colony.RifterMass) * 0.5f).ToString("F2"));
+                sb.Append("  bulk "); sb.Append(colony.AvgBulk.ToString("F2"));
+                sb.Append("  mouth "); sb.Append(colony.AvgMouth.ToString("F2"));
+                sb.Append("\ninvestment "); sb.Append(colony.AvgInvest.ToString("F2"));
+                cachedTraitsNow.End();
+            }
+        }
+
         void OnGUI()
         {
             if (!show) return;
@@ -130,18 +183,25 @@ namespace ProceduralWorld
 
             float pad = 24f, x = pad, y = pad, w = Screen.width - pad * 2f;
             float days = atmo != null ? atmo.WorldDays : 0f;
-            GUI.Label(new Rect(x, y, w, head.fontSize + 6f), $"<b>ANALYTICS</b>   day {days:F1}   creatures {(colony != null ? colony.Population : 0)}   <color=#67727f>[F3 close · Tab cycle]</color>", head);
+            GUI.Label(new Rect(x, y, w, head.fontSize + 6f), $"<b>ANALYTICS</b>   day {days:F1}   creatures {(colony != null ? colony.Population : 0)}   <color=#67727f>[F3 close · Tab/Shift+Tab cycle]</color>", head);
             y += head.fontSize + 14f;
 
             var tb = new System.Text.StringBuilder();
             for (int t = 0; t < tabNames.Length; t++) { if (t > 0) tb.Append("    "); tb.Append(t == tab ? $"<b><color=#9fe0ff>{tabNames[t]}</color></b>" : $"<color=#67727f>{tabNames[t]}</color>"); }
             GUI.Label(new Rect(x, y, w, body.fontSize + 6f), tb.ToString(), body); y += body.fontSize + 16f;
 
-            if (tab == 0) DrawPopulation(x, y, w);
-            else if (tab == 1) DrawTraits(x, y, w);
-            else if (tab == 2) DrawLife(x, y, w);
-            else if (tab == 3) DrawRadiation(x, y, w);
-            else DrawEconomy(x, y, w);
+            if (colony == null) return;
+            switch (tab)
+            {
+                case 0: DrawPopulation(x, y, w); break;
+                case 1: DrawComingSoon(x, y, w); break;    // MORPHOLOGY (Phase 2)
+                case 2: DrawTraits(x, y, w); break;
+                case 3: DrawComingSoon(x, y, w); break;    // PLANTS (Phase 5)
+                case 4: DrawRadiation(x, y, w); break;
+                case 5: DrawComingSoon(x, y, w); break;    // OUTLIERS (Phase 4)
+                case 6: DrawEconomy(x, y, w); break;
+                case 7: DrawLog(x, y, w); break;
+            }
         }
 
         void EnsureStyles()
@@ -175,26 +235,9 @@ namespace ProceduralWorld
             Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txCarn, lbl, "<color=#ff8066>carnivory</color> / <color=#b3b3b3>investment</color>");
             Graph.Draw(GraphRect(x, y, w, 1, 0, gh), txBody, lbl, "body — <color=#99ccff>mass</color> / <color=#ffcc66>bulk</color> / <color=#80ff99>mouth</color>");
             Graph.Draw(GraphRect(x, y, w, 0, 1, gh), txEff, lbl, "<color=#ff9980>jaws</color> / <color=#b3e0ff>senses</color> (avg invest)");
-            GUI.Label(new Rect(x + (w - 24f) / 2f + 24f, y + gh + 18f, (w - 24f) / 2f, 200f),
-                $"now:\ncarnivory {colony.AvgCarnivory:F2} (max {colony.MaxCarnivory:F2})\nmass {(colony.DrifterMass + colony.RifterMass) * 0.5f:F2}  bulk {colony.AvgBulk:F2}  mouth {colony.AvgMouth:F2}\ninvestment {colony.AvgInvest:F2}", body);
+            GUI.Label(new Rect(x + (w - 24f) / 2f + 24f, y + gh + 18f, (w - 24f) / 2f, 200f), cachedTraitsNow.Content, body);
         }
-        void DrawLife(float x, float y, float w)
-        {
-            float gh = Mathf.Min(240f, (Screen.height - y - 40f) / 2f - 18f);
-            Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txLife, lbl, $"average lifespan (s) — now {colony.AvgLifespan:F1}");
-            var h = colony.LifeHistogram; int max = 1; for (int i = 0; i < h.Length; i++) max = Mathf.Max(max, h[i]);
-            var rr = GraphRect(x, y, w, 1, 0, gh);
-            GUI.Label(new Rect(rr.x, rr.y, rr.width, lbl.fontSize + 4f), "lifespan distribution (5s buckets, 55s+ last)", lbl);
-            float bx = rr.x, by = rr.y + lbl.fontSize + 6f, bw = rr.width / h.Length, bh = rr.height - lbl.fontSize - 6f;
-            var prev = GUI.color;
-            for (int i = 0; i < h.Length; i++)
-            {
-                float barH = (float)h[i] / max * bh;
-                GUI.color = new Color(0.5f, 0.85f, 0.6f, 0.9f);
-                GUI.DrawTexture(new Rect(bx + i * bw + 1f, by + bh - barH, bw - 2f, barH), Texture2D.whiteTexture);
-            }
-            GUI.color = prev;
-        }
+
         void DrawRadiation(float x, float y, float w)
         {
             float colW = (w - 24f) / 2f, rh = small.fontSize + 6f;
@@ -217,11 +260,64 @@ namespace ProceduralWorld
                     py += rh;
                 }
         }
+
         void DrawEconomy(float x, float y, float w)
         {
             float gh = Mathf.Min(240f, (Screen.height - y - 40f) / 2f - 18f);
             Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txProd, lbl, "producers — <color=#80e68c>plankton</color> / <color=#d2d8e2>snow</color> / <color=#fff080>plant light</color>");
             Graph.Draw(GraphRect(x, y, w, 1, 0, gh), txDef, lbl, "plant defenses — <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color>");
+        }
+
+        // --- LOG tab (design §6 tab7, Task 1.6) ---
+        // Virtualized: only visible rows are drawn. Newest entries shown first (LogAt(LogCount-1-i)).
+        // disp is pre-formatted in EmitLog -- zero per-frame string allocation in the render loop.
+        // Rows with linkId >= 0 are buttons that warp to the linked entity (false return = entity dead, no-op).
+        void DrawLog(float x, float y, float w)
+        {
+            if (colony == null) return;
+            EnsureStyles();
+
+            int count = colony.LogCount;
+            float rowH = LogRowH;
+            float viewH = Screen.height - y - 16f;
+            float contentH = Mathf.Max(count * rowH, viewH);
+
+            var viewRect = new Rect(x, y, w, viewH);
+            var contentRect = new Rect(0, 0, w - 16f, contentH);
+
+            logScroll = GUI.BeginScrollView(viewRect, logScroll, contentRect);
+
+            // Visible-row culling: only draw rows whose screen rect overlaps the current scroll position.
+            int first = Mathf.Max(0, Mathf.FloorToInt(logScroll.y / rowH));
+            int last = Mathf.Min(count, first + Mathf.CeilToInt(viewH / rowH) + 1);
+
+            for (int i = first; i < last; i++)
+            {
+                // i=0 newest (top of list), i=LogCount-1 oldest (bottom)
+                var entry = colony.LogAt(count - 1 - i);
+                var rowRect = new Rect(0f, i * rowH, contentRect.width, rowH);
+
+                if (entry.linkId >= 0)
+                {
+                    // Clickable row: warp to linked entity (WarpToId returns false if entity is dead)
+                    if (GUI.Button(rowRect, entry.disp, small))
+                        colony.WarpToId(entry.linkId);
+                }
+                else
+                {
+                    GUI.Label(rowRect, entry.disp, small);
+                }
+            }
+
+            GUI.EndScrollView();
+        }
+
+        // Temporary placeholder for tabs not yet implemented (MORPHOLOGY, PLANTS, OUTLIERS).
+        void DrawComingSoon(float x, float y, float w)
+        {
+            EnsureStyles();
+            float cx = x + w * 0.5f - 100f, cy = y + (Screen.height - y) * 0.35f;
+            GUI.Label(new Rect(cx, cy, 200f, body.fontSize + 8f), "<color=#67727f>coming soon</color>", body);
         }
     }
 }
