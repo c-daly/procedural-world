@@ -1096,7 +1096,34 @@ namespace ProceduralWorld.Life
         readonly List<int> notableDeaths = new List<int>();
         const int DeathQCap = 4096;
 
-        void Emit(string msg, int cat) { Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0); }
+        // --- ring-buffer log (design §3, §6 tab7, M4) ---
+        public enum LogKind { Info, Birth, Death, Bloom, Crash, Emerge, Extinct, Record, Milestone }
+        public struct LogEntry { public float t, day; public LogKind kind; public int sev, linkId; public string disp; }
+        public const int LogCap = 400;
+        readonly LogEntry[] logBuf = new LogEntry[LogCap]; int logHead, logCount;
+        public int LogCount => logCount;
+        // LogAt(0)=oldest .. LogAt(LogCount-1)=newest
+        public LogEntry LogAt(int i) { int k = (logHead - logCount + i + LogCap * 2) % LogCap; return logBuf[k]; }
+        public void EmitLog(LogKind kind, int sev, string msg, int linkId = -1)
+        {
+            float day = atmo != null ? atmo.WorldDays : 0f;
+            string col = LogColor(kind, sev);
+            var le = new LogEntry { t = Time.time, day = day, kind = kind, sev = sev, linkId = linkId,
+                disp = $"<color=#67727f>day {day:F1}</color>  <color=#{col}>{kind.ToString().ToUpper()}</color>  {msg}" };
+            logBuf[logHead] = le; logHead = (logHead + 1) % LogCap; if (logCount < LogCap) logCount++;
+        }
+        static string LogColor(LogKind k, int sev) => k switch {
+            LogKind.Crash or LogKind.Extinct => "ff8080", LogKind.Bloom or LogKind.Emerge => "8cffa6",
+            LogKind.Record => "9fe0ff", LogKind.Milestone => "ffd966", LogKind.Death => "ff9e4d", _ => "cdd6e0" };
+
+        // Emit: legacy event stream writer + shim that routes into the ring buffer (M4 single-writer;
+        // no new detectors yet -- the shim is the only path, so no double-emit).
+        void Emit(string msg, int cat)
+        {
+            Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0);
+            LogKind k = cat == 1 ? LogKind.Bloom : cat == 2 ? LogKind.Death : cat == 3 ? LogKind.Crash : LogKind.Info;
+            EmitLog(k, cat, msg);
+        }
 
         void Log()
         {
