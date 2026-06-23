@@ -1317,6 +1317,102 @@ namespace ProceduralWorld.Life
             // cache Census and PlantCensus (screen reads, never re-runs during the frame)
             CensusCached      = Census();
             PlantCensusCached = PlantCensus();
+
+            // build the morph->function map from live FarTick fields (M2; no hardcoded coefficients)
+            BuildMorphFunction();
+        }
+
+        // MorphLink: one row of the morph->function map. All values interpolated from live public dials
+        // so the display can never desync from behavior (invariant §14.3, design §11 M2).
+        public struct MorphLink
+        {
+            public string trait;     // e.g. "bulk"
+            public string function;  // e.g. "predation defense"
+            public float  funcVal;   // computed value using live field + Snap mean
+            public string pressure;  // opposing-pressure label (from Snap deltas)
+            public float  lo, hi;    // reference range for display normalisation
+        }
+
+        MorphLink[] _morphFunction = new MorphLink[6];
+        public MorphLink[] MorphFunction => _morphFunction;
+
+        // Build each MorphLink by interpolating live public dials against Snap means (M2: no hardcoded magic numbers).
+        // Called at the end of ScanPopulation (O(1) -- reads fields + Snap aggregates only).
+        void BuildMorphFunction()
+        {
+            var g = _snap.guild[0];   // overall guild aggregates
+            float avgMouth   = g.AvgMouth;
+            float avgBulk    = g.AvgBulk;
+            float avgArea    = g.AvgArea;
+            float avgDensity = g.count > 0 ? (g.sumMass / Mathf.Max(g.sumArea, 1e-3f)) : neutralDensity;   // proxy: mass/area ~ density distribution
+            float avgMass    = g.AvgMass;
+            float avgSwimP   = g.AvgSwimProxy;
+
+            // pressure labels: derive from per-0.5s delta ratios in Snap
+            float predRate   = _snap.pop > 0 ? (float)_snap.predDiedDelta  / Mathf.Max(_snap.pop, 1) : 0f;
+            float starvRate  = _snap.pop > 0 ? (float)_snap.starvedDelta   / Mathf.Max(_snap.pop, 1) : 0f;
+            float crushRate2 = _snap.pop > 0 ? (float)_snap.crushDiedDelta / Mathf.Max(_snap.pop, 1) : 0f;
+            float bornRate   = _snap.pop > 0 ? (float)_snap.bornDelta      / Mathf.Max(_snap.pop, 1) : 0f;
+
+            // 0: mouth -> feeding efficiency
+            float feedVal = Mathf.Clamp(avgMouth / Mathf.Max(mouthRef, 1e-3f), 0f, mouthCapMax) * (1f + effBenefit * _snap.avgEff[F_Feed]);
+            _morphFunction[0] = new MorphLink {
+                trait    = "mouth",
+                function = "feeding efficiency",
+                funcVal  = feedVal,
+                pressure = starvRate > 0.02f ? $"starvation pressure {starvRate * 100f:F1}%/step" : "stable",
+                lo = 0f, hi = mouthCapMax
+            };
+
+            // 1: bulk -> predation defense (defense = 1 + sizeDefense*bulk)
+            float defVal = 1f + sizeDefense * avgBulk;
+            _morphFunction[1] = new MorphLink {
+                trait    = "bulk",
+                function = "predation defense",
+                funcVal  = defVal,
+                pressure = predRate > 0.01f ? $"predation pressure {predRate * 100f:F1}%/step" : "low predation",
+                lo = 1f, hi = 1f + sizeDefense * 5f
+            };
+
+            // 2: area -> lift/drag (propulsive area: propArea fraction of body area)
+            float liftVal = avgArea * g.AvgPropArea;
+            _morphFunction[2] = new MorphLink {
+                trait    = "area",
+                function = "lift / drag",
+                funcVal  = liftVal,
+                pressure = bornRate > 0.05f ? $"reproductive pressure {bornRate * 100f:F1}%/step" : "neutral",
+                lo = 0f, hi = Mathf.Max(liftVal * 2f, 0.5f)
+            };
+
+            // 3: density -> buoyancy ((neutralDensity - density) * buoyancyForce)
+            float buoyVal = (neutralDensity - avgDensity) * buoyancyForce;
+            _morphFunction[3] = new MorphLink {
+                trait    = "density",
+                function = "buoyancy",
+                funcVal  = buoyVal,
+                pressure = crushRate2 > 0.005f ? $"crush pressure {crushRate2 * 100f:F1}%/step" : "stable",
+                lo = -buoyancyForce * 3f, hi = buoyancyForce * 3f
+            };
+
+            // 4: mass -> metabolic burn (metabolicRate * mass)
+            float burnVal = metabolicRate * avgMass;
+            _morphFunction[4] = new MorphLink {
+                trait    = "mass",
+                function = "metabolic burn",
+                funcVal  = burnVal,
+                pressure = starvRate > 0.02f ? $"starvation pressure {starvRate * 100f:F1}%/step" : "stable",
+                lo = 0f, hi = metabolicRate * 10f
+            };
+
+            // 5: loco -> cruise speed (modeled) (driftSpeed * (1 + effBenefit * swimProxy), M3)
+            float cruiseVal = driftSpeed * (1f + effBenefit * avgSwimP);
+            _morphFunction[5] = new MorphLink {
+                trait    = "loco",
+                function = "cruise speed (modeled)",
+                funcVal  = cruiseVal,
+                pressure = starvRate > 0.02f ? $"foraging range pressure {starvRate * 100f:F1}%/step" : "stable",
+                lo = 0f, hi = speedCeil
+            };
         }
 
         // Single sample clock (M5, Task 1.6 + Task 2.2): 0.5s timer, gated by AnalyticsWanted.
