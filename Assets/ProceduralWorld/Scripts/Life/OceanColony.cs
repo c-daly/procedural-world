@@ -1107,6 +1107,70 @@ namespace ProceduralWorld.Life
                 _outliers[k].eff = new float[F_Count];   // pool once; SnapInto copies in place
         }
 
+        // --- Notables: persistent all-time records (design §5, §9, §11 C3) ---
+        // Records snapshot by value; warp by id at click time (M1).
+        // MostFecund is coarse (births count; documented in why -- C3).
+        // NotableEpoch bumps only when a record changes (screen's rebuild trigger).
+        public enum Notable { Oldest, Fastest, Biggest, MostArmored, MostFecund, Deepest, ApexHunter, FirstOfGenus, FirstPredator }
+        public struct NotableRec
+        {
+            public EntSnap snap;
+            public float   score;
+            public string  why;
+            public float   recordedAt;
+        }
+        NotableRec[] _notables;
+        public NotableRec[] Notables => _notables;
+        public int NotableEpoch { get; private set; }
+
+        void EnsureNotables()
+        {
+            if (_notables != null) return;
+            _notables = new NotableRec[9];
+            for (int k = 0; k < 9; k++)
+                _notables[k].snap.eff = new float[F_Count];   // pool once; SnapInto copies in place
+        }
+
+        // Check living candidates against stored Notable records; snap + EmitLog on a new record.
+        // Indices 0..6 map to Oldest..ApexHunter (loop-tracked). 7=FirstOfGenus, 8=FirstPredator are
+        // event-driven (set elsewhere; skipped here so we don't overwrite them).
+        void CheckAndSnapNotables(Ent[] best, float[] bestVal)
+        {
+            for (int k = 0; k <= 6; k++)
+            {
+                if (best[k] == null) continue;
+                if (bestVal[k] <= _notables[k].score) continue;   // no improvement
+
+                // new record
+                var c = best[k];
+                _notables[k].score      = bestVal[k];
+                _notables[k].recordedAt = Time.time;
+                SnapInto(ref _notables[k].snap, c);
+                string why = BuildNotableWhy((Notable)k, c, bestVal[k]);
+                _notables[k].why = why;
+                NotableEpoch++;
+                EmitLog(LogKind.Record, 2, why, linkId: c.id);
+            }
+        }
+
+        // Build the human-readable RECORD line for a Notable dimension.
+        string BuildNotableWhy(Notable dim, Ent c, float score)
+        {
+            string nm = _notables[(int)dim].snap.name;   // name already written by SnapInto above
+            return dim switch {
+                Notable.Oldest      => $"new oldest: {nm}  age {score:F1}s  gen {c.gen}",
+                Notable.Fastest     => $"new fastest: {nm}  swimProxy {score:F2}  mass {c.mass:F2}",
+                Notable.Biggest     => $"new biggest: {nm}  mass {score:F2}  bulk {c.bulk:F2}",
+                Notable.MostArmored => $"new most armored: {nm}  bulk {score:F2}  mass {c.mass:F2}",
+                Notable.MostFecund  => $"new most fecund: {nm}  births {(int)score} (coarse count)  gen {c.gen}",
+                Notable.Deepest     => $"new deepest: {nm}  depth {score:F0}m  vent {c.vent}",
+                Notable.ApexHunter  => $"new apex hunter: {nm}  carnivory {score:F2}  mass {c.mass:F2}",
+                Notable.FirstOfGenus   => $"first of genus: {nm}",
+                Notable.FirstPredator  => $"first predator: {nm}  carnivory {score:F2}",
+                _ => $"record: {nm}  score {score:F2}"
+            };
+        }
+
         // --- EntSnap: by-value snapshot of a creature (design §5, §11 C5) ---
         // Never holds an Ent reference (Ents are recycled via swap-remove).
         // eff is POOLED -- allocated once per slot by the consumer arrays; SnapInto copies in place (no Clone()).
@@ -1253,6 +1317,8 @@ namespace ProceduralWorld.Life
 
             // ensure Outliers slots are pooled
             EnsureOutliers();
+            // ensure Notables slots are pooled
+            EnsureNotables();
 
             // zero the aggregators
             System.Array.Clear(_snap.avgEff, 0, F_Count);
@@ -1266,6 +1332,12 @@ namespace ProceduralWorld.Life
             Ent[] bestOutlier  = new Ent[7];
             float[] bestOutVal = new float[7];
             for (int k = 0; k < 7; k++) bestOutVal[k] = float.MinValue;
+
+            // Notable tracking: best living candidate per Notable dim (0..6 only; 7/8 are event-driven)
+            // 0=Oldest, 1=Fastest, 2=Biggest, 3=MostArmored, 4=MostFecund, 5=Deepest, 6=ApexHunter
+            Ent[] bestNotable  = new Ent[9];
+            float[] bestNotVal = new float[9];
+            for (int k = 0; k < 9; k++) bestNotVal[k] = float.MinValue;
 
             // ONE loop, manual, no LINQ/closures
             for (int i = 0; i < n; i++)
@@ -1284,6 +1356,16 @@ namespace ProceduralWorld.Life
                 if (cAge         > bestOutVal[4]) { bestOutVal[4] = cAge;        bestOutlier[4] = c; }
                 if (c.gen        > bestOutVal[5]) { bestOutVal[5] = c.gen;       bestOutlier[5] = c; }
                 if (c.carnivory  > bestOutVal[6]) { bestOutVal[6] = c.carnivory; bestOutlier[6] = c; }
+
+                // --- Notable argmax per dimension (living candidates 0..6) ---
+                if (cAge         > bestNotVal[0]) { bestNotVal[0] = cAge;        bestNotable[0] = c; }  // Oldest
+                if (cSpeed       > bestNotVal[1]) { bestNotVal[1] = cSpeed;      bestNotable[1] = c; }  // Fastest
+                if (c.mass       > bestNotVal[2]) { bestNotVal[2] = c.mass;      bestNotable[2] = c; }  // Biggest
+                if (c.bulk       > bestNotVal[3]) { bestNotVal[3] = c.bulk;      bestNotable[3] = c; }  // MostArmored
+                if (c.births     > bestNotVal[4]) { bestNotVal[4] = c.births;    bestNotable[4] = c; }  // MostFecund (coarse births count, C3)
+                float cDepth = seaY - c.pos.y;
+                if (cDepth       > bestNotVal[5]) { bestNotVal[5] = cDepth;      bestNotable[5] = c; }  // Deepest
+                if (c.carnivory  > bestNotVal[6]) { bestNotVal[6] = c.carnivory; bestNotable[6] = c; }  // ApexHunter
 
                 // overall guild [0]
                 ref var all = ref _snap.guild[0];
@@ -1330,6 +1412,9 @@ namespace ProceduralWorld.Life
             // --- Snap Outliers into pooled slots (SnapInto copies in place, no Clone) ---
             for (int k = 0; k < 7; k++)
                 if (bestOutlier[k] != null) SnapInto(ref _outliers[k], bestOutlier[k]);
+
+            // --- Compare Notable candidates to stored records; snap + EmitLog on a beat ---
+            CheckAndSnapNotables(bestNotable, bestNotVal);
 
             // divide avgEff once (ratio-of-averages, M6)
             if (popCount > 0)
