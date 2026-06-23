@@ -54,6 +54,12 @@ namespace ProceduralWorld
         // --- Radiation tab ---
         System.Collections.Generic.List<Life.OceanColony.Species> census;
         System.Collections.Generic.List<Life.OceanColony.PlantSpecies> plantCensus;
+        // CachedText rows keyed by species name (genus+species or plant name) -- rebuilt on epoch edge, NOT per-frame.
+        readonly System.Collections.Generic.Dictionary<string, CachedText> radAnimalRows  = new();
+        readonly System.Collections.Generic.Dictionary<string, CachedText> radPlantRows   = new();
+        // DetailTip: single CachedText for the currently-hovered row; keyed on species name string.
+        readonly CachedText radDetailTip = new CachedText();
+        string hoverNameBuilt = null;   // the species key whose detail tip is currently built
 
         // --- Economy tab ---
         Graph.Series sPlk, sSnowD, sTough, sToxic, sPLight; Texture2D txProd, txDef; Color32[] pxProd, pxDef;
@@ -265,6 +271,10 @@ namespace ProceduralWorld
                 cachedTraitsNow.End();
             }
 
+            // RADIATION rows: pre-build each row as a CachedText keyed on species name (genus+species or plant name).
+            // Keying on NAME (not row index) means re-sorts between samples never show stale or rebuilt tips (H2).
+            RebuildRadiationRows(epoch);
+
             // Morphology -> function map: fixed 6 rows from MorphFunction (M2; live coefficients)
             if (cachedMorphMap.Dirty(epoch))
             {
@@ -288,6 +298,98 @@ namespace ProceduralWorld
             }
         }
 
+        // Rebuild RADIATION row CachedTexts on the epoch edge. One CachedText per species (keyed on name).
+        // Zero per-frame $"..." (H3). Census re-sorts each sample, so we key on name, not index.
+        void RebuildRadiationRows(int epoch)
+        {
+            if (colony == null) return;
+            var cen  = colony.CensusCached;
+            var pCen = colony.PlantCensusCached;
+            if (cen != null)
+            {
+                foreach (var s in cen)
+                {
+                    string key = s.genus + " " + s.species;
+                    if (!radAnimalRows.TryGetValue(key, out var ct)) { ct = new CachedText(); radAnimalRows[key] = ct; }
+                    if (ct.Dirty(epoch))
+                    {
+                        string hex = s.vent ? "ff9e4d" : "8cffa6";
+                        var sb = ct.Begin(epoch);
+                        sb.Append("<color=#"); sb.Append(hex); sb.Append(">");
+                        sb.Append(s.genus); sb.Append(" "); sb.Append(s.species);
+                        sb.Append("</color> <b>×"); sb.Append(s.count); sb.Append("</b>  <color=#9aa6b2>");
+                        sb.Append(s.desc); sb.Append("</color>");
+                        ct.End();
+                    }
+                }
+            }
+            if (pCen != null)
+            {
+                foreach (var p in pCen)
+                {
+                    if (!radPlantRows.TryGetValue(p.name, out var ct)) { ct = new CachedText(); radPlantRows[p.name] = ct; }
+                    if (ct.Dirty(epoch))
+                    {
+                        var sb = ct.Begin(epoch);
+                        sb.Append("<color=#9be7a0>"); sb.Append(p.name); sb.Append("</color>  <color=#9aa6b2>");
+                        sb.Append((p.frac * 100f).ToString("F0")); sb.Append("%</color>");
+                        ct.End();
+                    }
+                }
+            }
+        }
+
+        // Build the DetailTip CachedText for a hovered animal species row. Keyed on species name (not row index).
+        // Rebuilds only when the hovered name changes. Uses Species averages from the census.
+        void BuildAnimalDetailTip(Life.OceanColony.Species s, int epoch)
+        {
+            string key = s.genus + " " + s.species;
+            // Use a compound stamp: combine epoch with a hash of the key so name-changes also invalidate.
+            int tipStamp = epoch ^ (key.GetHashCode() & 0x7FFF);
+            if (!radDetailTip.Dirty(tipStamp) && hoverNameBuilt == key) return;
+            hoverNameBuilt = key;
+            var sb = radDetailTip.Begin(tipStamp);
+            sb.Append("<b>"); sb.Append(s.genus); sb.Append(" "); sb.Append(s.species); sb.AppendLine("</b>");
+            // Speed row (modeled, reads avgSwimProxy)
+            float spd = s.avgSwimProxy > 0f ? s.avgSwimProxy : s.avgSpeed;
+            sb.Append("cruise speed (modeled) "); sb.Append(spd.ToString("F2")); sb.AppendLine(" m/s");
+            // Body averages from Phase 3.1 fields
+            sb.Append("mass "); sb.Append(s.avgMass.ToString("F2"));
+            sb.Append("  bulk "); sb.Append(s.avgBulk.ToString("F2"));
+            sb.Append("  mouth "); sb.Append(s.avgMouth.ToString("F2")); sb.AppendLine();
+            sb.Append("parts "); sb.Append(s.avgParts.ToString("F1"));
+            sb.Append("  area "); sb.Append(s.avgArea.ToString("F2")); sb.AppendLine();
+            sb.Append("avg age "); sb.Append(s.avgAge.ToString("F1")); sb.AppendLine("s");
+            // Gen + density
+            sb.Append("gen "); sb.Append(s.avgGen.ToString("F1"));
+            sb.Append("  density "); sb.Append(s.avgDensity.ToString("F2")); sb.AppendLine();
+            // Full eff[14] via TraitSchema.Names, senses broken out
+            if (s.avgEff != null)
+            {
+                sb.AppendLine("<color=#67727f>— traits —</color>");
+                for (int i = 0; i < F_Count && i < s.avgEff.Length; i++)
+                {
+                    sb.Append(Names[i]); sb.Append(" "); sb.Append(s.avgEff[i].ToString("F2"));
+                    if (i % 2 == 1) sb.AppendLine(); else sb.Append("  ");
+                }
+            }
+            radDetailTip.End();
+        }
+
+        // DrawTip: CalcSize → clamp to screen → GUI.Box. ≤1 CalcSize per frame (called at most once).
+        void DrawTip(Vector2 mouse, GUIContent content, GUIStyle style)
+        {
+            Vector2 sz = style.CalcSize(content);
+            sz.x = Mathf.Min(sz.x + 16f, Screen.width * 0.45f);
+            sz.y += 12f;
+            float tx = Mathf.Clamp(mouse.x + 14f, 0f, Screen.width  - sz.x);
+            float ty = Mathf.Clamp(mouse.y - sz.y * 0.5f, 0f, Screen.height - sz.y);
+            var prev = GUI.color; GUI.color = new Color(0.05f, 0.08f, 0.12f, 0.96f);
+            GUI.Box(new Rect(tx, ty, sz.x, sz.y), GUIContent.none);
+            GUI.color = prev;
+            GUI.Label(new Rect(tx + 8f, ty + 6f, sz.x - 16f, sz.y - 12f), content, style);
+        }
+
         void OnGUI()
         {
             if (!show) return;
@@ -305,13 +407,15 @@ namespace ProceduralWorld
             GUI.Label(new Rect(x, y, w, body.fontSize + 6f), tb.ToString(), body); y += body.fontSize + 16f;
 
             if (colony == null) return;
+            // One mouse capture per frame -- shared by all tabs that need hover (H2, H1).
+            Vector2 mouse = Event.current.mousePosition;
             switch (tab)
             {
                 case 0: DrawPopulation(x, y, w); break;
                 case 1: DrawMorphology(x, y, w); break;
                 case 2: DrawTraits(x, y, w); break;
                 case 3: DrawComingSoon(x, y, w); break;    // PLANTS (Phase 5)
-                case 4: DrawRadiation(x, y, w); break;
+                case 4: DrawRadiation(x, y, w, mouse); break;
                 case 5: DrawComingSoon(x, y, w); break;    // OUTLIERS (Phase 4)
                 case 6: DrawEconomy(x, y, w); break;
                 case 7: DrawLog(x, y, w); break;
@@ -394,30 +498,63 @@ namespace ProceduralWorld
             GUI.Label(new Rect(x + (w - 24f) / 2f + 24f, y + gh + 18f, (w - 24f) / 2f, 200f), cachedTraitsNow.Content, body);
         }
 
-        void DrawRadiation(float x, float y, float w)
+        // RADIATION tab: rows drawn from CachedText (rebuilt on epoch edge, NOT per-frame).
+        // DetailTip on animal hover: keyed on genus+species name, NOT row index (H2).
+        // ≤1 CalcSize per frame (DrawTip called at most once after the loop).
+        void DrawRadiation(float x, float y, float w, Vector2 mouse)
         {
             float colW = (w - 24f) / 2f, rh = small.fontSize + 6f;
             GUI.Label(new Rect(x, y, colW, rh), "<b>ANIMALS</b>  <color=#67727f>(click to fly)</color>", body);
             GUI.Label(new Rect(x + colW + 24f, y, colW, rh), "<b><color=#9be7a0>PLANTS</color></b>  <color=#67727f>(click to fly)</color>", body);
             float ay = y + body.fontSize + 8f, py = ay;
-            // read census from CensusCached (already populated by colony on epoch edge)
-            var cen = colony.CensusCached;
+
+            var cen  = colony.CensusCached;
             var pCen = colony.PlantCensusCached;
+
+            // Track which species the mouse is over this frame (animal column only).
+            Life.OceanColony.Species hoveredSpecies = null;
+
             if (cen != null)
+            {
                 foreach (var s in cen)
                 {
                     if (ay > Screen.height - 40f) break;
-                    string hex = s.vent ? "ff9e4d" : "8cffa6";
-                    if (GUI.Button(new Rect(x, ay, colW, rh), $"<color=#{hex}>{s.genus} {s.species}</color> <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small) && colony != null) { colony.WarpTo(s.genus, s.species, s.plan); ToggleShow(); break; }
+                    string key = s.genus + " " + s.species;
+                    var rowRect = new Rect(x, ay, colW, rh);
+
+                    // Check hover BEFORE button so we don't miss it on click frames.
+                    if (rowRect.Contains(mouse)) hoveredSpecies = s;
+
+                    GUIContent rowContent = radAnimalRows.TryGetValue(key, out var ct) ? ct.Content : new GUIContent(key);
+                    if (GUI.Button(rowRect, rowContent, small) && colony != null)
+                    {
+                        colony.WarpTo(s.genus, s.species, s.plan); ToggleShow(); return;
+                    }
                     ay += rh;
                 }
+            }
+
             if (pCen != null)
+            {
                 foreach (var p in pCen)
                 {
                     if (py > Screen.height - 40f) break;
-                    if (GUI.Button(new Rect(x + colW + 24f, py, colW, rh), $"<color=#9be7a0>{p.name}</color>  <color=#9aa6b2>{(p.frac * 100f):F0}%</color>", small) && colony != null) { colony.WarpToPlant(p.name); ToggleShow(); break; }
+                    var rowRect = new Rect(x + colW + 24f, py, colW, rh);
+                    GUIContent rowContent = radPlantRows.TryGetValue(p.name, out var ct) ? ct.Content : new GUIContent(p.name);
+                    if (GUI.Button(rowRect, rowContent, small) && colony != null)
+                    {
+                        colony.WarpToPlant(p.name); ToggleShow(); return;
+                    }
                     py += rh;
                 }
+            }
+
+            // DetailTip: drawn ONCE after the loop (≤1 CalcSize/frame).
+            if (hoveredSpecies != null)
+            {
+                BuildAnimalDetailTip(hoveredSpecies, lastEpoch);
+                DrawTip(mouse, radDetailTip.Content, small);
+            }
         }
 
         void DrawEconomy(float x, float y, float w)
