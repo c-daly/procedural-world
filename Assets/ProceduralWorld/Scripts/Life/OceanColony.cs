@@ -173,6 +173,11 @@ namespace ProceduralWorld.Life
         // Surface daylight 0..1 from the time-of-day clock (noon=1, night=0). timeOfDay: 0 midnight, .25 sunrise, .5 noon.
         static float Daylight(float timeOfDay) => Mathf.Max(0f, Mathf.Sin((timeOfDay - 0.25f) * 6.2831853f));
 
+        // How edible a food item is for this grazer: tough resisted by crack, toxic resisted by detox.
+        // crack and detox must be pre-clamped to [0,1] by the caller.
+        static float Palatability(float crack, float detox, float tough, float toxic)
+            => (1f - tough * (1f - crack)) * (1f - toxic * (1f - detox));
+
         // Marine snow rains down each column from ALL its plant bands' senescence. Collapse the per-cell-band
         // plankton Loss into a per-column array (MarineSnowField is a 2D column field aligned to plankton's grid).
         float[] _colSnow;
@@ -532,9 +537,8 @@ namespace ProceduralWorld.Life
                     int pband = plankton.BandOf(seaY - c.pos.y);   // graze the plankton band nearest your depth
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z, pband);
                     float grazeable = Mathf.Max(0f, dens - planktonRefuge);   // can't graze below the refuge -> plankton always recovers -> no crash
-                    float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
-                    float palat = (1f - plankton.ToughAt(c.pos.x, c.pos.z, pband) * (1f - crack))      // crushing vs armor
-                                * (1f - plankton.ToxicAt(c.pos.x, c.pos.z, pband) * (1f - detox));     // detox vs poison
+                    float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
+                                               plankton.ToughAt(c.pos.x, c.pos.z, pband), plankton.ToxicAt(c.pos.x, c.pos.z, pband));
                     c.energy += grazeRate * grazeable * palat * photo * fe * feedArea * herb * dt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, grazeImpact * grazeable * palat * photo * feedArea * herb * dt);
                 }
@@ -544,8 +548,8 @@ namespace ProceduralWorld.Life
                 {
                     int v = c.ventIdx;
                     float B = ventMat.BiomassAt(v);
-                    float crack = Mathf.Clamp01(c.eff[F_Crack]), detox = Mathf.Clamp01(c.eff[F_Detox]);
-                    float palat = (1f - ventMat.ToughAt(v) * (1f - crack)) * (1f - ventMat.ToxicAt(v) * (1f - detox));
+                    float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
+                                               ventMat.ToughAt(v), ventMat.ToxicAt(v));
                     float share = (c.prox * c.area * chemo) / sumProx[v];   // the mat's yield is SPLIT among its grazers -> smooth density-dependence, no boom-bust
                     c.energy += ventGrazeRate * B * share * palat * fe * herb * dt;
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * dt);
