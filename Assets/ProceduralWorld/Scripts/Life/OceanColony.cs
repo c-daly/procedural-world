@@ -91,6 +91,7 @@ namespace ProceduralWorld.Life
         public float binHysteresis = 0.10f;     // deadband on a quantile crossing, RELATIVE to the cut spacing (anti-flicker, modeled on LOD 1.15x at line 238)
         public int   binSampleCap  = 512;       // cap the per-recompute sample (cheap sort), like PlantCensus's cells/512
         public bool  logBins       = true;      // [BINS] occupancy diagnostic each census tick (Phase-5 verify; gate off later)
+        public static float binHysteresisStatic = 0.10f;   // static mirror so Narrative.PlanCode (pure static) can read it without an instance handle
 
         // the live tertile cut-points of the three bauplan axes (recomputed on the slow census timer)
         public struct BinQuantiles {
@@ -163,6 +164,7 @@ namespace ProceduralWorld.Life
         void Start()
         {
             rng = new System.Random(seed);
+            binHysteresisStatic = binHysteresis;   // Leg C: mirror serialized dial into static so Narrative.PlanCode can read it
             food = FindFirstObjectByType<OceanFood>();
             var world = FindFirstObjectByType<InfiniteWorld>();
             if (world == null) { Debug.LogWarning("[LIFE] no InfiniteWorld; disabling"); enabled = false; return; }
@@ -292,6 +294,7 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
+            e.plan = Narrative.PlanCode(m, e.parts, -1, binQ);   // Leg C: prevPlan=-1 (founders; Task 5 will thread parent plan); e.parts set by ResetEnt above
             pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
             return e;
         }
@@ -1194,8 +1197,11 @@ namespace ProceduralWorld.Life
                 Debug.Log($"[NAME] photic ~ {Narrative.Name(de, dCarn)} ({Narrative.Describe(de, false)})  |  vent ~ {Narrative.Name(re, rCarn)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
             }
 
-            if (logBins && binQ.valid)
-                Debug.Log($"[BINS] parts {binQ.partsLo:F1}/{binQ.partsHi:F1}  build {binQ.buildLo:F3}/{binQ.buildHi:F3}  gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}  | n {pop.Count}");
+            if (logBins && binQ.valid) {
+                var planSeen = new HashSet<int>(); for (int i=0;i<pop.Count;i++) planSeen.Add(pop[i].plan);
+                int planOcc = planSeen.Count;
+                Debug.Log($"[BINS] occupied {planOcc}/27  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
+            }
 
             // --- emit events for the feed ---
             if (bornSince > 0 || diedSince > 0)

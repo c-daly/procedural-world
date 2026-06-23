@@ -1,5 +1,6 @@
 using System.Text;
 using ProceduralWorld;
+using UnityEngine;
 using static ProceduralWorld.Life.TraitSchema;
 
 namespace ProceduralWorld.Life
@@ -33,6 +34,54 @@ namespace ProceduralWorld.Life
             string sp = (d < Epithet.Length && eff[d] >= 0.12f) ? Epithet[d] : "vulgaris";
             return $"{genus} {sp}";
         }
+
+        // 3-axis bauplan: Frame {unitary,segmented,radial} x Build {gracile,intermediate,robust}
+        // x Gait {sessile,cruiser,darter}. <=27 codes. Bins are data-relative quantiles (anti-collapse [C4]);
+        // a child re-bins only if it crosses a cut by a margin (anti-flicker [C4]).
+        // parts passed separately because Morpho has no .parts field; caller passes Ent.parts (g.PartCount())
+        // so the Frame axis uses the SAME source as the bin quantiles (both read Ent.parts).
+        public static int PlanCode(Morpho m, int parts, int prevPlan, OceanColony.BinQuantiles q)
+        {
+            if (!q.valid) return 13;                         // neutral mid code (frame1,build1,gait1) until bins populate
+            int pf = prevPlan >= 0 ? prevPlan : -1;
+            int pFrame = pf >= 0 ? pf / 9       : -1;
+            int pBuild = pf >= 0 ? (pf / 3) % 3 : -1;
+            int pGait  = pf >= 0 ? pf % 3       : -1;
+
+            // Frame: a combined parts+symmetry axis. High asymmetry overrides toward "radial/asymmetric" (2).
+            int frame;
+            if (m.asymmetry > 0.5f) frame = 2;
+            else frame = Bin(parts, q.partsLo, q.partsHi, pFrame, q.partsHi - q.partsLo);
+            int build = Bin(m.bulk / (m.area + 1e-3f), q.buildLo, q.buildHi, pBuild, q.buildHi - q.buildLo);
+            int gait  = Bin(m.swimProxy,               q.gaitLo,  q.gaitHi,  pGait,  q.gaitHi  - q.gaitLo);
+            return frame * 9 + build * 3 + gait;             // 0..26
+        }
+
+        // Quantile bin with hysteresis: stay in prevBin unless the value crosses the cut by hysteresis*span.
+        static int Bin(float v, float lo, float hi, int prevBin, float span)
+        {
+            float h = OceanColony.binHysteresisStatic * Mathf.Max(span, 1e-4f);   // deadband relative to cut spacing
+            int raw = v < lo ? 0 : (v < hi ? 1 : 2);
+            if (prevBin < 0) return raw;                     // founder: no parent bin, take the raw bin
+            if (raw == prevBin) return prevBin;
+            // moving up: require clearing the upper edge of prevBin by h; moving down: clearing the lower edge by h
+            if (raw > prevBin) { float edge = (prevBin == 0) ? lo : hi; return (v >= edge + h) ? raw : prevBin; }
+            else               { float edge = (prevBin == 2) ? hi : lo; return (v <= edge - h) ? raw : prevBin; }
+        }
+
+        // form words indexed by PlanCode (0..26): frame*9 + build*3 + gait.
+        // frame {unitary,segmented,radial} x build {gracile,robust*} x gait {sessile,cruiser,darter}.
+        // Coarse + memorable; collisions across rare codes are acceptable (design M3: scatter is primary).
+        static readonly string[] FormWord = {
+            // frame 0 (unitary)
+            "sessilis","vagans","fusiform",  "robustus","crassus","torpedo",  "discoidalis","lenticularis","sagitta",
+            // frame 1 (segmented)
+            "annulatus","reptans","nectens", "loricatus","armatus","velifer",  "vermiformis","flexilis","anguilla",
+            // frame 2 (radial/asymmetric)
+            "radiatus","stellatus","gyrans", "nodosus","tuberosus","rotans",   "asymmetros","distortus","spiralis"
+        };
+        public static string FormEpithet(int plan) =>
+            (plan >= 0 && plan < FormWord.Length) ? FormWord[plan] : "incertae";
 
         // A plain-language description: list the traits it has actually invested in.
         public static string Describe(float[] eff, bool vent)
