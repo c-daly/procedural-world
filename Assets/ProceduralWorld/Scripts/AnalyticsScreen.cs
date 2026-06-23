@@ -72,6 +72,11 @@ namespace ProceduralWorld
         readonly CachedText cachedTraitsNow = new CachedText();
         readonly CachedText cachedMorphMap  = new CachedText();   // 6-row morph->function map
 
+        // --- Graph hover bubbles (H1): one CachedText per graphId; stamp = (graphId<<16)|sampleAgo ---
+        // Rebuilds only when the integer sample column changes -- no per-mouse-move alloc.
+        readonly System.Collections.Generic.Dictionary<int, CachedText> graphHoverBubbles = new();
+        Vector2 _mouse;   // captured once per OnGUI call; passed to DrawGraphHover via field (avoids threading mouse through every Draw* call)
+
         void Start()
         {
             colony = FindFirstObjectByType<Life.OceanColony>();
@@ -409,6 +414,7 @@ namespace ProceduralWorld
             if (colony == null) return;
             // One mouse capture per frame -- shared by all tabs that need hover (H2, H1).
             Vector2 mouse = Event.current.mousePosition;
+            _mouse = mouse;   // also stored as field so DrawGraphHover (called from DrawPopulation etc.) can read it
             switch (tab)
             {
                 case 0: DrawPopulation(x, y, w); break;
@@ -438,13 +444,63 @@ namespace ProceduralWorld
             return new Rect(x + col * (gw + 24f), y + row * (gh + 18f), gw, gh);
         }
 
+        // DrawGraphHover: draws the graph (Graph.Draw), then if mouse is inside the texture rect:
+        //   - draws a 1px white crosshair (zero alloc: GUI.DrawTexture on whiteTexture)
+        //   - draws a hover bubble whose CachedText is keyed on (graphId<<16)|sampleAgo
+        //     so it rebuilds only when the integer sample column changes (H1).
+        // mouse is captured once per frame in OnGUI and passed in (no per-call Event.current).
+        void DrawGraphHover(Rect r, Texture2D tex, string title, int graphId, params (Graph.Series s, string name)[] lines)
+        {
+            Graph.Draw(r, tex, lbl, title);
+
+            // The texture sub-rect (below the label) is what Graph.Draw draws into.
+            float labelH = lbl.fontSize + 6f;
+            var texRect = new Rect(r.x, r.y + labelH, r.width, r.height - labelH);
+            var mouse = _mouse;   // read field set once per OnGUI call
+
+            if (!texRect.Contains(mouse) || lines == null || lines.Length == 0) return;
+
+            // Draw 1px crosshair using whiteTexture (zero alloc).
+            float cx = mouse.x;
+            float cy = mouse.y;
+            var prevCol = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, 0.55f);
+            GUI.DrawTexture(new Rect(cx, texRect.y, 1f, texRect.height), Texture2D.whiteTexture);     // vertical bar
+            GUI.DrawTexture(new Rect(texRect.x, cy, texRect.width, 1f),  Texture2D.whiteTexture);     // horizontal bar
+            GUI.color = prevCol;
+
+            // Sample the primary series to get sampleAgo (integer column index from right).
+            if (!Graph.ValueAt(texRect, lines[0].s, mouse, out float _, out int sampleAgo)) return;
+
+            int bubbleStamp = (graphId << 16) | Mathf.Clamp(sampleAgo, 0, 0xFFFF);
+            if (!graphHoverBubbles.TryGetValue(graphId, out var bubble))
+            {
+                bubble = new CachedText(); graphHoverBubbles[graphId] = bubble;
+            }
+
+            if (bubble.Dirty(bubbleStamp))
+            {
+                float secsAgo = sampleAgo * 0.5f;   // 0.5s per sample epoch
+                var sb = bubble.Begin(bubbleStamp);
+                sb.Append(secsAgo.ToString("F1")); sb.Append("s ago");
+                foreach (var (s, name) in lines)
+                {
+                    Graph.ValueAt(texRect, s, mouse, out float v, out int _);
+                    sb.Append(" · "); sb.Append(name); sb.Append(" "); sb.Append(v.ToString("F0"));
+                }
+                bubble.End();
+            }
+
+            DrawTip(mouse, bubble.Content, small);
+        }
+
         void DrawPopulation(float x, float y, float w)
         {
             float gh = Mathf.Min(220f, (Screen.height - y - 40f) / 2f - 18f);
-            Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txPop, lbl, "total population");
-            Graph.Draw(GraphRect(x, y, w, 1, 0, gh), txNiche, lbl, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color> / <color=#d2d8e2>snow-eaters</color>");
-            Graph.Draw(GraphRect(x, y, w, 0, 1, gh), txVital, lbl, "<color=#8cffa6>births</color> / <color=#ff8080>deaths</color> per 0.5s");
-            Graph.Draw(GraphRect(x, y, w, 1, 1, gh), txCause, lbl, "deaths by cause — <color=#cccc66>starve</color> / <color=#ff9e4d>predation</color> / <color=#99b3ff>pressure</color>");
+            DrawGraphHover(GraphRect(x, y, w, 0, 0, gh), txPop,   "total population",                                                                                          0,  (sPop, "pop"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 0, gh), txNiche, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color> / <color=#d2d8e2>snow-eaters</color>",     1,  (sDrift, "drift"), (sRift, "rift"), (sSnow, "snow"));
+            DrawGraphHover(GraphRect(x, y, w, 0, 1, gh), txVital, "<color=#8cffa6>births</color> / <color=#ff8080>deaths</color> per 0.5s",                                    2,  (sBirthRate, "born"), (sDeathRate, "died"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 1, gh), txCause, "deaths by cause — <color=#cccc66>starve</color> / <color=#ff9e4d>predation</color> / <color=#99b3ff>pressure</color>", 3, (sStarve, "starve"), (sPred, "pred"), (sPress, "press"));
         }
 
         // MORPHOLOGY tab (Task 2.5):
@@ -457,12 +513,12 @@ namespace ProceduralWorld
             float gh = Mathf.Min(200f, (Screen.height - y - 40f) / 2f - 18f);
 
             // Row 0
-            Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txMorphBody, lbl, "body — <color=#99ccff>mass</color> / <color=#ffcc66>bulk</color> / <color=#80ff99>mouth</color>");
-            Graph.Draw(GraphRect(x, y, w, 1, 0, gh), txMorphForm, lbl, "form — <color=#e5b3ff>parts</color> / <color=#80e5e5>area</color> / <color=#ffe580>seg/surf</color>");
+            DrawGraphHover(GraphRect(x, y, w, 0, 0, gh), txMorphBody, "body — <color=#99ccff>mass</color> / <color=#ffcc66>bulk</color> / <color=#80ff99>mouth</color>", 10, (sMorphMass, "mass"), (sMorphBulk, "bulk"), (sMorphMouth, "mouth"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 0, gh), txMorphForm, "form — <color=#e5b3ff>parts</color> / <color=#80e5e5>area</color> / <color=#ffe580>seg/surf</color>",  11, (sMorphParts, "parts"), (sMorphArea, "area"), (sMorphSegSurf, "seg/surf"));
 
             // Row 1 col 0: density graph + reference line at neutralDensity
             var densRect = GraphRect(x, y, w, 0, 1, gh);
-            Graph.Draw(densRect, txMorphDensity, lbl, "density (mass/area proxy)");
+            DrawGraphHover(densRect, txMorphDensity, "density (mass/area proxy)", 12, (sMorphDensity, "density"));
             // Draw a reference line for neutralDensity if the graph has data
             if (colony != null && sMorphDensity.cnt > 0)
             {
@@ -491,9 +547,9 @@ namespace ProceduralWorld
         void DrawTraits(float x, float y, float w)
         {
             float gh = Mathf.Min(220f, (Screen.height - y - 40f) / 2f - 18f);
-            Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txCarn, lbl, "<color=#ff8066>carnivory</color> / <color=#b3b3b3>investment</color>");
-            Graph.Draw(GraphRect(x, y, w, 1, 0, gh), txBody, lbl, "body — <color=#99ccff>mass</color> / <color=#ffcc66>bulk</color> / <color=#80ff99>mouth</color>");
-            Graph.Draw(GraphRect(x, y, w, 0, 1, gh), txEff, lbl, "<color=#ff9980>jaws</color> / <color=#b3e0ff>senses</color> (avg invest)");
+            DrawGraphHover(GraphRect(x, y, w, 0, 0, gh), txCarn, "<color=#ff8066>carnivory</color> / <color=#b3b3b3>investment</color>",          20, (sCarn, "carn"), (sInvest, "invest"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 0, gh), txBody, "body — <color=#99ccff>mass</color> / <color=#ffcc66>bulk</color> / <color=#80ff99>mouth</color>", 21, (sMass, "mass"), (sBulk, "bulk"), (sMouth, "mouth"));
+            DrawGraphHover(GraphRect(x, y, w, 0, 1, gh), txEff,  "<color=#ff9980>jaws</color> / <color=#b3e0ff>senses</color> (avg invest)",       22, (sJaws, "jaws"), (sSenses, "senses"));
             // now: block reads from cachedTraitsNow (zero per-frame $"...", H3)
             GUI.Label(new Rect(x + (w - 24f) / 2f + 24f, y + gh + 18f, (w - 24f) / 2f, 200f), cachedTraitsNow.Content, body);
         }
@@ -560,8 +616,8 @@ namespace ProceduralWorld
         void DrawEconomy(float x, float y, float w)
         {
             float gh = Mathf.Min(240f, (Screen.height - y - 40f) / 2f - 18f);
-            Graph.Draw(GraphRect(x, y, w, 0, 0, gh), txProd, lbl, "producers — <color=#80e68c>plankton</color> / <color=#d2d8e2>snow</color> / <color=#fff080>plant light</color>");
-            Graph.Draw(GraphRect(x, y, w, 1, 0, gh), txDef, lbl, "plant defenses — <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color>");
+            DrawGraphHover(GraphRect(x, y, w, 0, 0, gh), txProd, "producers — <color=#80e68c>plankton</color> / <color=#d2d8e2>snow</color> / <color=#fff080>plant light</color>", 30, (sPlk, "plankton"), (sSnowD, "snow"), (sPLight, "light"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 0, gh), txDef,  "plant defenses — <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color>",                                   31, (sTough, "tough"), (sToxic, "toxic"));
         }
 
         // --- LOG tab (design §6 tab7, Task 1.6) ---
