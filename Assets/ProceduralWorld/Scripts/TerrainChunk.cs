@@ -160,7 +160,29 @@ namespace ProceduralWorld
         }
 
         // ---------- Main thread: upload the computed arrays to Unity meshes ----------
-        public void Apply(ChunkData d, WorldSampler sampler, bool withTrees)
+
+        /// <summary>True when a visual mesh is present but the collider has not yet been assigned.</summary>
+        public bool ColliderPending =>
+            meshCollider != null && meshCollider.sharedMesh == null && meshFilter.sharedMesh != null;
+
+        /// <summary>Assign the collider mesh (budgeted per frame by InfiniteWorld).</summary>
+        public void ApplyCollider()
+        {
+            if (meshCollider != null && meshFilter.sharedMesh != null)
+                meshCollider.sharedMesh = meshFilter.sharedMesh;
+        }
+
+        /// <summary>
+        /// Upload computed chunk data to Unity meshes on the main thread.
+        /// </summary>
+        /// <param name="d">Computed chunk data.</param>
+        /// <param name="sampler">World sampler (for tree scatter).</param>
+        /// <param name="withTrees">Whether to scatter trees.</param>
+        /// <param name="deferCollider">
+        /// When true, skip assigning the collider mesh so InfiniteWorld can assign it later in a
+        /// budgeted loop. The synchronous spawn path passes false so spawn ground is solid on frame 0.
+        /// </param>
+        public void Apply(ChunkData d, WorldSampler sampler, bool withTrees, bool deferCollider = false)
         {
             if (gameObject == null) return;
             gameObject.transform.position = d.position;
@@ -175,7 +197,9 @@ namespace ProceduralWorld
             mesh.RecalculateBounds();
 
             meshFilter.sharedMesh = mesh;
-            if (meshCollider != null) meshCollider.sharedMesh = mesh;
+
+            if (!deferCollider && meshCollider != null)
+                meshCollider.sharedMesh = mesh; // synchronous path: solid on frame 0
 
             ApplyWater(d);
 

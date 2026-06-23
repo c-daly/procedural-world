@@ -40,6 +40,7 @@ namespace ProceduralWorld
         public float viewDistance = 480f;
         [Range(1, 8)] public int chunksBuiltPerFrame = 1;   // mesh UPLOADS applied per frame (cheap; gen is off-thread)
         [Range(1, 16)] public int maxConcurrentBuilds = 6;  // chunks sampled+meshed in parallel on worker threads
+        [Range(1, 8)] public int collidersBakedPerFrame = 1; // collider assignments applied per frame after off-thread bake
 
         [Header("Auto setup (runtime fallback)")]
         public bool autoCreatePlayer = true;
@@ -55,6 +56,7 @@ namespace ProceduralWorld
         readonly Dictionary<TerrainChunk, Task<TerrainChunk.ChunkData>> computing = new();      // sampling+meshing off-thread
         readonly Queue<KeyValuePair<TerrainChunk, TerrainChunk.ChunkData>> applyQueue = new();   // computed, awaiting main-thread upload
         readonly List<TerrainChunk> finishedTmp = new();
+        readonly Queue<TerrainChunk> colliderQueue = new(); // mesh uploaded, collider assign deferred
         Vector2Int lastCoord = new Vector2Int(int.MaxValue, int.MaxValue);
         int radius;
 
@@ -166,12 +168,27 @@ namespace ProceduralWorld
             }
 
             // Upload finished chunks on the main thread (cheap), budgeted so tree scatter stays spread out.
+            // Collider assignment is deferred to the budgeted loop below so mesh cooking is spread across frames.
             int applied = 0;
             while (applyQueue.Count > 0 && applied < chunksBuiltPerFrame)
             {
                 var kv = applyQueue.Dequeue();
                 TerrainChunk c = kv.Key;
-                if (c.gameObject != null && !c.Built) { c.Apply(kv.Value, sampler, true); c.SetActive(true); applied++; }
+                if (c.gameObject != null && !c.Built)
+                {
+                    c.Apply(kv.Value, sampler, true, deferCollider: true);
+                    c.SetActive(true);
+                    applied++;
+                    colliderQueue.Enqueue(c);
+                }
+            }
+
+            // Assign colliders at most collidersBakedPerFrame per frame, spreading the cook cost.
+            int collidersDone = 0;
+            while (colliderQueue.Count > 0 && collidersDone < collidersBakedPerFrame)
+            {
+                TerrainChunk c = colliderQueue.Dequeue();
+                if (c.gameObject != null) { c.ApplyCollider(); collidersDone++; }
             }
         }
 
