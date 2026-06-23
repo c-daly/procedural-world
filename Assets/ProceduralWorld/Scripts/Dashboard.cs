@@ -15,6 +15,7 @@ namespace ProceduralWorld
 
         Life.OceanColony colony; Atmosphere atmo; OceanFood food; StatsScreen stats;
         GUIStyle head, body;
+        GUIContent _statsContent = new GUIContent();
 
         void Start()
         {
@@ -48,7 +49,9 @@ namespace ProceduralWorld
             float w = Mathf.Clamp(fs * 22f, 400f, Screen.width - 28f);
             float x = Screen.width - w - 14f, y = Screen.height * 0.29f + 8f;   // sits below the minimap
 
-            float sh = (stats != null) ? body.CalcHeight(new GUIContent(stats.Readout), w) : lineH * 8f;
+            // measure stats.Readout ONCE: reuse the same GUIContent + CalcHeight for the panel-height pre-measure and the draw
+            float sh = lineH * 8f;
+            if (stats != null) { _statsContent.text = stats.Readout; sh = body.CalcHeight(_statsContent, w); }
             float panelH = (head.fontSize + 6f) + lineH + sh + lineH * 2.2f + 24f;
 
             var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.66f);
@@ -64,9 +67,7 @@ namespace ProceduralWorld
             // ---- WHERE YOU ARE (local environment readout, folded in from StatsScreen) ----
             if (stats != null)
             {
-                var content = new GUIContent(stats.Readout);
-                float h = body.CalcHeight(content, w);
-                GUI.Label(new Rect(x, y, w, h), content, body); y += h + 2f;
+                GUI.Label(new Rect(x, y, w, sh), _statsContent, body); y += sh + 2f;
             }
             bool cur = colony != null && colony.CurrentsReady;
             int vents = food != null ? food.Vents.Count : 0, cols = colony != null ? colony.Colonies : 0;
