@@ -1093,6 +1093,57 @@ namespace ProceduralWorld.Life
         public int AnalyticsEpoch { get; private set; }
         float analyticsTimer;
 
+        // --- EntSnap: by-value snapshot of a creature (design §5, §11 C5) ---
+        // Never holds an Ent reference (Ents are recycled via swap-remove).
+        // eff is POOLED -- allocated once per slot by the consumer arrays; SnapInto copies in place (no Clone()).
+        // name is rebuilt only on identity change to avoid per-sample Narrative.Name allocation.
+        public struct EntSnap
+        {
+            public int    id;
+            public int    parts, gen, births;
+            public bool   alive, vent;
+            public Vector3 pos;
+            // morpho floats (14 fields matching Ent)
+            public float  energy, mass, area, carnivory, density, mouth, bulk;
+            public float  fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
+            public float[] eff;   // length F_Count; pooled -- do NOT replace or Clone, only copy into
+            public string  name;
+        }
+
+        // Copy creature scalars + eff into an existing EntSnap slot (no allocation on steady state).
+        // Rebuilds name only when the creature's identity changes (id differs).
+        void SnapInto(ref EntSnap dst, Ent c)
+        {
+            dst.parts      = c.parts;
+            dst.gen        = c.gen;
+            dst.births     = c.births;
+            dst.alive      = true;
+            dst.vent       = c.vent;
+            dst.pos        = c.pos;
+            dst.energy     = c.energy;
+            dst.mass       = c.mass;
+            dst.area       = c.area;
+            dst.carnivory  = c.carnivory;
+            dst.density    = c.density;
+            dst.mouth      = c.mouth;
+            dst.bulk       = c.bulk;
+            dst.fineness   = c.fineness;
+            dst.girth      = c.girth;
+            dst.propArea   = c.propArea;
+            dst.asymmetry  = c.asymmetry;
+            dst.compactness = c.compactness;
+            dst.swimProxy  = c.swimProxy;
+            dst.agility    = c.agility;
+            if (dst.eff != null && c.eff != null)
+                System.Array.Copy(c.eff, dst.eff, F_Count);
+            // rebuild name only on identity change (avoid per-sample Narrative.Name call)
+            if (dst.id != c.id)
+            {
+                dst.name = Narrative.Name(c.eff, c.carnivory, c.plan);
+                dst.id   = c.id;
+            }
+        }
+
         // Death id queue: hot loop enqueues only an int (O(1), gated). DrainNotableDeaths (Phase 4)
         // flips alive flags on the sample edge. Cap at DeathQCap; overflow is caught by WarpToId's false return (M1).
         readonly List<int> notableDeaths = new List<int>();
