@@ -99,8 +99,6 @@ namespace ProceduralWorld.Life
             sampler = world.Sampler; seaY = world.seaLevelY;
             Shader.SetGlobalFloat("_SeaLevelY", seaY);   // feeds CreatureLit's depth-fade water-depth term
             atmo = FindFirstObjectByType<Atmosphere>();
-            var oldPlankton = FindFirstObjectByType<Plankton>();
-            if (oldPlankton != null) oldPlankton.enabled = false;   // this registry replaces the old player-tied plankton
             fpc = FindFirstObjectByType<FirstPersonController>();    // disabled while inspecting so the mouse is a pointer
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f,
