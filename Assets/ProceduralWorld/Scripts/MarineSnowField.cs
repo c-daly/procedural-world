@@ -23,12 +23,7 @@ namespace ProceduralWorld
             // no starting layer: the guild must live off real fallout from the start (a free pool causes an instant detritivore bloom)
         }
 
-        int Idx(float x, float z)
-        {
-            int ix = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(x, worldSize) / cell), 0, n - 1);
-            int iz = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(z, worldSize) / cell), 0, n - 1);
-            return iz * n + ix;
-        }
+        int Idx(float x, float z) => GridMath.CellOf(x, z, worldSize, cell, n);
 
         // planktonLoss: the plankton field's per-cell turnover THIS tick (already a per-tick amount,
         // same resolution & indexing -> index-aligned). Adds fallout, then remineralizes.

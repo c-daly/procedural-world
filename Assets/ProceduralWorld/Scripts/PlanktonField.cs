@@ -101,12 +101,7 @@ namespace ProceduralWorld
             diel = Mathf.Clamp01(dielDaylight);
         }
 
-        int CellOfXZ(float x, float z)
-        {
-            int ix = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(x, worldSize) / cell), 0, n - 1);
-            int iz = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(z, worldSize) / cell), 0, n - 1);
-            return iz * n + ix;
-        }
+        int CellOfXZ(float x, float z) => GridMath.CellOf(x, z, worldSize, cell, n);
         public int CellOf(float x, float z) => CellOfXZ(x, z);
         public int BandOf(float depthMeters)
         {
