@@ -1402,7 +1402,7 @@ namespace ProceduralWorld.Life
         // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance.
         public class Species
         {
-            public string genus, species, desc; public int count; public bool vent;
+            public string genus, species, desc; public int count; public bool vent; public int plan;   // Leg C: bauplan code for this key
             public float[] avgEff; public float avgMass, avgEnergy, avgDensity, avgSpeed, avgGen, avgCarn;
         }
         public List<Species> Census()
@@ -1411,11 +1411,16 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                string full = Narrative.Name(c.eff, c.carnivory);
+                string full = Narrative.Name(c.eff, c.carnivory, c.plan);   // Leg C: 3-arg key (genus species formword)
                 if (!map.TryGetValue(full, out var s))
                 {
                     int sp = full.IndexOf(' ');
-                    s = new Species { genus = sp > 0 ? full.Substring(0, sp) : full, species = sp > 0 ? full.Substring(sp + 1) : "", vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count] };
+                    s = new Species {
+                        genus   = sp > 0 ? full.Substring(0, sp) : full,
+                        species = sp > 0 ? full.Substring(sp + 1) : "",   // "<epithet> <formword>" rides here (design 7.2)
+                        vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count],
+                        plan = c.plan   // first-seen plan for this key
+                    };
                     map[full] = s;
                 }
                 s.count++;
