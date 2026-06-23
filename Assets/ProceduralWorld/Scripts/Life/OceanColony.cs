@@ -1302,11 +1302,32 @@ namespace ProceduralWorld.Life
         // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
         int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap;
 
+        // --- DrainNotableDeaths: flip alive=false on recorded Notables for queued dead ids (design §11 C4) ---
+        // Called at the TOP of ScanPopulation (before re-evaluating records). O(deaths×9) once/sample.
+        // Queue overflow past DeathQCap is caught by WarpToId's false return (M1).
+        void DrainNotableDeaths()
+        {
+            if (_notables == null) { notableDeaths.Clear(); return; }
+            for (int di = 0; di < notableDeaths.Count; di++)
+            {
+                int deadId = notableDeaths[di];
+                for (int k = 0; k < 9; k++)
+                {
+                    if (_notables[k].snap.id == deadId)
+                        _notables[k].snap.alive = false;
+                }
+            }
+            notableDeaths.Clear();
+        }
+
         // ONE manual O(N) pass over pop -- zero LINQ, zero closures (design §8, M6).
         // Accumulates 4 guild MorphAggs + avgEff sums; divides once at the end.
-        // Also refreshes Outliers[7] (design §5, §11 C5).
+        // Also refreshes Outliers[7] and Notables[9] (design §5, §11 C5/C3).
         void ScanPopulation()
         {
+            // Phase 4.3: drain the notable-death queue FIRST (before re-evaluating records)
+            DrainNotableDeaths();
+
             int n = pop.Count;
             // ensure avgEff buffer is allocated
             if (_snap.avgEff == null || _snap.avgEff.Length != F_Count)
