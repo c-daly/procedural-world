@@ -1178,14 +1178,156 @@ namespace ProceduralWorld.Life
             EmitLog(k, cat, msg);
         }
 
-        // Single sample clock (M5, Task 1.6): 0.5s timer, gated by AnalyticsWanted.
-        // Phase 1 body: only bumps AnalyticsEpoch so the screen reacts. Phase 2 fills the real scan.
+        // --- MorphAgg: per-guild accumulator for ratio-of-averages (design §5, M6) ---
+        // All fields are sums; the computed properties divide once at the end of the scan.
+        public struct MorphAgg
+        {
+            public int   count;
+            public float sumMass, sumBulk, sumMouth, sumArea, sumParts, sumEnergy, sumCarnivory;
+            public float sumFineness, sumPropArea, sumAsymmetry, sumSwimProxy;
+            public float sumInvest;   // InvestSum(eff)
+
+            // Ratio-of-averages (M6): computed once after the scan pass, not per entity.
+            public float AvgMass      => count > 0 ? sumMass      / count : 0f;
+            public float AvgBulk      => count > 0 ? sumBulk      / count : 0f;
+            public float AvgMouth     => count > 0 ? sumMouth     / count : 0f;
+            public float AvgArea      => count > 0 ? sumArea      / count : 0f;
+            public float AvgParts     => count > 0 ? sumParts     / count : 0f;
+            public float AvgEnergy    => count > 0 ? sumEnergy    / count : 0f;
+            public float AvgCarnivory => count > 0 ? sumCarnivory / count : 0f;
+            public float AvgFineness  => count > 0 ? sumFineness  / count : 0f;
+            public float AvgPropArea  => count > 0 ? sumPropArea  / count : 0f;
+            public float AvgAsymmetry => count > 0 ? sumAsymmetry / count : 0f;
+            public float AvgSwimProxy => count > 0 ? sumSwimProxy / count : 0f;
+            public float AvgInvest    => count > 0 ? sumInvest    / count : 0f;
+            // SegSurf: ratio-of-averages of parts/area (M6: one division at end, not per entity)
+            public float SegSurf      => sumArea > 0f ? sumParts / sumArea : 0f;
+        }
+
+        // --- Snapshot: the colony's analytics census captured each 0.5s scan (design §5) ---
+        // Counts + reused avgEff buffer + 4 guild MorphAggs (overall/drift/rift/detritivore).
+        // Per-0.5s birth/death/starve/pred/press deltas computed in the scan (single clock, M5).
+        public struct Snapshot
+        {
+            public int pop, drifters, rifters, detritivores;
+            // per-0.5s delta counters (births/deaths on the single 0.5s clock)
+            public int bornDelta, diedDelta, starvedDelta, predDiedDelta, crushDiedDelta;
+            public float[] avgEff;        // length F_Count; reused buffer (allocated once)
+            public MorphAgg[] guild;      // length 4: [0]=overall [1]=drift [2]=rift [3]=detritivore
+        }
+
+        Snapshot _snap;
+        public Snapshot Snap => _snap;
+        public List<Species> CensusCached { get; private set; }
+        public List<PlantSpecies> PlantCensusCached { get; private set; }
+
+        // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
+        int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap;
+
+        // ONE manual O(N) pass over pop -- zero LINQ, zero closures (design §8, M6).
+        // Accumulates 4 guild MorphAggs + avgEff sums; divides once at the end.
+        void ScanPopulation()
+        {
+            int n = pop.Count;
+            // ensure avgEff buffer is allocated
+            if (_snap.avgEff == null || _snap.avgEff.Length != F_Count)
+                _snap.avgEff = new float[F_Count];
+            // ensure guild array is allocated
+            if (_snap.guild == null || _snap.guild.Length != 4)
+                _snap.guild = new MorphAgg[4];
+
+            // zero the aggregators
+            System.Array.Clear(_snap.avgEff, 0, F_Count);
+            for (int g = 0; g < 4; g++) _snap.guild[g] = default;
+
+            // counts
+            int popCount = 0, driftCount = 0, riftCount = 0, detrCount = 0;
+
+            // ONE loop, manual, no LINQ/closures
+            for (int i = 0; i < n; i++)
+            {
+                var c = pop[i];
+                int troph = TrophyOf(c);   // 0=photo, 1=chemo, 2=detritus
+                float invest = InvestSum(c.eff);
+
+                // overall guild [0]
+                ref var all = ref _snap.guild[0];
+                all.count++;
+                all.sumMass      += c.mass;
+                all.sumBulk      += c.bulk;
+                all.sumMouth     += c.mouth;
+                all.sumArea      += c.area;
+                all.sumParts     += c.parts;
+                all.sumEnergy    += c.energy;
+                all.sumCarnivory += c.carnivory;
+                all.sumFineness  += c.fineness;
+                all.sumPropArea  += c.propArea;
+                all.sumAsymmetry += c.asymmetry;
+                all.sumSwimProxy += c.swimProxy;
+                all.sumInvest    += invest;
+
+                // avgEff sum (all guilds)
+                for (int fi = 0; fi < F_Count; fi++) _snap.avgEff[fi] += c.eff[fi];
+
+                // per-guild accumulators [1]=drift [2]=rift [3]=detritivore
+                int gi = troph == 0 ? 1 : troph == 1 ? 2 : 3;
+                ref var guild = ref _snap.guild[gi];
+                guild.count++;
+                guild.sumMass      += c.mass;
+                guild.sumBulk      += c.bulk;
+                guild.sumMouth     += c.mouth;
+                guild.sumArea      += c.area;
+                guild.sumParts     += c.parts;
+                guild.sumEnergy    += c.energy;
+                guild.sumCarnivory += c.carnivory;
+                guild.sumFineness  += c.fineness;
+                guild.sumPropArea  += c.propArea;
+                guild.sumAsymmetry += c.asymmetry;
+                guild.sumSwimProxy += c.swimProxy;
+                guild.sumInvest    += invest;
+
+                popCount++;
+                if (troph == 0) driftCount++;
+                else if (troph == 1) riftCount++;
+                else detrCount++;
+            }
+
+            // divide avgEff once (ratio-of-averages, M6)
+            if (popCount > 0)
+                for (int fi = 0; fi < F_Count; fi++) _snap.avgEff[fi] /= popCount;
+
+            // counts
+            _snap.pop         = popCount;
+            _snap.drifters    = driftCount;
+            _snap.rifters     = riftCount;
+            _snap.detritivores = detrCount;
+
+            // per-0.5s deltas on the single colony clock (M5 -- moved from the screen)
+            _snap.bornDelta      = Mathf.Max(0, bornTotal      - _lastBornSnap);
+            _snap.diedDelta      = Mathf.Max(0, diedTotal      - _lastDiedSnap);
+            _snap.starvedDelta   = Mathf.Max(0, starvedTotal   - _lastStarvedSnap);
+            _snap.predDiedDelta  = Mathf.Max(0, predDiedTotal  - _lastPredSnap);
+            _snap.crushDiedDelta = Mathf.Max(0, crushDiedTotal - _lastCrushSnap);
+            _lastBornSnap      = bornTotal;
+            _lastDiedSnap      = diedTotal;
+            _lastStarvedSnap   = starvedTotal;
+            _lastPredSnap      = predDiedTotal;
+            _lastCrushSnap     = crushDiedTotal;
+
+            // cache Census and PlantCensus (screen reads, never re-runs during the frame)
+            CensusCached      = Census();
+            PlantCensusCached = PlantCensus();
+        }
+
+        // Single sample clock (M5, Task 1.6 + Task 2.2): 0.5s timer, gated by AnalyticsWanted.
+        // Calls ScanPopulation (one O(N) pass) and bumps AnalyticsEpoch so the screen reacts.
         void SampleAnalytics(float dt)
         {
             if (!AnalyticsWanted) return;
             analyticsTimer += dt;
             if (analyticsTimer < 0.5f) return;
             analyticsTimer = 0f;
+            ScanPopulation();
             AnalyticsEpoch++;
         }
 
