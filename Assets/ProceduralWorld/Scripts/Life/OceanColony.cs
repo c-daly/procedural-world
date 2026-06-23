@@ -714,17 +714,16 @@ namespace ProceduralWorld.Life
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                plankton.ToughAt(c.pos.x, c.pos.z, pband), plankton.ToxicAt(c.pos.x, c.pos.z, pband));
                     float stockGain = grazeRate * grazeable * palat * photo * fe * feedArea * herb * dt;
-                    // FLUX path: split this tick's regrowth ~1/N; lone grazer -> share~1 (founder floor via max(claim,w))
+                    // FLUX path: split grazeable stock ~1/N; lone grazer -> share~1 (founder floor via max(claim,w))
                     int pcell = plankton.CellOf(c.pos.x, c.pos.z);
                     float pw = photo * feedArea * herb;
                     float pshare = pw / Mathf.Max(grazeClaim != null ? grazeClaim[pcell] : pw, pw);
-                    float pflux = plankton.GrowthAt(c.pos.x, c.pos.z, pband);
-                    float fluxGain = grazeRate * productivityScale * pflux * pshare * palat * fe * dt;
+                    float fluxGain = grazeRate * productivityScale * grazeable * pshare * palat * fe * dt;
                     float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += photoIntake;
                     c.intakeThisTick += photoIntake;
                     float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * dt;
-                    float fluxDep  = grazeImpact * pflux * pshare * palat * dt;
+                    float fluxDep  = grazeImpact * grazeable * pshare * palat * dt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
                 // CHEMOSYNTHETIC base -- graze the standing vent bacteria mat (a depletable producer the vent
