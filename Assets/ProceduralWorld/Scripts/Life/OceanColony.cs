@@ -1787,6 +1787,7 @@ namespace ProceduralWorld.Life
             public string genus, species, desc; public int count; public bool vent; public int plan;   // Leg C: bauplan code for this key
             public float[] avgEff; public float avgMass, avgEnergy, avgDensity, avgSpeed, avgGen, avgCarn;
             public float avgFineness, avgPropArea, avgAsymmetry, avgSwimProxy;   // Leg C morpho averages (for Area-3 Morphology view)
+            public float avgMouth, avgBulk, avgArea, avgParts, avgAge;           // Area-3 Phase 3.1: backs Lifespan extreme (H5) + DetailTip
         }
         public List<Species> Census()
         {
@@ -1809,6 +1810,7 @@ namespace ProceduralWorld.Life
                 s.count++;
                 s.avgMass += c.mass; s.avgEnergy += c.energy; s.avgDensity += c.density; s.avgSpeed += c.speed; s.avgGen += c.gen; s.avgCarn += c.carnivory;
                 s.avgFineness += c.fineness; s.avgPropArea += c.propArea; s.avgAsymmetry += c.asymmetry; s.avgSwimProxy += c.swimProxy;
+                s.avgMouth += c.mouth; s.avgBulk += c.bulk; s.avgArea += c.area; s.avgParts += c.parts; s.avgAge += Time.time - c.bornTime;
                 for (int k = 0; k < F_Count; k++) s.avgEff[k] += c.eff[k];
             }
             var list = new List<Species>(map.Values);
@@ -1817,6 +1819,7 @@ namespace ProceduralWorld.Life
                 float n = Mathf.Max(1, s.count);
                 s.avgMass /= n; s.avgEnergy /= n; s.avgDensity /= n; s.avgSpeed /= n; s.avgGen /= n; s.avgCarn /= n;
                 s.avgFineness /= n; s.avgPropArea /= n; s.avgAsymmetry /= n; s.avgSwimProxy /= n;
+                s.avgMouth /= n; s.avgBulk /= n; s.avgArea /= n; s.avgParts /= n; s.avgAge /= n;
                 for (int k = 0; k < F_Count; k++) s.avgEff[k] /= n;
             }
             list.Sort((a, b) => b.count - a.count);
