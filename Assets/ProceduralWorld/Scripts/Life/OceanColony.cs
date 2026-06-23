@@ -87,6 +87,23 @@ namespace ProceduralWorld.Life
         public float nicheMeanBlend = 0.1f;         // weak blend of T_niche toward survivor mean (fix H1 -- small keeps exogenous anchor dominant)
         public float nicheRecoveryFloor = 30f;      // don't apply formFit while a niche has fewer creatures than this (fix H2)
 
+        [Header("Form — naming (Leg C)")]
+        public float binHysteresis = 0.10f;     // deadband on a quantile crossing, RELATIVE to the cut spacing (anti-flicker, modeled on LOD 1.15x at line 238)
+        public int   binSampleCap  = 512;       // cap the per-recompute sample (cheap sort), like PlantCensus's cells/512
+        public bool  logBins       = true;      // [BINS] occupancy diagnostic each census tick (Phase-5 verify; gate off later)
+
+        // the live tertile cut-points of the three bauplan axes (recomputed on the slow census timer)
+        public struct BinQuantiles {
+            public float partsLo, partsHi;     // Frame axis: PartCount tertiles
+            public float buildLo, buildHi;     // Build axis: bulk/(area+eps) tertiles
+            public float gaitLo,  gaitHi;      // Gait axis: swimProxy tertiles
+            public bool  valid;                // false until first populated -> PlanCode returns a neutral mid code
+        }
+        BinQuantiles binQ;                      // current cuts; threaded into PlanCode
+        readonly List<float> _qParts = new(), _qBuild = new(), _qGait = new();   // scratch, reused (no per-tick alloc)
+
+        const float BuildEps = 1e-3f;
+
         // Leg B state: running accumulators reset each Log() tick; refreshed means + niche optima
         float meanRawFit = 1f;          // population mean of raw_i (Gaussian fitness); initialized 1 so formFit=1 before first refresh
         int[] nichePop;                 // count per trophy guild (size 3: photo/chemo/detritus)
@@ -316,6 +333,30 @@ namespace ProceduralWorld.Life
             c.asymmetry
         };
 
+        void RecomputeBinQuantiles()
+        {
+            if (pop.Count < 6) { binQ.valid = false; return; }   // too small to bin meaningfully -> neutral codes
+            _qParts.Clear(); _qBuild.Clear(); _qGait.Clear();
+            int step = Mathf.Max(1, pop.Count / binSampleCap);
+            for (int i = 0; i < pop.Count; i += step)
+            {
+                var c = pop[i];
+                _qParts.Add(c.parts);
+                _qBuild.Add(c.bulk / (c.area + BuildEps));
+                _qGait.Add(c.swimProxy);   // PRECONDITION: Ent.swimProxy from Area 0/1
+            }
+            _qParts.Sort(); _qBuild.Sort(); _qGait.Sort();
+            Tertiles(_qParts, out binQ.partsLo, out binQ.partsHi);
+            Tertiles(_qBuild, out binQ.buildLo, out binQ.buildHi);
+            Tertiles(_qGait,  out binQ.gaitLo,  out binQ.gaitHi);
+            binQ.valid = true;
+        }
+        static void Tertiles(List<float> s, out float lo, out float hi)
+        {
+            int n = s.Count; lo = s[n / 3]; hi = s[(2 * n) / 3];
+            if (hi <= lo) hi = lo + 1e-4f;   // degenerate (everyone equal) -> tiny positive span so bins don't NaN
+        }
+
         // Marine snow rains down each column from ALL its plant bands' senescence. Collapse the per-cell-band
         // plankton Loss into a per-column array (MarineSnowField is a 2D column field aligned to plankton's grid).
         float[] _colSnow;
@@ -356,7 +397,7 @@ namespace ProceduralWorld.Life
             FarTick(dt);
             SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             logTimer += dt;
-            if (logTimer >= 8f) { logTimer = 0f; Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
+            if (logTimer >= 8f) { logTimer = 0f; RecomputeBinQuantiles(); Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
         }
 
         // Birth-rate watch: each interval, report births/sec (overall + by child energy base) and WARN on a sudden
@@ -1150,6 +1191,9 @@ namespace ProceduralWorld.Life
                 float dCarn = dCarnAvg, rCarn = rCarnAvg;
                 Debug.Log($"[NAME] photic ~ {Narrative.Name(de, dCarn)} ({Narrative.Describe(de, false)})  |  vent ~ {Narrative.Name(re, rCarn)} ({Narrative.Describe(re, true)})  |  plankton {Narrative.DescribePlankton(plankton.AverageTough(), plankton.AverageToxic())}");
             }
+
+            if (logBins && binQ.valid)
+                Debug.Log($"[BINS] parts {binQ.partsLo:F1}/{binQ.partsHi:F1}  build {binQ.buildLo:F3}/{binQ.buildHi:F3}  gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}  | n {pop.Count}");
 
             // --- emit events for the feed ---
             if (bornSince > 0 || diedSince > 0)
