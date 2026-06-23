@@ -217,9 +217,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 1a64092b38b65f64a994f95f47efc778, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.Dashboard
-  sampleInterval: 0.5
   panelScale: 1.3
-  tab: 1
 --- !u!1 &70840725
 GameObject:
   m_ObjectHideFlags: 0
@@ -834,30 +832,31 @@ MonoBehaviour:
   sites: 10
   driftPerSite: 3
   riftPerSite: 2
-  maxCount: 10000
+  maxCount: 3000
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
+  carryingCap: 3000
   metabolicRate: 0.25
   mutationRate: 0.12
   energyCap: 16
   disperseBase: 0.12
   disperseCostPerM: 0.002
-  feedRate: 5
+  productivityScale: 42
+  kBlend: 1
+  grazeClaim: []
+  snowClaim: []
   photicTarget: 3
-  shadeRadius: 16
-  shadeK: 0.7
-  grazeRate: 7
+  grazeRate: 15
   grazeImpact: 0.004
   planktonGrowth: 0.4
   planktonRefuge: 0.1
   plantBands: 3
   snowFromDeath: 0.3
-  snowGrazeRate: 2
+  snowGrazeRate: 0.5
   snowImpact: 0.05
   detritusDepth: 130
   detrPerSite: 2
-  feedAreaRef: 1.5
   mouthRef: 0.4
   mouthCapMax: 3
   carnivoryMut: 0.03
@@ -890,10 +889,34 @@ MonoBehaviour:
   deepBlend: 180
   ventEnergy: 8
   riftSpeed: 2
+  snowYield: 0.6
+  lagTau: 8
+  snowLagBlend: 0.5
+  matureAge: 30
+  senesceRate: 0.005
+  swimGain: 1
+  swimBias: 1
+  speedFloor: 0.8
+  speedCeil: 2.8
+  agilK: 0.5
+  swimGainMax: 1
+  massAgilK: 0.15
+  swimCostK: 0.3
+  escapeAgility: 0
+  huntAgility: 0
+  reachFromSpeed: 0
+  formSelectionStrength: 0
+  sigma: 0.5
+  nicheMeanBlend: 0.1
+  nicheRecoveryFloor: 30
   nearRadius: 55
   maxAvatars: 55
   pickRadius: 55
   fieldTickEvery: 3
+  birthRateInterval: 1
+  birthSpikeFactor: 3
+  birthSpikeFloor: 200
+  birthRateLog: 1
 --- !u!4 &1277313723
 Transform:
   m_ObjectHideFlags: 0
@@ -972,7 +995,6 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
-
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
