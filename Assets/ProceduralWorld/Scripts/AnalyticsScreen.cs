@@ -206,7 +206,7 @@ namespace ProceduralWorld
                 {
                     if (ay > Screen.height - 40f) break;
                     string hex = s.vent ? "ff9e4d" : "8cffa6";
-                    if (GUI.Button(new Rect(x, ay, colW, rh), $"<color=#{hex}>{s.genus} {s.species}</color> <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small) && colony != null) { colony.WarpTo(s.genus, s.species); ToggleShow(); break; }
+                    if (GUI.Button(new Rect(x, ay, colW, rh), $"<color=#{hex}>{s.genus} {s.species}</color> <b>×{s.count}</b>  <color=#9aa6b2>{s.desc}</color>", small) && colony != null) { colony.WarpTo(s.genus, s.species, s.plan); ToggleShow(); break; }
                     ay += rh;
                 }
             if (plantCensus != null)
