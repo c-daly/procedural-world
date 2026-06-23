@@ -668,13 +668,7 @@ namespace ProceduralWorld.Life
         }
 
         // The dominant energy base: 0 photo (sunlit plankton), 1 chemo (vent mat), 2 detritus (marine snow).
-        int TrophyOf(Ent c)
-        {
-            float p = c.eff[F_Photo], ch = c.eff[F_Chemo], d = c.eff[F_Detritus];
-            if (ch >= p && ch >= d) return 1;
-            if (d >= p && d >= ch) return 2;
-            return 0;
-        }
+        int TrophyOf(Ent c) => TraitSchema.TrophyOf(c.eff);
 
         // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
@@ -743,8 +737,7 @@ namespace ProceduralWorld.Life
             var child = c.genome.Mutate(rng, mutationRate);
             float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
-            int ct = (ce[F_Chemo] >= ce[F_Photo] && ce[F_Chemo] >= ce[F_Detritus]) ? 1
-                   : (ce[F_Detritus] >= ce[F_Photo] && ce[F_Detritus] >= ce[F_Chemo]) ? 2 : 0;   // the CHILD's evolved energy base decides where it belongs
+            int ct = TraitSchema.TrophyOf(ce);   // the CHILD's evolved energy base decides where it belongs
             if (ct == 1) bornChemoI++; else if (ct == 2) bornDetrI++; else bornPhotoI++;   // birth-rate watch, by child trophy
             bool chemo = ct == 1;   // a chemotroph belongs at a vent (deep); used for the vent-seeking flag
             float pressure = chemo

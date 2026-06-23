@@ -24,8 +24,7 @@ namespace ProceduralWorld.Life
         // so a predator reads as its own genus, not its ancestors' tribe. Species = the standout specialization.
         public static string Name(float[] eff, float carnivory)
         {
-            float pe = eff.Length > F_Photo ? eff[F_Photo] : 0f, ce = eff.Length > F_Chemo ? eff[F_Chemo] : 0f, de = eff.Length > F_Detritus ? eff[F_Detritus] : 0f;
-            int baseE = 0; if (ce >= pe && ce >= de) baseE = 1; else if (de >= pe && de >= ce) baseE = 2;   // energy base: 0 photo / 1 chemo / 2 detritus
+            int baseE = eff.Length >= F_Count ? TrophyOf(eff) : 0;   // energy base: 0 photo / 1 chemo / 2 detritus
             bool pred = carnivory > 0.4f;                                // committed hunter
             string genus = baseE == 1 ? (pred ? "Bathyvenator" : "Bathynectes")
                          : baseE == 2 ? (pred ? "Nivovenator" : "Nivophagus")   // snow-hunter / snow-eater of the deep

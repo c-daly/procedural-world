@@ -14,6 +14,15 @@ namespace ProceduralWorld.Life
             "photosynthesis","chemosynthesis","baroreception","smell","lateral line","electroreception","detritus"
         };
 
+        // 0 photo (plankton) / 1 chemo (vent) / 2 detritus (marine snow). Identical >= tie-rule everywhere.
+        public static int TrophyOf(float[] eff)
+        {
+            float p = eff[F_Photo], ch = eff[F_Chemo], d = eff[F_Detritus];
+            if (ch >= p && ch >= d) return 1;
+            if (d  >= p && d  >= ch) return 2;
+            return 0;
+        }
+
         static TraitSchema()
         {
             if (Names.Length != F_Count)
