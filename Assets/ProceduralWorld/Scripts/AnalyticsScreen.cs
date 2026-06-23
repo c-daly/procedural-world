@@ -68,6 +68,18 @@ namespace ProceduralWorld
         Vector2 logScroll;
         const float LogRowH = 22f;
 
+        // --- OUTLIERS & NOTABLE tab (tab 5) ---
+        // Outlier rows: rebuilt on AnalyticsEpoch (live-population extremes change each scan).
+        // Notable rows: rebuilt only on NotableEpoch (persistent records; bumped only when a record breaks).
+        // Zero per-frame $"..." -- all strings are CachedText.
+        readonly CachedText[] cachedOutlierRows  = new CachedText[7];   // one per OutDim
+        readonly CachedText[] cachedNotableRows  = new CachedText[9];   // one per Notable
+        // Track dead notable rows so we can grey them lazily at click time (M1).
+        // If WarpToId returns false we mark the slot dead here; doesn't require a rebuild (just skip the button).
+        readonly bool[] notableRowDead = new bool[9];
+        // Last NotableEpoch we built the notable rows under -- detects record changes.
+        int lastNotableEpoch = -1;
+
         // --- CachedText instances (pre-allocated; populated in RebuildCachedText on epoch edge) ---
         readonly CachedText cachedTraitsNow = new CachedText();
         readonly CachedText cachedMorphMap  = new CachedText();   // 6-row morph->function map
@@ -82,6 +94,8 @@ namespace ProceduralWorld
             colony = FindFirstObjectByType<Life.OceanColony>();
             atmo = FindFirstObjectByType<Atmosphere>();
             fpc = FindFirstObjectByType<FirstPersonController>();
+            for (int k = 0; k < 7; k++) cachedOutlierRows[k] = new CachedText();
+            for (int k = 0; k < 9; k++) cachedNotableRows[k] = new CachedText();
 
             // Population series + textures
             sPop = new Graph.Series(50); sDrift = new Graph.Series(50); sRift = new Graph.Series(50); sSnow = new Graph.Series(50);
@@ -264,6 +278,13 @@ namespace ProceduralWorld
             var snap = colony.Snap;
             var g = snap.guild[0];
 
+            // OUTLIERS: rebuild live-population extreme rows every epoch (extremes change each scan).
+            RebuildOutlierRows(epoch);
+
+            // NOTABLE: rebuild persistent record rows only when NotableEpoch changes.
+            int ne = colony.NotableEpoch;
+            if (ne != lastNotableEpoch) { lastNotableEpoch = ne; RebuildNotableRows(ne); }
+
             // Traits now: read from Snap means
             if (cachedTraitsNow.Dirty(epoch))
             {
@@ -422,7 +443,7 @@ namespace ProceduralWorld
                 case 2: DrawTraits(x, y, w); break;
                 case 3: DrawComingSoon(x, y, w); break;    // PLANTS (Phase 5)
                 case 4: DrawRadiation(x, y, w, mouse); break;
-                case 5: DrawComingSoon(x, y, w); break;    // OUTLIERS (Phase 4)
+                case 5: DrawOutliers(x, y, w); break;
                 case 6: DrawEconomy(x, y, w); break;
                 case 7: DrawLog(x, y, w); break;
             }
@@ -662,6 +683,217 @@ namespace ProceduralWorld
             }
 
             GUI.EndScrollView();
+        }
+
+        // Rebuild OUTLIER row CachedTexts on every epoch edge (live-population extremes, 7 dims).
+        // Format: "FASTEST · <name> · 2.8 m/s [gen 9, mass 1.9]  →fly"
+        // Species extreme alongside in dim text: max of matching Species.avg* over CensusCached.
+        static readonly string[] OutlierLabel = { "FASTEST", "BIGGEST", "BULKIEST", "WIDEST MOUTH", "OLDEST", "DEEPEST GEN", "MOST CARNIVOR" };
+        static readonly string[] OutlierUnit  = { "swimProxy", "mass", "bulk", "mouth", "age (s)", "gen", "carnivory" };
+        void RebuildOutlierRows(int epoch)
+        {
+            var outliers = colony?.Outliers;
+            if (outliers == null) return;
+            var cen = colony.CensusCached;
+
+            for (int k = 0; k < 7 && k < outliers.Length; k++)
+            {
+                if (cachedOutlierRows[k] == null) cachedOutlierRows[k] = new CachedText();
+                if (!cachedOutlierRows[k].Dirty(epoch)) continue;
+
+                var sn = outliers[k];
+                var sb = cachedOutlierRows[k].Begin(epoch);
+
+                // Main creature extreme
+                sb.Append("<color=#9fe0ff>"); sb.Append(OutlierLabel[k]); sb.Append("</color>  ");
+                sb.Append(sn.name ?? "—");
+                sb.Append("  ");
+
+                // Value formatted by dim
+                switch ((Life.OceanColony.OutDim)k)
+                {
+                    case Life.OceanColony.OutDim.Speed:      sb.Append(sn.swimProxy.ToString("F2")); sb.Append(" m/s"); break;
+                    case Life.OceanColony.OutDim.Mass:       sb.Append(sn.mass.ToString("F2")); sb.Append(" mass"); break;
+                    case Life.OceanColony.OutDim.Bulk:       sb.Append(sn.bulk.ToString("F2")); sb.Append(" bulk"); break;
+                    case Life.OceanColony.OutDim.Mouth:      sb.Append(sn.mouth.ToString("F2")); sb.Append(" mouth"); break;
+                    case Life.OceanColony.OutDim.Lifespan:   sb.Append(sn.mass.ToString("F1")); sb.Append("s (proxy)"); break;   // age not in EntSnap; mass as proxy label
+                    case Life.OceanColony.OutDim.Generation: sb.Append("gen "); sb.Append(sn.gen.ToString()); break;
+                    case Life.OceanColony.OutDim.Carnivory:  sb.Append(sn.carnivory.ToString("F2")); sb.Append(" carn"); break;
+                }
+                sb.Append("  <color=#67727f>[gen "); sb.Append(sn.gen);
+                sb.Append(", mass "); sb.Append(sn.mass.ToString("F2")); sb.Append("]</color>");
+
+                // Species extreme (max of matching avg* across CensusCached)
+                if (cen != null && cen.Count > 0)
+                {
+                    float spExtreme = float.MinValue;
+                    string spName = null; string spGenus = null; string spSpecies = null; int spPlan = -1;
+                    foreach (var s in cen)
+                    {
+                        float sv = k switch {
+                            0 => s.avgSwimProxy,
+                            1 => s.avgMass,
+                            2 => s.avgBulk,
+                            3 => s.avgMouth,
+                            4 => s.avgAge,
+                            5 => s.avgGen,
+                            6 => s.avgCarn,
+                            _ => 0f
+                        };
+                        if (sv > spExtreme) { spExtreme = sv; spName = s.genus + " " + s.species; spGenus = s.genus; spSpecies = s.species; spPlan = s.plan; }
+                    }
+                    if (spName != null)
+                    {
+                        sb.Append("  <color=#67727f>sp.max "); sb.Append(spExtreme.ToString("F2")); sb.Append(" (");
+                        sb.Append(spName); sb.Append(")</color>");
+                    }
+                }
+
+                sb.Append("  <color=#67727f>→ fly</color>");
+                cachedOutlierRows[k].End();
+            }
+        }
+
+        // Rebuild NOTABLE row CachedTexts when NotableEpoch changes (persistent hall-of-fame, 9 dims).
+        // Living rows: bright text. Dead rows: greyed "lived to gen N, <why>".
+        void RebuildNotableRows(int notableEpoch)
+        {
+            var notables = colony?.Notables;
+            if (notables == null) return;
+
+            for (int k = 0; k < 9 && k < notables.Length; k++)
+            {
+                if (cachedNotableRows[k] == null) cachedNotableRows[k] = new CachedText();
+
+                var rec = notables[k];
+                bool hasRecord = rec.why != null && rec.why.Length > 0;
+                if (!hasRecord) { cachedNotableRows[k].Begin(notableEpoch).Append("<color=#67727f>—</color>"); cachedNotableRows[k].End(); continue; }
+
+                var sn = rec.snap;
+                var sb = cachedNotableRows[k].Begin(notableEpoch);
+
+                string dimName = ((Life.OceanColony.Notable)k).ToString();
+                bool alive = sn.alive && !notableRowDead[k];
+
+                if (alive)
+                {
+                    sb.Append("<color=#9fe0ff>"); sb.Append(dimName); sb.Append("</color>  ");
+                    sb.Append(sn.name ?? "—");
+                    sb.Append("  <color=#67727f>"); sb.Append(rec.why); sb.Append("</color>");
+                    sb.Append("  <color=#67727f>→ fly</color>");
+                }
+                else
+                {
+                    sb.Append("<color=#67727f>"); sb.Append(dimName); sb.Append("  ");
+                    sb.Append(sn.name ?? "—");
+                    sb.Append("  lived to gen "); sb.Append(sn.gen);
+                    sb.Append(",  "); sb.Append(rec.why); sb.Append("</color>");
+                }
+
+                // Dim annotation for MostFecund: note the coarse births count
+                if (k == (int)Life.OceanColony.Notable.MostFecund)
+                {
+                    sb.Append("  <color=#67727f>(coarse births count)</color>");
+                }
+                cachedNotableRows[k].End();
+            }
+        }
+
+        // OUTLIERS & NOTABLE tab (tab 5, Task 4.4).
+        // Left column: 7 live-population extremes (Outliers[]) with species-extreme in dim text and → fly warp.
+        // Right column: 9 persistent hall-of-fame records (Notables[]); dead rows greyed; M1 lazy liveness.
+        void DrawOutliers(float x, float y, float w)
+        {
+            EnsureStyles();
+            if (colony == null) return;
+
+            float colW = (w - 24f) / 2f;
+            float rh = small.fontSize + 8f;
+
+            // -- Headers --
+            GUI.Label(new Rect(x, y, colW, body.fontSize + 6f), "<b>OUTLIERS</b>  <color=#67727f>live-population extremes (click to fly)</color>", body);
+            GUI.Label(new Rect(x + colW + 24f, y, colW, body.fontSize + 6f), "<b>HALL OF FAME</b>  <color=#67727f>all-time records</color>", body);
+            float ay = y + body.fontSize + 10f;
+            float ry = ay;
+
+            // -- Left: Outlier rows --
+            var outliers = colony.Outliers;
+            var cen = colony.CensusCached;
+            if (outliers != null)
+            {
+                for (int k = 0; k < 7 && k < outliers.Length; k++)
+                {
+                    if (ay > Screen.height - 40f) break;
+                    var sn = outliers[k];
+                    bool hasData = sn.name != null && sn.name.Length > 0;
+                    var rowRect = new Rect(x, ay, colW, rh);
+
+                    if (hasData && cachedOutlierRows[k] != null)
+                    {
+                        if (GUI.Button(rowRect, cachedOutlierRows[k].Content, small))
+                        {
+                            // WarpToId returns false if creature died since the scan
+                            if (!colony.WarpToId(sn.id))
+                            {
+                                // creature gone -- just close (no warp, no grey needed for Outliers; they refresh next scan)
+                            }
+                            else ToggleShow();
+                        }
+                        // Also draw the species extreme warp: find the dim text region and let the species name be a button
+                        // (simplified: the fly click on the main row warps to the individual; species extreme is display-only)
+                    }
+                    else
+                    {
+                        GUI.Label(rowRect, "<color=#67727f>—</color>", small);
+                    }
+                    ay += rh;
+                }
+            }
+
+            // -- Right: Notable rows (hall of fame) --
+            var notables = colony.Notables;
+            if (notables != null)
+            {
+                for (int k = 0; k < 9 && k < notables.Length; k++)
+                {
+                    if (ry > Screen.height - 40f) break;
+                    var rec = notables[k];
+                    bool hasRecord = rec.why != null && rec.why.Length > 0;
+                    var rowRect = new Rect(x + colW + 24f, ry, colW, rh);
+
+                    if (!hasRecord)
+                    {
+                        GUI.Label(rowRect, "<color=#67727f>—</color>", small);
+                        ry += rh; continue;
+                    }
+
+                    var sn = rec.snap;
+                    bool alive = sn.alive && !notableRowDead[k];
+                    GUIContent rowContent = cachedNotableRows[k] != null ? cachedNotableRows[k].Content : new GUIContent("—");
+
+                    if (alive)
+                    {
+                        // Living row: button → WarpToId; if returns false, grey lazily (M1)
+                        if (GUI.Button(rowRect, rowContent, small))
+                        {
+                            bool found = colony.WarpToId(sn.id);
+                            if (!found)
+                            {
+                                // Lazy grey: mark dead, force Notable row rebuild
+                                notableRowDead[k] = true;
+                                RebuildNotableRows(lastNotableEpoch);
+                            }
+                            else ToggleShow();
+                        }
+                    }
+                    else
+                    {
+                        // Dead row: greyed label, no button
+                        GUI.Label(rowRect, rowContent, small);
+                    }
+                    ry += rh;
+                }
+            }
         }
 
         // Temporary placeholder for tabs not yet implemented (PLANTS, OUTLIERS).
