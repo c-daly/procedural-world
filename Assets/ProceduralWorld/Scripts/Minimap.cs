@@ -10,6 +10,7 @@ public class Minimap : MonoBehaviour
     public float zoom = 0.38f;   // fraction of the world visible across the minimap
 
     Transform player; WorldSampler sampler; Texture2D map, arrow; float worldSize; GUIStyle nLabel; OceanFood food; Camera _cam;
+    Vector2[] _ventUV = System.Array.Empty<Vector2>();   // precomputed v/worldSize for each vent (static after spawn)
 
     void Start()
     {
@@ -24,7 +25,15 @@ public class Minimap : MonoBehaviour
     {
         if (food == null) food = FindFirstObjectByType<OceanFood>();
         if (player == null) { var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform; }
-        _cam = Camera.main;
+        _cam = Camera.main;   // cached here; OnGUI reads _cam (no Camera.main call in the draw path)
+
+        // precompute vent UV (v/worldSize) when the count changes — vents are static after spawn so this runs once
+        if (food != null && worldSize > 0f && _ventUV.Length != food.Vents.Count)
+        {
+            _ventUV = new Vector2[food.Vents.Count];
+            for (int i = 0; i < food.Vents.Count; i++)
+                _ventUV[i] = new Vector2(food.Vents[i].x / worldSize, food.Vents[i].z / worldSize);
+        }
 
         var kb = Keyboard.current;
         if (kb != null && kb.vKey.wasPressedThisFrame && player != null && food != null && food.Vents.Count > 0)
@@ -69,14 +78,16 @@ public class Minimap : MonoBehaviour
         GUI.DrawTextureWithTexCoords(r, map, new Rect(px - zoom * 0.5f, pz - zoom * 0.5f, zoom, zoom));  // centred + wrapping
 
         // vent markers: an orange dot at each vent's wrapped offset from the player
-        if (food != null)
+        // _ventUV holds precomputed v/worldSize per vent (updated in Update when count changes)
+        if (_ventUV.Length > 0)
         {
             GUI.color = new Color(1f, 0.5f, 0.15f);
-            foreach (var v in food.Vents)
+            float halfZoom = zoom * 0.5f;
+            for (int i = 0; i < _ventUV.Length; i++)
             {
-                float dx = Mathf.Repeat(v.x / worldSize - px + 0.5f, 1f) - 0.5f;
-                float dz = Mathf.Repeat(v.z / worldSize - pz + 0.5f, 1f) - 0.5f;
-                if (Mathf.Abs(dx) > zoom * 0.5f || Mathf.Abs(dz) > zoom * 0.5f) continue;
+                float dx = Mathf.Repeat(_ventUV[i].x - px + 0.5f, 1f) - 0.5f;
+                float dz = Mathf.Repeat(_ventUV[i].y - pz + 0.5f, 1f) - 0.5f;
+                if (Mathf.Abs(dx) > halfZoom || Mathf.Abs(dz) > halfZoom) continue;
                 float mx = r.x + (0.5f + dx / zoom) * r.width;
                 float my = r.y + (0.5f - dz / zoom) * r.height;
                 GUI.DrawTexture(new Rect(mx - 3f, my - 3f, 6f, 6f), Texture2D.whiteTexture);
