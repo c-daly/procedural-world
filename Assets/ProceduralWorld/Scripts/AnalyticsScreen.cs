@@ -181,21 +181,24 @@ namespace ProceduralWorld
             plantCensus = colony.PlantCensusCached;
         }
 
-        // Gate Graph.Render to the active tab only (audit #12).
-        // Push() ran for all series above; only the active tab's textures are rebuilt here.
-        // Off-screen tabs are <=0.5s stale on switch -- acceptable (design §10, audit #12).
+        // Gate Graph.Render to the ACTIVE tab only (audit #12).
+        // PushAllSeries() ran unconditionally above -- vmax is always current for every series.
+        // Only the active tab's textures are rebuilt; off-screen tabs are <=0.5s stale on switch -- acceptable.
+        // NOTE: RADIATION (tab 4) has no graph textures; its census rows read colony.CensusCached per-draw.
+        // NOTE: PLANTS (tab 3) and OUTLIERS (tab 5) are "coming soon" -- no textures yet.
+        // Phase 3.2 will add per-row CachedText gating for RADIATION rows (currently plain per-draw reads).
         void RenderActiveTab()
         {
             switch (tab)
             {
-                case 0: RenderPopulationTextures();  break;
+                case 0: RenderPopulationTextures();  break;   // audit #12: only these textures rebuilt this epoch
                 case 1: RenderMorphologyTextures();  break;
                 case 2: RenderTraitsTextures();      break;
-                // 3 PLANTS: coming soon -- no textures to render yet
-                case 4: /* RADIATION: census rows only, no graph textures */ break;
+                // 3 PLANTS: coming soon
+                // 4 RADIATION: no graph textures; census rows drawn from cached colony data
                 // 5 OUTLIERS: coming soon
                 case 6: RenderEconomyTextures();     break;
-                // 7 LOG: no graph textures
+                // 7 LOG: no graph textures (virtualized row draw reads pre-formatted disp strings)
             }
         }
 
