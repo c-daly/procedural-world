@@ -659,7 +659,13 @@ namespace ProceduralWorld.Life
                 }
 
                 // density-dependent: reproduction chance falls to 0 as pop -> carryingCap, so births can't outrun the cap however weak predation is (route-independent brake)
-                if (c.energy >= reproEnergy && pop.Count < maxCount && rng.NextDouble() < Mathf.Clamp01(1f - pop.Count / carryingCap)) Reproduce(c);
+                // kBlend=0 → flat (today's behavior); kBlend=1 → pure-energetic (no density brake beyond hard maxCount ceiling)
+                if (c.energy >= reproEnergy && pop.Count < maxCount)
+                {
+                    float flat = Mathf.Clamp01(1f - pop.Count / carryingCap);
+                    float chance = Mathf.Lerp(flat, 1f, kBlend);
+                    if (rng.NextDouble() < chance) Reproduce(c);
+                }
             }
         }
 
