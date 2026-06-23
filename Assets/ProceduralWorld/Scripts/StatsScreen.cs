@@ -8,7 +8,7 @@ using ProceduralWorld;
 public class StatsScreen : MonoBehaviour
 {
     Transform player; Atmosphere atmo; WorldSampler sampler;
-    bool show = true; public bool standalone = true; string text = ""; float lastLog; GUIStyle style; float seaY;
+    bool show = true; public bool standalone = true; string text = ""; GUIStyle style; float seaY;
     public string Readout => text;   // the unified panel's World tab draws this instead of a second panel
 
     void Start()
@@ -23,7 +23,6 @@ public class StatsScreen : MonoBehaviour
         var kb = Keyboard.current;
         if (kb != null && kb.f1Key.wasPressedThisFrame) show = !show;
         text = Build();
-        if (Time.time - lastLog > 5f) { lastLog = Time.time; Debug.Log("[STATS] " + text.Replace("\n", " | ").Replace("<b>", "").Replace("</b>", "")); }
     }
 
     string Build()
