@@ -40,6 +40,11 @@ namespace ProceduralWorld.Life
         }
     }
 
+    public struct Morpho
+    {
+        public float mass, area, intake, bulk, avgDensity;
+    }
+
     [System.Serializable]
     public class BodyGenome
     {
@@ -166,97 +171,78 @@ namespace ProceduralWorld.Life
             return nodes.Count;
         }
 
-        // Mass without building any GameObjects -- mirrors CreatureBuilder.BuildSubtree exactly
-        // (same scale clamps, SurfaceThickness, part/depth caps, mirroring). The data tier needs this.
-        public float EstimateMass()
+        // Single-pass measurement: one recursive DFS accumulating all five aggregates.
+        // Reproduces the exact per-walk arithmetic (same cap, same mirror discipline, same per-part terms).
+        public Morpho Measure()
         {
             int parts = 0;
-            return Mathf.Max(0.2f, MassWalk(root, 0, ref parts));
-        }
-
-        static float MassWalk(PartGene p, int depth, ref int parts)
-        {
-            if (parts >= 28 || depth > 6) return 0f;
-            parts++;
-            float ey = (p.type == PartType.Surface) ? 0.04f : Mathf.Max(0.08f, p.size.y);
-            float m = Mathf.Max(0.08f, p.size.x) * ey * Mathf.Max(0.2f, p.size.z) * 4f;   // fixed density: mass tracks SIZE, so shrinking is visible
-            foreach (var c in p.children)
+            float massAccum = 0f, areaAccum = 0f, intakeAccum = 0f, bulkAccum = 0f;
+            float vd = 0f, v = 0f;
+            MeasureWalk(root, 0, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v);
+            return new Morpho
             {
-                m += MassWalk(c, depth + 1, ref parts);
-                if (c.mirror) m += MassWalk(c, depth + 1, ref parts);
-            }
-            return m;
+                mass      = Mathf.Max(0.2f, massAccum),
+                area      = areaAccum,
+                intake    = intakeAccum,
+                bulk      = bulkAccum,
+                avgDensity = v > 1e-4f ? vd / v : 4f,
+            };
         }
 
-        // Total feeding/photosynthetic SURFACE -- the area of the flat plates. Light and filter-feeding
-        // scale with this (area, L^2), while mass/upkeep scales with volume (L^3): big-and-flat wins.
-        public float SurfaceArea()
-        {
-            int parts = 0;
-            return AreaWalk(root, 0, ref parts);
-        }
-
-        static float AreaWalk(PartGene p, int depth, ref int parts)
-        {
-            if (parts >= 28 || depth > 6) return 0f;
-            parts++;
-            float a = (p.type == PartType.Surface) ? Mathf.Max(0.2f, p.size.x) * Mathf.Max(0.2f, p.size.z) : 0f;
-            foreach (var c in p.children)
-            {
-                a += AreaWalk(c, depth + 1, ref parts);
-                if (c.mirror) a += AreaWalk(c, depth + 1, ref parts);
-            }
-            return a;
-        }
-
-        // Total mouth gape -- only parts flagged as Intake ports feed. An animal eats through mouths, not skin.
-        public float IntakeCapacity()
-        {
-            int parts = 0;
-            return IntakeWalk(root, 0, ref parts);
-        }
-        static float IntakeWalk(PartGene p, int depth, ref int parts)
-        {
-            if (parts >= 28 || depth > 6) return 0f;
-            parts++;
-            float m = (p.port == PortMode.Intake) ? Mathf.Max(0.1f, p.size.x) * Mathf.Max(0.1f, p.size.z) : 0f;
-            foreach (var c in p.children) { m += IntakeWalk(c, depth + 1, ref parts); if (c.mirror) m += IntakeWalk(c, depth + 1, ref parts); }
-            return m;
-        }
-
-        // Solid, armored bulk -- only thick Segment parts count (thin Surface plates give no protection), weighted
-        // by density. This is what resists predation; a tissue-thin sheet has almost none.
-        public float Bulk()
-        {
-            int parts = 0;
-            return BulkWalk(root, 0, ref parts);
-        }
-        static float BulkWalk(PartGene p, int depth, ref int parts)
-        {
-            if (parts >= 28 || depth > 6) return 0f;
-            parts++;
-            float b = (p.type == PartType.Segment) ? Mathf.Max(0.08f, p.size.x) * Mathf.Max(0.08f, p.size.y) * Mathf.Max(0.2f, p.size.z) * p.density : 0f;
-            foreach (var c in p.children) { b += BulkWalk(c, depth + 1, ref parts); if (c.mirror) b += BulkWalk(c, depth + 1, ref parts); }
-            return b;
-        }
-
-        // Volume-weighted average density -- gas-filled bodies float and implode; solid ones sink and resist crush.
-        public float AvgDensity()
-        {
-            int parts = 0; float vd = 0f, v = 0f;
-            DensityWalk(root, 0, ref parts, ref vd, ref v);
-            return v > 1e-4f ? vd / v : 4f;
-        }
-
-        static void DensityWalk(PartGene p, int depth, ref int parts, ref float vd, ref float v)
+        static void MeasureWalk(PartGene p, int depth, ref int parts,
+            ref float massAccum, ref float areaAccum, ref float intakeAccum, ref float bulkAccum,
+            ref float vd, ref float v)
         {
             if (parts >= 28 || depth > 6) return;
             parts++;
-            float ey = (p.type == PartType.Surface) ? 0.04f : Mathf.Max(0.08f, p.size.y);
-            float vol = Mathf.Max(0.08f, p.size.x) * ey * Mathf.Max(0.2f, p.size.z);
-            vd += vol * p.density; v += vol;
-            foreach (var c in p.children) { DensityWalk(c, depth + 1, ref parts, ref vd, ref v); if (c.mirror) DensityWalk(c, depth + 1, ref parts, ref vd, ref v); }
+
+            bool isSurface = p.type == PartType.Surface;
+            float ey  = isSurface ? 0.04f : Mathf.Max(0.08f, p.size.y);
+            float sx  = Mathf.Max(0.08f, p.size.x);
+            float sz  = Mathf.Max(0.2f,  p.size.z);
+
+            // mass term (same as MassWalk L181-182: sx * ey * sz * 4)
+            massAccum += sx * ey * sz * 4f;
+
+            // area term (same as AreaWalk L203: Surface ? x*z : 0)
+            if (isSurface) areaAccum += Mathf.Max(0.2f, p.size.x) * Mathf.Max(0.2f, p.size.z);
+
+            // intake term (same as IntakeWalk L222: Intake port ? x*z : 0)
+            if (p.port == PortMode.Intake)
+                intakeAccum += Mathf.Max(0.1f, p.size.x) * Mathf.Max(0.1f, p.size.z);
+
+            // bulk term (same as BulkWalk L238: Segment ? x*y*z*density : 0)
+            if (!isSurface)
+                bulkAccum += Mathf.Max(0.08f, p.size.x) * Mathf.Max(0.08f, p.size.y) * Mathf.Max(0.2f, p.size.z) * p.density;
+
+            // density accumulators (same as DensityWalk L255-257: vol = sx*ey*sz)
+            float vol = sx * ey * sz;
+            vd += vol * p.density;
+            v  += vol;
+
+            foreach (var c in p.children)
+            {
+                MeasureWalk(c, depth + 1, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v);
+                if (c.mirror)
+                    MeasureWalk(c, depth + 1, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v);
+            }
         }
+
+        // Mass without building any GameObjects -- mirrors CreatureBuilder.BuildSubtree exactly.
+        // (wrapper; the walk lives in Measure())
+        public float EstimateMass()   => Measure().mass;
+
+        // Total feeding/photosynthetic SURFACE -- the area of the flat plates. (wrapper)
+        public float SurfaceArea()    => Measure().area;
+
+        // Total mouth gape -- only Intake-port parts feed. (wrapper)
+        public float IntakeCapacity() => Measure().intake;
+
+        // Solid armored bulk -- Segment parts weighted by density. (wrapper)
+        public float Bulk()           => Measure().bulk;
+
+        // Volume-weighted average density. (wrapper)
+        public float AvgDensity()     => Measure().avgDensity;
     }
 
     // ---- DEVELOPMENT: genome -> rigid compound body + aero surfaces -----------------------------

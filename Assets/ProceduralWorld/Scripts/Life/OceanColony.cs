@@ -151,10 +151,11 @@ namespace ProceduralWorld.Life
 
         Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f)
         {
+            var m = g.Measure();   // single walk for all five morphometric aggregates
             var e = new Ent
             {
                 id = nextId++, pos = at, energy = energy, genome = g, vent = vent,
-                mass = g.EstimateMass(), parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = g.SurfaceArea(), carnivory = carnivory, integrity = 1f, density = g.AvgDensity(), mouth = g.IntakeCapacity(), bulk = g.Bulk(), bornTime = Time.time,
+                mass = m.mass, parts = g.PartCount(), eff = eff ?? new float[F_Count], gen = gen, area = m.area, carnivory = carnivory, integrity = 1f, density = m.avgDensity, mouth = m.intake, bulk = m.bulk, bornTime = Time.time,
                 // data-tier cruising speed reflects evolved locomotion (varies + evolves); near-field bodies still self-propel via real physics
                 speed = (vent ? riftSpeed : driftSpeed) * (1f + effBenefit * (eff != null ? eff[F_Loco] : 0f))
             };
