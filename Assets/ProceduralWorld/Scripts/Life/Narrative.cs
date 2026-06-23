@@ -83,6 +83,14 @@ namespace ProceduralWorld.Life
         public static string FormEpithet(int plan) =>
             (plan >= 0 && plan < FormWord.Length) ? FormWord[plan] : "incertae";
 
+        // 3-arg overload: same genus/species, plus a bauplan form word (Leg C). The 2-arg Name stays for the
+        // avg-eff [NAME] summary log and any caller without a concrete body.
+        public static string Name(float[] eff, float carnivory, int plan)
+        {
+            string baseName = Name(eff, carnivory);            // reuse the genus+species path verbatim
+            return plan >= 0 ? $"{baseName} {FormEpithet(plan)}" : baseName;
+        }
+
         // A plain-language description: list the traits it has actually invested in.
         public static string Describe(float[] eff, bool vent)
         {
