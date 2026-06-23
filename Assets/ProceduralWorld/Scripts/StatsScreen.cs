@@ -8,9 +8,11 @@ using ProceduralWorld;
 public class StatsScreen : MonoBehaviour
 {
     Transform player; Atmosphere atmo; WorldSampler sampler;
-    bool show = true; public bool standalone = true; string text = ""; GUIStyle style; float seaY;
-    float _buildTimer; readonly StringBuilder _sb = new StringBuilder();
-    public string Readout => text;   // the unified panel's World tab draws this instead of a second panel
+    bool show = true; public bool standalone = true; GUIStyle style; float seaY;
+    float _buildTimer;
+    readonly StringBuilder _sb = new StringBuilder();   // reused every Build(); never re-allocated
+    string _readout = "";
+    public string Readout => _readout;   // the unified panel's World tab draws this instead of a second panel
 
     void Start()
     {
@@ -24,12 +26,12 @@ public class StatsScreen : MonoBehaviour
         var kb = Keyboard.current;
         if (kb != null && kb.f1Key.wasPressedThisFrame) show = !show;
         _buildTimer += Time.deltaTime;
-        if (_buildTimer >= 0.3f) { _buildTimer = 0f; text = Build(); }
+        if (_buildTimer >= 0.3f) { _buildTimer = 0f; Build(); }
     }
 
-    string Build()
+    void Build()
     {
-        if (player == null || sampler == null) return "stats: waiting for world…";
+        if (player == null || sampler == null) { _readout = "stats: waiting for world…"; return; }
         Vector3 p = player.position;
         var sm = sampler.Sample(p.x, p.z);
         float t = atmo != null ? atmo.WorldDays : 0f;
@@ -37,23 +39,23 @@ public class StatsScreen : MonoBehaviour
         bool water = sm.isWater && sm.waterLevel < 2f;
         bool north = p.z >= sampler.Settings.equatorZ;
 
-        var sb = _sb; _sb.Clear();
+        _sb.Clear();   // reuse the single StringBuilder — no re-allocation
         if (atmo != null)
         {
-            sb.AppendLine($"<b>day</b> {atmo.timeOfDay:F2}   <b>season</b> {atmo.CurrentSeason:F2} ({Season(atmo.CurrentSeason, north)})   yr-day {t:F1}");
-            sb.AppendLine($"<b>felt temp</b> {AirC(atmo.CurrentTemperature):F0}°C");
+            _sb.AppendLine($"<b>day</b> {atmo.timeOfDay:F2}   <b>season</b> {atmo.CurrentSeason:F2} ({Season(atmo.CurrentSeason, north)})   yr-day {t:F1}");
+            _sb.AppendLine($"<b>felt temp</b> {AirC(atmo.CurrentTemperature):F0}°C");
         }
-        sb.AppendLine($"<b>{(water ? "Ocean" : Biome(sm.temperature, sm.moisture))}</b>   pos ({p.x:F0}, {p.z:F0})");
+        _sb.AppendLine($"<b>{(water ? "Ocean" : Biome(sm.temperature, sm.moisture))}</b>   pos ({p.x:F0}, {p.z:F0})");
         float elev = p.y - seaY;
-        sb.AppendLine(elev >= 0f ? $"<b>elevation</b> {elev:F0} m" : $"<b>depth</b> {-elev:F0} m below sea");
+        _sb.AppendLine(elev >= 0f ? $"<b>elevation</b> {elev:F0} m" : $"<b>depth</b> {-elev:F0} m below sea");
         var cam = Camera.main;
-        if (cam != null) { float hd = Mathf.Repeat(Mathf.Atan2(cam.transform.forward.x, cam.transform.forward.z) * Mathf.Rad2Deg, 360f); sb.AppendLine($"<b>facing {Compass(hd)}</b> ({hd:F0}°)"); }
-        sb.AppendLine($"climate temp {AirC(sm.temperature):F0}°C   soil water {sm.moisture:F2}");
-        sb.AppendLine($"humidity {w.humidity:F2}   pressure {w.pressure:+0.00;-0.00}");
-        sb.AppendLine($"cloud {w.cloud:F2}   rain {w.rain:F2}   wind {w.wind.magnitude:F1}");
+        if (cam != null) { float hd = Mathf.Repeat(Mathf.Atan2(cam.transform.forward.x, cam.transform.forward.z) * Mathf.Rad2Deg, 360f); _sb.AppendLine($"<b>facing {Compass(hd)}</b> ({hd:F0}°)"); }
+        _sb.AppendLine($"climate temp {AirC(sm.temperature):F0}°C   soil water {sm.moisture:F2}");
+        _sb.AppendLine($"humidity {w.humidity:F2}   pressure {w.pressure:+0.00;-0.00}");
+        _sb.AppendLine($"cloud {w.cloud:F2}   rain {w.rain:F2}   wind {w.wind.magnitude:F1}");
         if (water)
-            sb.AppendLine($"sea-surf temp {SeaC(sampler.SeaSurfaceTemp(p.x, p.z)):F0}°C   seabed {sm.waterDepth * sampler.Settings.waterDepthScale:F0} m down");
-        return sb.ToString().TrimEnd();
+            _sb.AppendLine($"sea-surf temp {SeaC(sampler.SeaSurfaceTemp(p.x, p.z)):F0}°C   seabed {sm.waterDepth * sampler.Settings.waterDepthScale:F0} m down");
+        _readout = _sb.ToString().TrimEnd();
     }
 
     void OnGUI()
@@ -65,7 +67,7 @@ public class StatsScreen : MonoBehaviour
             style = new GUIStyle(GUI.skin.label) { fontSize = fs, richText = true, wordWrap = false, padding = new RectOffset(16, 14, 14, 14) };
             style.normal.textColor = Color.white;
         }
-        var content = new GUIContent(text);
+        var content = new GUIContent(_readout);
         Vector2 sz = style.CalcSize(content);   // size to the actual content (incl. padding) so nothing clips on the right
         var rect = new Rect(14, 14, Mathf.Min(sz.x, Screen.width - 28f), sz.y);
         var prev = GUI.color; GUI.color = new Color(0f, 0f, 0f, 0.62f); GUI.DrawTexture(rect, Texture2D.whiteTexture); GUI.color = prev;
