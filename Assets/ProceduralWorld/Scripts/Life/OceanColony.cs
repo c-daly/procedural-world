@@ -1093,6 +1093,20 @@ namespace ProceduralWorld.Life
         public int AnalyticsEpoch { get; private set; }
         float analyticsTimer;
 
+        // --- Outliers: current-population extremes, one per OutDim (design §5, §6 tab5, §11 C5) ---
+        // Refreshed in ScanPopulation's O(N) pass. eff buffers pooled once at init (no per-sample Clone).
+        public enum OutDim { Speed, Mass, Bulk, Mouth, Lifespan, Generation, Carnivory }
+        EntSnap[] _outliers;
+        public EntSnap[] Outliers => _outliers;
+
+        void EnsureOutliers()
+        {
+            if (_outliers != null) return;
+            _outliers = new EntSnap[7];
+            for (int k = 0; k < 7; k++)
+                _outliers[k].eff = new float[F_Count];   // pool once; SnapInto copies in place
+        }
+
         // --- EntSnap: by-value snapshot of a creature (design §5, §11 C5) ---
         // Never holds an Ent reference (Ents are recycled via swap-remove).
         // eff is POOLED -- allocated once per slot by the consumer arrays; SnapInto copies in place (no Clone()).
@@ -1226,6 +1240,7 @@ namespace ProceduralWorld.Life
 
         // ONE manual O(N) pass over pop -- zero LINQ, zero closures (design §8, M6).
         // Accumulates 4 guild MorphAggs + avgEff sums; divides once at the end.
+        // Also refreshes Outliers[7] (design §5, §11 C5).
         void ScanPopulation()
         {
             int n = pop.Count;
@@ -1236,6 +1251,9 @@ namespace ProceduralWorld.Life
             if (_snap.guild == null || _snap.guild.Length != 4)
                 _snap.guild = new MorphAgg[4];
 
+            // ensure Outliers slots are pooled
+            EnsureOutliers();
+
             // zero the aggregators
             System.Array.Clear(_snap.avgEff, 0, F_Count);
             for (int g = 0; g < 4; g++) _snap.guild[g] = default;
@@ -1243,12 +1261,29 @@ namespace ProceduralWorld.Life
             // counts
             int popCount = 0, driftCount = 0, riftCount = 0, detrCount = 0;
 
+            // Outlier tracking: best Ent per OutDim (index matches OutDim enum)
+            // 0=Speed, 1=Mass, 2=Bulk, 3=Mouth, 4=Lifespan, 5=Generation, 6=Carnivory
+            Ent[] bestOutlier  = new Ent[7];
+            float[] bestOutVal = new float[7];
+            for (int k = 0; k < 7; k++) bestOutVal[k] = float.MinValue;
+
             // ONE loop, manual, no LINQ/closures
             for (int i = 0; i < n; i++)
             {
                 var c = pop[i];
                 int troph = TrophyOf(c);   // 0=photo, 1=chemo, 2=detritus
                 float invest = InvestSum(c.eff);
+
+                // --- Outlier argmax per dimension ---
+                float cSpeed = c.swimProxy;
+                if (cSpeed       > bestOutVal[0]) { bestOutVal[0] = cSpeed;      bestOutlier[0] = c; }
+                if (c.mass       > bestOutVal[1]) { bestOutVal[1] = c.mass;      bestOutlier[1] = c; }
+                if (c.bulk       > bestOutVal[2]) { bestOutVal[2] = c.bulk;      bestOutlier[2] = c; }
+                if (c.mouth      > bestOutVal[3]) { bestOutVal[3] = c.mouth;     bestOutlier[3] = c; }
+                float cAge = Time.time - c.bornTime;
+                if (cAge         > bestOutVal[4]) { bestOutVal[4] = cAge;        bestOutlier[4] = c; }
+                if (c.gen        > bestOutVal[5]) { bestOutVal[5] = c.gen;       bestOutlier[5] = c; }
+                if (c.carnivory  > bestOutVal[6]) { bestOutVal[6] = c.carnivory; bestOutlier[6] = c; }
 
                 // overall guild [0]
                 ref var all = ref _snap.guild[0];
@@ -1291,6 +1326,10 @@ namespace ProceduralWorld.Life
                 else if (troph == 1) riftCount++;
                 else detrCount++;
             }
+
+            // --- Snap Outliers into pooled slots (SnapInto copies in place, no Clone) ---
+            for (int k = 0; k < 7; k++)
+                if (bestOutlier[k] != null) SnapInto(ref _outliers[k], bestOutlier[k]);
 
             // divide avgEff once (ratio-of-averages, M6)
             if (popCount > 0)
