@@ -61,15 +61,5 @@ namespace ProceduralWorld.Life
             string sp = bestv >= 0.5f ? "valida" : "vulgaris";
             return $"{genus} {sp}";
         }
-
-        public static string DescribePlant(float[] e)
-        {
-            const int Light = 0, Tough = 2, Toxic = 3, Growth = 4;
-            if (e[Toxic] > 0.4f) return "toxic bloom";
-            if (e[Tough] > 0.4f) return "armored alga";
-            if (e[Growth] > 0.6f) return "fast bloomer";
-            if (e[Light] > 0.6f) return "light-greedy";
-            return "plain plankton";
-        }
     }
 }
