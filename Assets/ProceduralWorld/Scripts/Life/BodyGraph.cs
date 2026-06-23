@@ -181,6 +181,12 @@ namespace ProceduralWorld.Life
 
         // dragFromAsym: how strongly side-to-side imbalance penalizes the drag term in swimProxy. ~1f.
         const float dragFromAsym = 1f;
+        // finK/muscleK: thrust-mix dials. finK keeps propArea first-class (fin stride = main driver).
+        // muscleK adds a muscle-power term ∝ mass (∝L³) so bigger bodies outpace drag (∝L²) → v∝√L.
+        // mass values are typically ~2.5–4; muscleK=0.6 makes muscle comparable to propArea ~1.5–2.4 for
+        // average bodies and dominant for large ones. swimGain (OceanColony.Add) sets overall magnitude.
+        const float finK    = 1f;
+        const float muscleK = 0.6f;
 
         // Single-pass measurement: one recursive DFS accumulating all five aggregates PLUS the new shape
         // descriptors. The five base aggregates are accumulated EXACTLY as before (byte-identical lines);
@@ -229,7 +235,8 @@ namespace ProceduralWorld.Life
             float phaseSpan = (propMaxDepth >= propMinDepth)
                 ? swimWave * (propMaxDepth - propMinDepth) : 0f;
             float waveCoherence = Mathf.Clamp01(1f - Mathf.Abs(phaseSpan - Mathf.PI) / Mathf.PI);
-            float thrust = propArea * swimFreq * waveCoherence;
+            float mass    = Mathf.Max(0.2f, massAccum);   // floored mass (∝L³) — same value as Morpho.mass
+            float thrust = (finK * propArea + muscleK * mass) * swimFreq * waveCoherence;
             float drag   = girth * girth * (1f + dragFromAsym * asymmetry);
             float hydro  = Mathf.Sqrt(thrust / (drag + 1e-3f));
             float streamline = Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, fineness));
