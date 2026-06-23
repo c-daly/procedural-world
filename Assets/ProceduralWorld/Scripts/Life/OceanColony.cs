@@ -1304,27 +1304,48 @@ namespace ProceduralWorld.Life
         }
 
         // Fly the player next to a living individual of a given Linnaean form (clicked in the Evolution panel).
+        // Shared warp body: fpc lookup, position set, look-rotation, [WARP] log (audit #L4).
+        void WarpToEnt(Ent c)
+        {
+            string full = Narrative.Name(c.eff, c.carnivory, c.plan);   // 3-key name for the log
+            if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
+            if (fpc != null)
+            {
+                Vector3 dst = c.pos + new Vector3(0f, 1f, -12f);   // a few metres back and facing it
+                var cc = fpc.GetComponent<CharacterController>();
+                if (cc != null) cc.enabled = false;
+                fpc.transform.position = dst;
+                Vector3 look = c.pos - dst; look.y = 0f;
+                if (look.sqrMagnitude > 1e-3f) fpc.transform.rotation = Quaternion.LookRotation(look);
+                if (cc != null) cc.enabled = true;
+            }
+            // no nearRadius inflation: the player lands ~12 m from the target, well within nearRadius, so it
+            // instantiates normally. (Permanently inflating it crowded the view to 200+ bodies and broke inspection.)
+            Debug.Log($"[WARP] -> {full} at ({c.pos.x:F0},{c.pos.y:F0},{c.pos.z:F0})");
+        }
+
         public bool WarpTo(string genus, string species)
         {
             string full = genus + " " + species;
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                if (Narrative.Name(c.eff, c.carnivory) != full) continue;
-                if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
-                if (fpc != null)
-                {
-                    Vector3 dst = c.pos + new Vector3(0f, 1f, -12f);   // a few metres back and facing it
-                    var cc = fpc.GetComponent<CharacterController>();
-                    if (cc != null) cc.enabled = false;
-                    fpc.transform.position = dst;
-                    Vector3 look = c.pos - dst; look.y = 0f;
-                    if (look.sqrMagnitude > 1e-3f) fpc.transform.rotation = Quaternion.LookRotation(look);
-                    if (cc != null) cc.enabled = true;
-                }
-                // no nearRadius inflation: the player lands ~12 m from the target, well within nearRadius, so it
-                // instantiates normally. (Permanently inflating it crowded the view to 200+ bodies and broke inspection.)
-                Debug.Log($"[WARP] -> {full} at ({c.pos.x:F0},{c.pos.y:F0},{c.pos.z:F0})");
+                if (Narrative.Name(c.eff, c.carnivory) != full) continue;   // 2-arg match: back-compat for any legacy/plant-adjacent caller
+                WarpToEnt(c);
+                return true;
+            }
+            return false;
+        }
+
+        // 3-key warp: matches the form-bearing name the Evolution panel now displays (audit #L4).
+        public bool WarpTo(string genus, string species, int plan)
+        {
+            string full = genus + " " + species;   // species already carries "<epithet> <formword>"
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                if (Narrative.Name(c.eff, c.carnivory, c.plan) != full) continue;   // 3-key match
+                WarpToEnt(c);
                 return true;
             }
             return false;
