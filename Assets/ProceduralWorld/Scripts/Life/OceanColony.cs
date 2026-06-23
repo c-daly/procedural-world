@@ -1038,6 +1038,8 @@ namespace ProceduralWorld.Life
             float age = Time.time - c.bornTime;
             lifeSum += age; lifeCount++;
             lifeHist[Mathf.Clamp((int)(age / 5f), 0, lifeHist.Length - 1)]++;
+            // C4: gated O(1) enqueue -- only when the analytics screen is open; DrainNotableDeaths (Phase 4) flips alive flags on the sample edge.
+            if (AnalyticsWanted && notableDeaths.Count < DeathQCap) notableDeaths.Add(c.id);
         }
 
         void Reproduce(Ent c)
@@ -1082,6 +1084,18 @@ namespace ProceduralWorld.Life
         public bool birthRateLog = true;        // also emit a steady [BIRTHS] line each interval
         double lifeSum; int lifeCount; readonly int[] lifeHist = new int[12];   // ages bucketed 0..60s (5s/bucket; last = 55s+)
         HashSet<string> knownGenera;
+
+        // Analytics gate + epoch clock (design §14.6, M5). AnalyticsWanted is set by the screen on open/close.
+        // When false, the hot-loop death enqueue costs nothing. AnalyticsEpoch ticks up each sample edge;
+        // the screen reacts to changes so it never needs its own timer.
+        public bool AnalyticsWanted { get; set; }
+        public int AnalyticsEpoch { get; private set; }
+
+        // Death id queue: hot loop enqueues only an int (O(1), gated). DrainNotableDeaths (Phase 4)
+        // flips alive flags on the sample edge. Cap at DeathQCap; overflow is caught by WarpToId's false return (M1).
+        readonly List<int> notableDeaths = new List<int>();
+        const int DeathQCap = 4096;
+
         void Emit(string msg, int cat) { Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0); }
 
         void Log()
