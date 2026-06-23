@@ -1,4 +1,6 @@
 using System.Text;
+using ProceduralWorld;
+using static ProceduralWorld.Life.TraitSchema;
 
 namespace ProceduralWorld.Life
 {
@@ -7,7 +9,6 @@ namespace ProceduralWorld.Life
     // Indices match OceanColony's F_* function slots.
     public static class Narrative
     {
-        const int Met = 0, Feed = 1, Loco = 2, Crack = 3, Detox = 4, Press = 5, Sense = 6, Photo = 7, Chemo = 8, Detritus = 13;
         static readonly string[] Epithet = { "frugalis", "vorax", "velox", "durus", "immunis", "profunda", "sagax" };
         static readonly string[] TraitWord = { "frugal", "voracious", "swift", "strong-jawed", "toxin-proof", "deep-adapted", "keen-sensed" };
 
@@ -23,7 +24,7 @@ namespace ProceduralWorld.Life
         // so a predator reads as its own genus, not its ancestors' tribe. Species = the standout specialization.
         public static string Name(float[] eff, float carnivory)
         {
-            float pe = eff.Length > Photo ? eff[Photo] : 0f, ce = eff.Length > Chemo ? eff[Chemo] : 0f, de = eff.Length > Detritus ? eff[Detritus] : 0f;
+            float pe = eff.Length > F_Photo ? eff[F_Photo] : 0f, ce = eff.Length > F_Chemo ? eff[F_Chemo] : 0f, de = eff.Length > F_Detritus ? eff[F_Detritus] : 0f;
             int baseE = 0; if (ce >= pe && ce >= de) baseE = 1; else if (de >= pe && de >= ce) baseE = 2;   // energy base: 0 photo / 1 chemo / 2 detritus
             bool pred = carnivory > 0.4f;                                // committed hunter
             string genus = baseE == 1 ? (pred ? "Bathyvenator" : "Bathynectes")
@@ -54,10 +55,9 @@ namespace ProceduralWorld.Life
         // Plant strains named by dominant strategy (indices match PlanktonField.P_*).
         public static string NamePlant(float[] e)
         {
-            const int Light = 0, Structure = 1, Tough = 2, Toxic = 3, Growth = 4;
             int d = 0; float bestv = e[0];
             for (int i = 1; i < e.Length && i < 5; i++) if (e[i] > bestv) { bestv = e[i]; d = i; }
-            string genus = d == Light ? "Heliophyton" : d == Structure ? "Stylophyton" : d == Tough ? "Thoracophyton" : d == Toxic ? "Toxiphyton" : "Tachyphyton";
+            string genus = d == PlanktonField.P_Light ? "Heliophyton" : d == PlanktonField.P_Structure ? "Stylophyton" : d == PlanktonField.P_Tough ? "Thoracophyton" : d == PlanktonField.P_Toxic ? "Toxiphyton" : "Tachyphyton";
             string sp = bestv >= 0.5f ? "valida" : "vulgaris";
             return $"{genus} {sp}";
         }

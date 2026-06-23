@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using static ProceduralWorld.Life.TraitSchema;
 
 namespace ProceduralWorld
 {
@@ -103,7 +104,7 @@ namespace ProceduralWorld
             sCarn.Push(colony.AvgCarnivory); sInvest.Push(colony.AvgInvest);
             sMass.Push((colony.DrifterMass + colony.RifterMass) * 0.5f); sMouth.Push(colony.AvgMouth); sBulk.Push(colony.AvgBulk);
             var eff = colony.AvgEffAll();
-            if (eff != null && eff.Length >= 13) { sJaws.Push(eff[3]); sSenses.Push(eff[6]); }   // F_Crack=3 (jaws), F_Sense=6
+            if (eff != null && eff.Length >= F_Count) { sJaws.Push(eff[F_Crack]); sSenses.Push(eff[F_Sense]); }   // F_Crack=3 (jaws), F_Sense=6
             Graph.Render(txCarn, pxCarn, (sCarn, new Color(1f, 0.5f, 0.4f), 1f), (sInvest, new Color(0.7f, 0.7f, 0.7f), Mathf.Max(sInvest.vmax, 1f)));
             float bMax = Mathf.Max(sMass.vmax, sBulk.vmax, sMouth.vmax, 1f);
             Graph.Render(txBody, pxBody, (sMass, new Color(0.6f, 0.8f, 1f), bMax), (sBulk, new Color(1f, 0.8f, 0.4f), bMax), (sMouth, new Color(0.5f, 1f, 0.6f), bMax));
