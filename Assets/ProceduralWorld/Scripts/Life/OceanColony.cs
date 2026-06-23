@@ -965,7 +965,6 @@ namespace ProceduralWorld.Life
             return false;
         }
         public float[] AvgEffAll() => AvgEff(pop);
-        public string[] TraitNames => new[] { "metabolism", "feeding", "locomotion", "jaws", "detox", "pressure", "senses" };
         public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) for (int i = 0; i < F_Count; i++) s += c.eff[i]; return s / pop.Count; } }
 
         // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance.
