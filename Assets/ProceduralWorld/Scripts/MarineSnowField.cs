@@ -29,11 +29,24 @@ namespace ProceduralWorld
         // same resolution & indexing -> index-aligned). Adds fallout, then remineralizes.
         public void Tick(float dt, float[] planktonLoss)
         {
+            Tick(dt, planktonLoss, null, 0f, 8f, 0f);   // delegate: lagBlend=0 -> lossSupply only (byte-identical to original)
+        }
+
+        // Extended overload: blends today's loss-based supply with a first-order EMA of the overhead
+        // plankton column standing biomass. At lagBlend=0 collapses exactly to the 2-arg overload.
+        // lagBlend=1 -> pure EMA (snow tracks the column with time constant lagTau seconds).
+        // Snow remains a DEPLETABLE STOCK in both modes; the grazing/Deplete path is unchanged.
+        public void Tick(float dt, float[] planktonLoss, float[] planktonColumn, float snowYield, float lagTau, float lagBlend)
+        {
+            float invTau = 1f / Mathf.Max(0.1f, lagTau);
             int m = Mathf.Min(snow.Length, planktonLoss != null ? planktonLoss.Length : snow.Length);
+            int mc = planktonColumn != null ? Mathf.Min(snow.Length, planktonColumn.Length) : 0;
             for (int i = 0; i < snow.Length; i++)
             {
                 float s = snow[i];
-                if (i < m) s += fromPlankton * planktonLoss[i];
+                float lossSupply = (i < m) ? fromPlankton * planktonLoss[i] : 0f;            // today's supply (loss-based)
+                float emaSupply  = (i < mc) ? (snowYield * planktonColumn[i] - s) * (dt * invTau) : 0f;  // first-order lag toward column target
+                s += Mathf.Lerp(lossSupply, emaSupply, lagBlend);
                 s -= remin * s * dt;
                 snow[i] = Mathf.Clamp(s, 0f, cap);
             }

@@ -204,6 +204,15 @@ namespace ProceduralWorld
             return a;
         }
 
+        // Sum of standing biomass in all bands of one column (cell index ci). Used by OceanColony to
+        // build the per-column plankton standing signal for the marine-snow EMA supply (Task 6).
+        public float ColumnBiomass(int ci)
+        {
+            float s = 0f; int base0 = ci * b;
+            for (int band = 0; band < b; band++) s += biomass[base0 + band];
+            return s;
+        }
+
         public float AverageDensity() { float s = 0f; for (int i = 0; i < biomass.Length; i++) s += biomass[i]; return s / Mathf.Max(1, oceanCells * b); }   // average over the SEA only (land cells are empty)
         public float AverageTough() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Tough] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
         public float AverageToxic() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Toxic] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }

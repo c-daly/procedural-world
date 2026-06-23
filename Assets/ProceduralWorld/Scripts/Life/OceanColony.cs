@@ -58,6 +58,11 @@ namespace ProceduralWorld.Life
         public float ventEnergy = 8f;               // energy/sec a vent emits, split by proximity
         public float riftSpeed = 2.0f;
 
+        [Header("Snow")]
+        public float snowYield = 0.6f;              // EMA target scale: snowYield * planktonColumn = steady-state snow
+        public float lagTau = 8f;                   // EMA time constant (seconds); snow tracks plankton with this lag
+        [Range(0, 1)] public float snowLagBlend = 0f;  // 0 = today's loss-supply (DEFAULT, byte-identical); 1 = pure EMA-of-column
+
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
         // F_*/F_Count defined in TraitSchema (using static above); bare names resolve there.
@@ -200,6 +205,17 @@ namespace ProceduralWorld.Life
                 _colSnow[ci] = s;
             }
             return _colSnow;
+        }
+
+        // Per-column plankton STANDING biomass (sum over bands) -- the EMA target for the snow supply.
+        // Mirrors ColumnSnowSource() but accumulates biomass instead of senescence loss.
+        float[] _colPlk;
+        float[] ColumnPlanktonStanding()
+        {
+            int cells = plankton.Cells;
+            if (_colPlk == null || _colPlk.Length != cells) _colPlk = new float[cells];
+            for (int ci = 0; ci < cells; ci++) _colPlk[ci] = plankton.ColumnBiomass(ci);
+            return _colPlk;
         }
 
         void FixedUpdate()
@@ -498,7 +514,7 @@ namespace ProceduralWorld.Life
             int z1 = Mathf.Min(rows, _planktonRow + slice);
             plankton.TickRows(_planktonRow, z1, dt * fte);                 // each row ticked once per fieldTickEvery FixedUpdates -> same rate, no spike
             _planktonRow = (z1 >= rows) ? 0 : z1;
-            if (_planktonRow == 0 && marineSnow != null) marineSnow.Tick(dt * fte, ColumnSnowSource());   // snow updates once per full grid sweep
+            if (_planktonRow == 0 && marineSnow != null) marineSnow.Tick(dt * fte, ColumnSnowSource(), ColumnPlanktonStanding(), snowYield, lagTau, snowLagBlend);   // snow updates once per full grid sweep
             if (ventMat != null) ventMat.Tick(dt);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
