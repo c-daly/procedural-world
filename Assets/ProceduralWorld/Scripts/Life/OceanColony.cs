@@ -63,6 +63,10 @@ namespace ProceduralWorld.Life
         public float lagTau = 8f;                   // EMA time constant (seconds); snow tracks plankton with this lag
         [Range(0, 1)] public float snowLagBlend = 0f;  // 0 = today's loss-supply (DEFAULT, byte-identical); 1 = pure EMA-of-column
 
+        [Header("Senescence")]
+        public float matureAge = 30f;    // seconds before the rising-hazard death clock starts
+        public float senesceRate = 0f;   // rising per-tick death hazard slope (0 = disabled, byte-identical to pre-change)
+
         // Every function a creature performs has an evolvable efficiency (an "investment"); improvement
         // costs upkeep, so nobody is good at everything and lineages specialize. New functions add an index.
         // F_*/F_Count defined in TraitSchema (using static above); bare names resolve there.
@@ -685,6 +689,16 @@ namespace ProceduralWorld.Life
                     if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
+                // SENESCENCE -- past maturity, a small RISING per-tick death hazard (density-INDEPENDENT turnover;
+                // the shared-flux K is still the primary bound). cause 3 = old age.
+                // senesceRate=0 guard: skips the block entirely (no rng draw) -> byte-identical behavior at default.
+                if (senesceRate > 0f)
+                {
+                    float ageOver = (Time.time - c.bornTime) - matureAge;
+                    if (ageOver > 0f && rng.NextDouble() < senesceRate * ageOver * dt)
+                    { SinkCorpse(c, 1f); RecordDeath(c, 3); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                }
+
                 // density-dependent: reproduction chance falls to 0 as pop -> carryingCap, so births can't outrun the cap however weak predation is (route-independent brake)
                 // kBlend=0 → flat (today's behavior); kBlend=1 → pure-energetic (no density brake beyond hard maxCount ceiling)
                 if (c.energy >= reproEnergy && pop.Count < maxCount)
@@ -799,12 +813,13 @@ namespace ProceduralWorld.Life
             return s[b] > 0.05f ? w[b] : "near-blind";
         }
 
-        // cause: 0 starvation, 1 predation, 2 pressure (crush/decompress). Cumulative + per-interval counters + lifespan.
+        // cause: 0 starvation, 1 predation, 2 pressure (crush/decompress), 3 senescence (old age). Cumulative + per-interval counters + lifespan.
         void RecordDeath(Ent c, int cause)
         {
             diedSince++; diedTotal++;
             if (cause == 1) { predDiedSince++; predDiedTotal++; }
             else if (cause == 2) { crushDiedSince++; crushDiedTotal++; }
+            else if (cause == 3) { ageDiedSince++; ageDiedTotal++; }
             else starvedTotal++;
             float age = Time.time - c.bornTime;
             lifeSum += age; lifeCount++;
@@ -842,8 +857,8 @@ namespace ProceduralWorld.Life
         // --- event stream (the EVENTS tab reads this) ---
         public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
         public readonly List<GEvent> Events = new List<GEvent>();
-        int bornSince, diedSince, predDiedSince, crushDiedSince, prevD = -1, prevR = -1;
-        int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal;
+        int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince, prevD = -1, prevR = -1;
+        int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal, ageDiedTotal;
         // birth-rate watch (per-interval births by child trophy + sudden-spike alarm)
         int bornPhotoI, bornChemoI, bornDetrI; float birthRateTimer, prevBirthRate;
         public float birthRateInterval = 1f;   // sample births/sec this often
@@ -883,7 +898,7 @@ namespace ProceduralWorld.Life
             Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
             var pc = PlantCensus();
             if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2}"); Debug.Log(psb.ToString()); }
-            Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
+            Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
             if (d.Count > 0 && r.Count > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
@@ -899,7 +914,7 @@ namespace ProceduralWorld.Life
                 if (crushDiedSince > 0) m += $"  ·  {crushDiedSince} lost to pressure";
                 Emit(m, predDiedSince > 0 ? 2 : 0);
             }
-            bornSince = diedSince = predDiedSince = crushDiedSince = 0;
+            bornSince = diedSince = predDiedSince = crushDiedSince = ageDiedSince = 0;
             var genera = new HashSet<string>();
             foreach (var sp in Census()) genera.Add(sp.genus);
             if (knownGenera != null)
@@ -990,6 +1005,7 @@ namespace ProceduralWorld.Life
         public int StarvedTotal => starvedTotal;
         public int PredDiedTotal => predDiedTotal;
         public int CrushDiedTotal => crushDiedTotal;
+        public int AgeDiedTotal => ageDiedTotal;
         public float AvgLifespan => lifeCount > 0 ? (float)(lifeSum / lifeCount) : 0f;
         public int[] LifeHistogram => lifeHist;   // live array; readers must not mutate
         public float AvgMouth { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].mouth; return m / pop.Count; } }
