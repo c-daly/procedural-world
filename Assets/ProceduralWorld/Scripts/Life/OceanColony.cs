@@ -572,6 +572,10 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (!avatars.ContainsKey(c.id)) Move(c, dt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
+                // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
+                int cCell = plankton.CellOf(c.pos.x, c.pos.z);
+                float cPerc = Perception(c);
+                float cAcuity = c.carnivory * (0.4f + cPerc + electroKill * c.eff[F_Electro]);   // tendency x acuity (hunt + pred-death)
                 c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
@@ -640,13 +644,11 @@ namespace ProceduralWorld.Life
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
                 if (c.carnivory > 0.01f && preyMass != null)
                 {
-                    int hc = plankton.CellOf(c.pos.x, c.pos.z);
-                    float hunt = c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);            // tendency x acuity
-                    float avail = preyMass[hc];
-                    float bite = hunt * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
+                    float avail = preyMass[cCell];   // cCell/cAcuity cached post-Move (audit #13)
+                    float bite = cAcuity * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
                     c.energy += bite;
                     c.intakeThisTick += bite;
-                    preyMass[hc] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
+                    preyMass[cCell] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
                 float invest = InvestSum(c.eff);
@@ -677,8 +679,7 @@ namespace ProceduralWorld.Life
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
                 if (predPressure != null)
                 {
-                    int pc = plankton.CellOf(c.pos.x, c.pos.z);
-                    float others = predPressure[pc] - c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]);   // you don't fall to your own jaws
+                    float others = predPressure[cCell] - cAcuity;   // cCell/cAcuity cached post-Move (audit #13); you don't fall to your own jaws
                     // ATTACK vs DEFENCE: hunting pressure here vs how well this body resists. Mass is a BIG defence
                     // (a predator can still take larger prey under heavy pressure, but rarely) and the lateral line
                     // lets you feel the strike and dodge -> predators concentrate on the poorly-defended (small,
