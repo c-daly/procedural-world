@@ -24,9 +24,7 @@ namespace ProceduralWorld.Life
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
 
         [Header("Drifters (plankton grazers)")]
-        public float feedRate = 5f;                 // legacy; grazing uses grazeBite/grazeEnergy now
         public float photicTarget = 3f;             // metres below the surface the drifters graze
-        public float shadeRadius = 16f, shadeK = 0.7f;   // legacy; depletion replaced shading
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
         public float planktonRefuge = 0.1f;   // a low-density refuge grazers can't reach -> a patch never strips to zero -> no drifter boom-bust, so the surface supports a large STABLE guild
         public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
@@ -34,7 +32,6 @@ namespace ProceduralWorld.Life
         public float snowGrazeRate = 2f, snowImpact = 0.05f;   // detritivory: snow -> energy (kept below grazing -> snow is a scarcity subsidy, not richer than sunlight), and how fast it's grazed down
         public float detritusDepth = 130f;                      // the layer detritivores sink to (below the photic zone)
         public int detrPerSite = 2;                             // detritivore founders per site
-        public float feedAreaRef = 1.5f;   // legacy (surface-area feeding); superseded by mouth gape
         public float mouthRef = 0.4f, mouthCapMax = 3f;   // mouth gape that yields ~1x feeding; saturation ceiling
         public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality (predGain lowered so hunting doesn't dominate grazing)
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
