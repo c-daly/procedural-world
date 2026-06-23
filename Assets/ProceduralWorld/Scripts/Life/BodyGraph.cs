@@ -43,6 +43,14 @@ namespace ProceduralWorld.Life
     public struct Morpho
     {
         public float mass, area, intake, bulk, avgDensity;
+        // NEW shape descriptors (dimensionless "form" ratios) -- read by Leg A (Task 11); nothing reads them yet.
+        public float length;       // z-extent of the built body in body frame
+        public float girth;        // vol-weighted mean cross-section sqrt(x*ey) of Segment parts
+        public float fineness;     // length / max(0.15, girth), clamp [1,12]  -> streamlining
+        public float propArea;     // PROPULSIVE lateral surface, walked to the 16/5 PHYSICS caps [fix C2/M5]
+        public float asymmetry;    // |Sigma side*attach.x*vol| of non-mirrored parts / Sigma vol, clamp [0,1]
+        public float compactness;  // 1 / (1 + spatialVar / max(length^2, 1e-3))  -- mass concentration [fix H3]
+        public float swimProxy;    // scale-free cruise-speed proxy (filled post-walk; see Measure())
     }
 
     [System.Serializable]
@@ -171,14 +179,62 @@ namespace ProceduralWorld.Life
             return nodes.Count;
         }
 
-        // Single-pass measurement: one recursive DFS accumulating all five aggregates.
-        // Reproduces the exact per-walk arithmetic (same cap, same mirror discipline, same per-part terms).
+        // dragFromAsym: how strongly side-to-side imbalance penalizes the drag term in swimProxy. ~1f.
+        const float dragFromAsym = 1f;
+
+        // Single-pass measurement: one recursive DFS accumulating all five aggregates PLUS the new shape
+        // descriptors. The five base aggregates are accumulated EXACTLY as before (byte-identical lines);
+        // the descriptors are ADDED on top in the same walk. propArea + the propulsive depth span are walked
+        // in a SECOND pass to the 16/5 PHYSICS caps (fix C2/M5: a part the physics never builds = zero thrust),
+        // reproducing SwimmerBuilder.BuildPart's transform + mirror double-count + early-out. swimProxy is a
+        // SCALE-FREE genome function (post-walk): the swimBias/swimGain/locoFloor/locoCeil scaling lives in
+        // OceanColony.Add() (Task 11), NOT here -- so Measure() carries no OceanColony tuning dials and there
+        // is no double-application.
         public Morpho Measure()
         {
             int parts = 0;
             float massAccum = 0f, areaAccum = 0f, intakeAccum = 0f, bulkAccum = 0f;
             float vd = 0f, v = 0f;
-            MeasureWalk(root, 0, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v);
+            // ---- descriptor accumulators (data caps, walked alongside the base aggregates) ----
+            float girthVol = 0f, girthW = 0f;          // vol-weighted mean cross-section over Segment parts
+            float asymNum = 0f, asymDen = 0f;          // |Sigma side*attach.x*vol| / Sigma vol over non-mirrored parts
+            float pwX = 0f, pwY = 0f, pwZ = 0f;        // Sigma vol*p (vol-weighted position, body frame)
+            float p2 = 0f, pTot = 0f;                  // Sigma vol*|p|^2 and Sigma vol (running 2nd moment, no 2nd traversal)
+            float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+            MeasureWalk(root, 0, 1f, Vector3.zero, Quaternion.identity, ref parts,
+                ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v,
+                ref girthVol, ref girthW, ref asymNum, ref asymDen,
+                ref pwX, ref pwY, ref pwZ, ref p2, ref pTot, ref minZ, ref maxZ);
+
+            float length = (maxZ > minZ) ? (maxZ - minZ) : 0f;
+            float girth  = girthW > 1e-5f ? girthVol / girthW : 0f;
+            float asymmetry = asymDen > 1e-5f ? Mathf.Clamp01(Mathf.Abs(asymNum) / asymDen) : 0f;
+            // compactness from the running 2nd moment: spatialVar = E[|p|^2] - |E[p]|^2 (vol-weighted), no second walk.
+            float compactness = 1f;
+            if (pTot > 1e-5f)
+            {
+                Vector3 mean = new Vector3(pwX, pwY, pwZ) / pTot;
+                float spatialVar = Mathf.Max(0f, p2 / pTot - mean.sqrMagnitude);
+                compactness = 1f / (1f + spatialVar / Mathf.Max(length * length, 1e-3f));
+            }
+            float fineness = Mathf.Clamp(length / Mathf.Max(0.15f, girth), 1f, 12f);
+
+            // ---- propArea + propulsive depth span: SECOND pass to the 16/5 PHYSICS caps (fix C2/M5) ----
+            int pparts = 0;
+            float propArea = 0f;
+            int propMinDepth = int.MaxValue, propMaxDepth = int.MinValue;
+            PropWalk(root, 0, ref pparts, ref propArea, ref propMinDepth, ref propMaxDepth);
+
+            // ---- swimProxy: scale-free gait-honest closed form (body-level genes only; NO jAmp/jFreq/jPhase) ----
+            float phaseSpan = (propMaxDepth >= propMinDepth)
+                ? swimWave * (propMaxDepth - propMinDepth) : 0f;
+            float waveCoherence = Mathf.Clamp01(1f - Mathf.Abs(phaseSpan - Mathf.PI) / Mathf.PI);
+            float thrust = propArea * swimFreq * waveCoherence;
+            float drag   = girth * girth * (1f + dragFromAsym * asymmetry);
+            float hydro  = Mathf.Sqrt(thrust / (drag + 1e-3f));
+            float streamline = Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, fineness));
+            float swimProxy = streamline * hydro;
+
             return new Morpho
             {
                 mass      = Mathf.Max(0.2f, massAccum),
@@ -186,12 +242,22 @@ namespace ProceduralWorld.Life
                 intake    = intakeAccum,
                 bulk      = bulkAccum,
                 avgDensity = v > 1e-4f ? vd / v : 4f,
+                length    = length,
+                girth     = girth,
+                fineness  = fineness,
+                propArea  = propArea,
+                asymmetry = asymmetry,
+                compactness = compactness,
+                swimProxy = swimProxy,
             };
         }
 
-        static void MeasureWalk(PartGene p, int depth, ref int parts,
+        static void MeasureWalk(PartGene p, int depth, float side, Vector3 worldPos, Quaternion worldRot, ref int parts,
             ref float massAccum, ref float areaAccum, ref float intakeAccum, ref float bulkAccum,
-            ref float vd, ref float v)
+            ref float vd, ref float v,
+            ref float girthVol, ref float girthW, ref float asymNum, ref float asymDen,
+            ref float pwX, ref float pwY, ref float pwZ, ref float p2, ref float pTot,
+            ref float minZ, ref float maxZ)
         {
             if (parts >= 28 || depth > 6) return;
             parts++;
@@ -220,11 +286,54 @@ namespace ProceduralWorld.Life
             vd += vol * p.density;
             v  += vol;
 
+            // ---- NEW descriptor terms (added on top; the five base lines above are unchanged) ----
+            // body-frame position of this part (reproduces SwimmerBuilder transform math, bodyScale = 1).
+            Quaternion localRot = Quaternion.Euler(p.orient.x, p.orient.y * side, p.orient.z * side);
+            Vector3 localPos = new Vector3(p.attach.x * side, p.attach.y, p.attach.z);
+            Quaternion wr = worldRot * localRot;
+            Vector3 wp = worldPos + worldRot * localPos;
+
+            // girth: vol-weighted mean cross-section sqrt(x*ey) over Segment parts (frontal area drag acts on).
+            if (!isSurface) { girthVol += Mathf.Sqrt(sx * ey) * vol; girthW += vol; }
+            // asymmetry: side-signed lateral lever of NON-mirrored parts (a mirrored pair self-cancels).
+            if (!p.mirror) asymNum += side * p.attach.x * vol;
+            asymDen += vol;
+            // length (z-extent) + running 2nd moment for compactness.
+            if (wp.z < minZ) minZ = wp.z;
+            if (wp.z > maxZ) maxZ = wp.z;
+            pwX += vol * wp.x; pwY += vol * wp.y; pwZ += vol * wp.z;
+            p2  += vol * wp.sqrMagnitude; pTot += vol;
+
             foreach (var c in p.children)
             {
-                MeasureWalk(c, depth + 1, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v);
+                MeasureWalk(c, depth + 1, side, wp, wr, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v,
+                    ref girthVol, ref girthW, ref asymNum, ref asymDen, ref pwX, ref pwY, ref pwZ, ref p2, ref pTot, ref minZ, ref maxZ);
                 if (c.mirror)
-                    MeasureWalk(c, depth + 1, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v);
+                    MeasureWalk(c, depth + 1, -side, wp, wr, ref parts, ref massAccum, ref areaAccum, ref intakeAccum, ref bulkAccum, ref vd, ref v,
+                        ref girthVol, ref girthW, ref asymNum, ref asymDen, ref pwX, ref pwY, ref pwZ, ref p2, ref pTot, ref minZ, ref maxZ);
+            }
+        }
+
+        // propArea + propulsive depth span, walked to the 16/5 PHYSICS caps reproducing SwimmerBuilder.BuildPart's
+        // budget-consumption control flow EXACTLY (parts>=16 || depth>5 early-out, mirror double-count each
+        // consuming one slot). Only Surface parts the physics actually builds contribute thrust (fix C2/M5).
+        static void PropWalk(PartGene p, int depth, ref int pparts, ref float propArea, ref int propMinDepth, ref int propMaxDepth)
+        {
+            if (pparts >= 16 || depth > 5) return;   // SwimmerBuilder MaxParts=16, MaxDepth=5
+            pparts++;
+
+            if (p.type == PartType.Surface)
+            {
+                // lateral plate area levered by tail-ward placement (matches where phase = -depth*swimWave makes thrust).
+                propArea += (p.size.x * p.size.z) * (0.3f + Mathf.Abs(p.attach.z));
+                if (depth < propMinDepth) propMinDepth = depth;
+                if (depth > propMaxDepth) propMaxDepth = depth;
+            }
+
+            foreach (var c in p.children)
+            {
+                PropWalk(c, depth + 1, ref pparts, ref propArea, ref propMinDepth, ref propMaxDepth);
+                if (c.mirror) PropWalk(c, depth + 1, ref pparts, ref propArea, ref propMinDepth, ref propMaxDepth);
             }
         }
 
