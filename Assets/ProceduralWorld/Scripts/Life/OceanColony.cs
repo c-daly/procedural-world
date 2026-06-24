@@ -856,7 +856,7 @@ namespace ProceduralWorld.Life
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);
                     preyMass[cell] += c.mass;
-                    predPressure[cell] += c.carnivory * (0.4f + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // tendency x acuity; + A4 agility bonus (huntAgility=0 → identity)
+                    predPressure[cell] += c.carnivory * (0.8f + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // tendency x acuity; + A4 agility bonus (huntAgility=0 → identity)
                 }
             }
 
@@ -872,7 +872,7 @@ namespace ProceduralWorld.Life
                 {
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);   // same cell index as PASS 1b and PASS 2 feed sites
-                    float herb = 1f - c.carnivory;
+                    float herb = 1f - c.carnivory * c.carnivory;
                     float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // same formula as PASS 2 feedArea
                     float w = feedArea * herb;
                     if (c.eff[F_Photo] > 0.01f)    grazeClaim[cell] += c.eff[F_Photo] * w;
@@ -888,11 +888,11 @@ namespace ProceduralWorld.Life
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
-                float cAcuity = c.carnivory * (0.4f + cPerc + electroKill * c.eff[F_Electro]);   // tendency x acuity (hunt + pred-death)
+                float cAcuity = c.carnivory * (0.8f + cPerc + electroKill * c.eff[F_Electro]);   // tendency x acuity (hunt + pred-death)
                 c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
 
                 float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
-                float herb = 1f - c.carnivory;                // carnivores draw less from producers
+                float herb = 1f - c.carnivory * c.carnivory;  // sub-linear: low carnivory barely cuts grazing; full carnivore still forfeits it
                 float photo = c.eff[F_Photo], chemo = c.eff[F_Chemo];
                 float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // feeding scales with MOUTH gape, not skin -> no mouth, no food
 
@@ -968,7 +968,7 @@ namespace ProceduralWorld.Life
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
-                float carnCost = 1f + carnUpkeep * c.carnivory;   // trait-arch law: every capability costs upkeep -> apex predation must pay its way
+                float carnCost = 1f + carnUpkeep * c.carnivory * c.carnivory;   // sub-linear: dabbler pays tiny upkeep; committed hunter still pays full carnUpkeep at carnivory=1
                 // A2 niche-gated drag-tax: propulsive fins cost upkeep only for niches that actively use them.
                 // swimCostK=0 → dragTax=1 → byte-identical to pre-Task-12 burn. (fix C3: sessile guilds gate≈0.)
                 float dragTax = 1f + swimCostK * SessileGate(c) * c.propArea * c.genome.swimFreq / Mathf.Max(c.mass, 0.2f);
