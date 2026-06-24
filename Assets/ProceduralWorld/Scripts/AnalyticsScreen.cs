@@ -71,8 +71,8 @@ namespace ProceduralWorld
         Vector2 plantGenusScroll;
         const int PlantTopN = 8;   // cap genus table rows (M3)
 
-        // --- Economy tab ---
-        Graph.Series sPlk, sSnowD, sTough, sToxic, sPLight; Texture2D txProd, txDef; Color32[] pxProd, pxDef;
+        // --- Economy tab (slimmed: producers + supply/demand readout; plant defense graphs moved to PLANTS) ---
+        Graph.Series sPlk, sSnowD, sTough, sToxic, sPLight, sVentBio; Texture2D txProd, txDef; Color32[] pxProd, pxDef;
         // Supply-vs-demand readout text (CachedText, rebuilt on epoch edge).
         readonly CachedText cachedEconReadout = new CachedText();
 
@@ -142,6 +142,7 @@ namespace ProceduralWorld
 
             // Economy series + textures
             sPlk = new Graph.Series(0.5f); sSnowD = new Graph.Series(0.5f); sTough = new Graph.Series(0.5f); sToxic = new Graph.Series(0.5f); sPLight = new Graph.Series(1f);
+            sVentBio = new Graph.Series(1f);
             txProd = Graph.NewTex(); txDef = Graph.NewTex(); pxProd = new Color32[Graph.GW * Graph.GH]; pxDef = new Color32[Graph.GW * Graph.GH];
         }
 
@@ -225,6 +226,7 @@ namespace ProceduralWorld
             // Economy -- read from colony properties (these are O(1) field reads, not LINQ)
             sPlk.Push(colony.PlanktonDensity); sSnowD.Push(colony.SnowDensity); sPLight.Push(colony.PlanktonLight);
             sTough.Push(colony.PlanktonTough); sToxic.Push(colony.PlanktonToxic);
+            sVentBio.Push(colony.VentBiomass);
 
             // Radiation census -- read cached (already built by colony ScanPopulation)
             census = colony.CensusCached;
@@ -301,9 +303,12 @@ namespace ProceduralWorld
 
         void RenderEconomyTextures()
         {
-            float pMax = Mathf.Max(sPlk.vmax, sSnowD.vmax, 0.5f);
-            Graph.Render(txProd, pxProd, (sPlk, new Color(0.5f, 0.9f, 0.55f), pMax), (sSnowD, new Color(0.82f, 0.85f, 0.92f), pMax), (sPLight, new Color(1f, 0.95f, 0.5f), 1f));
-            Graph.Render(txDef, pxDef, (sTough, new Color(0.6f, 0.66f, 0.72f), 1f), (sToxic, new Color(0.72f, 0.4f, 0.78f), 1f));
+            // Slimmed ECONOMY (Task 5.4): producer graph only. Plant defense graphs moved to PLANTS tab.
+            float pMax = Mathf.Max(sPlk.vmax, sSnowD.vmax, sVentBio.vmax, 0.5f);
+            Graph.Render(txProd, pxProd,
+                (sPlk,     new Color(0.5f, 0.9f,  0.55f), pMax),
+                (sSnowD,   new Color(0.82f,0.85f, 0.92f), pMax),
+                (sVentBio, new Color(1f,   0.7f,  0.3f),  pMax));
         }
 
         // Rebuild CachedText blocks on the epoch edge. Zero per-frame $"..." (H3).
@@ -676,11 +681,23 @@ namespace ProceduralWorld
             }
         }
 
+        // ECONOMY tab (slimmed, Task 5.4): producers graph (plankton/snow/vent) + supply-vs-demand readout.
+        // Plant defense graphs moved to the PLANTS tab. CapRatios validate Area-1 (~1.0 at equilibrium).
         void DrawEconomy(float x, float y, float w)
         {
+            EnsureStyles();
             float gh = Mathf.Min(240f, (Screen.height - y - 40f) / 2f - 18f);
-            DrawGraphHover(GraphRect(x, y, w, 0, 0, gh), txProd, "producers — <color=#80e68c>plankton</color> / <color=#d2d8e2>snow</color> / <color=#fff080>plant light</color>", 30, (sPlk, "plankton"), (sSnowD, "snow"), (sPLight, "light"));
-            DrawGraphHover(GraphRect(x, y, w, 1, 0, gh), txDef,  "plant defenses — <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color>",                                   31, (sTough, "tough"), (sToxic, "toxic"));
+            float colW = (w - 24f) / 2f;
+
+            // Left: producer biomass trend graph (plankton / snow / vent)
+            DrawGraphHover(GraphRect(x, y, w, 0, 0, gh), txProd,
+                "producers — <color=#80e68c>plankton</color> / <color=#d2d8e2>snow</color> / <color=#ffb366>vent</color>",
+                30, (sPlk, "plankton"), (sSnowD, "snow"), (sVentBio, "vent"));
+
+            // Right: supply-vs-demand + [CAP] ratios readout (CachedText, zero per-frame $"...")
+            float readoutX = x + colW + 24f;
+            float readoutY = y;
+            GUI.Label(new Rect(readoutX, readoutY, colW, Screen.height - readoutY - 16f), cachedEconReadout.Content, small);
         }
 
         // --- LOG tab (design §6 tab7, Task 1.6) ---
