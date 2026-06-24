@@ -108,9 +108,12 @@ namespace ProceduralWorld.Life
         // Mirror-flip-robust: a single-axis jump (e.g. asymmetry 0.49→0.51) barely moves the 7-D cosine.
         // Archetype is set ONCE (the founding form) and never updated: divergence is measured cumulatively
         // from the species origin, so each new split founds a fresh cluster around the diverging body.
+        // OPEN-ENDED: clusters grow without bound; gradualness is governed ONLY by speciesThreshold + mutation.
         public float speciesThreshold = 0.80f;  // cosine cutoff; HIGHER = stricter = more clusters (faster radiation); LOWER = looser = fewer; empirical sweet-spot 0.80 (parent→child cosines run 0.78-0.9996; 0.80 gives gradual 3→15 census rows over ~2 min)
-        public int   maxClusters = 6;             // hard cap on simultaneously live cosine clusters; census bounded at maxClusters × genera (e.g. 6 × 3 = 18 max rows)
-        float[][] codeArch = new float[27][];     // founding archetype body vector per bauplan code; null = code vacant
+        // Unbounded cluster storage: each live cluster has an archetype vector + a generated Latin epithet.
+        // Dead slots are nulled in Log() and reused (index stability: live e.plan always maps to correct entry).
+        readonly List<float[]> clusterArch = new List<float[]>();   // archetype body vector per cluster; null = slot vacant
+        readonly List<string>  clusterName = new List<string>();    // generated epithet per cluster (stable per slot)
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
 
@@ -152,7 +155,7 @@ namespace ProceduralWorld.Life
             public int births;   // analytics counter: how many offspring this individual has produced (never read by selection)
             // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
             public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
-            public int plan = -1;   // Leg C bauplan code (0..26); -1 = unbinned/founder until bins are valid
+            public int plan = -1;   // Leg C cosine cluster index (unbounded); -1 = not yet assigned
         }
         readonly List<Ent> pop = new List<Ent>();
         // audit #15: pools to cut per-birth GC. Dead Ent records and eff[] arrays are returned here on
@@ -326,17 +329,15 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
-            // Leg C cosine speciation: species = cosine cluster around a founding archetype body vector.
-            // A child JOINS the nearest occupied cluster if cosine >= speciesThreshold; only genuinely
-            // divergent bodies mint a new cluster. This keeps cluster count LOW (few species) and growing
-            // only when forms truly separate, rather than auto-filling all 27 codes.
+            // Leg C cosine speciation — OPEN-ENDED unbounded clusters.
+            // Scan all live clusters for the cosine-nearest archetype. Join if best >= speciesThreshold;
+            // otherwise mint a new cluster freely (no cap). Dead slots (null) are reused first.
             var cv = BodyVecM(m, e.parts);
-            // Find the cosine-nearest occupied cluster across ALL occupied codes.
             int bestCode = -1; float bestSim = -1f;
-            for (int k = 0; k < 27; k++)
+            for (int k = 0; k < clusterArch.Count; k++)
             {
-                if (codeArch[k] == null) continue;
-                float s2 = Cosine(cv, codeArch[k]);
+                if (clusterArch[k] == null) continue;
+                float s2 = Cosine(cv, clusterArch[k]);
                 if (s2 > bestSim) { bestSim = s2; bestCode = k; }
             }
             if (bestCode >= 0 && bestSim >= speciesThreshold)
@@ -345,28 +346,22 @@ namespace ProceduralWorld.Life
             }
             else
             {
-                // Genuinely new form — but only mint a new cluster if we're under the cap.
-                // Count occupied slots first (prune step nulled extinct codes in Log(), so this is live count).
-                int occupiedCount = 0;
-                for (int k = 0; k < 27; k++) if (codeArch[k] != null) occupiedCount++;
-
-                if (occupiedCount < maxClusters)
+                // Genuinely new form: mint a new cluster. Reuse a dead slot if one exists; else append.
+                int freeSlot = -1;
+                for (int k = 0; k < clusterArch.Count; k++) { if (clusterArch[k] == null) { freeSlot = k; break; } }
+                if (freeSlot >= 0)
                 {
-                    // Under cap: find the first unoccupied slot and file a new cluster there.
-                    // Slot index owns the cluster identity; FormEpithet(slot) gives the species name.
-                    int freeSlot = -1;
-                    for (int k = 0; k < 27; k++) { if (codeArch[k] == null) { freeSlot = k; break; } }
-                    if (freeSlot >= 0)
-                    {
-                        e.plan = freeSlot;
-                        codeArch[freeSlot] = cv;   // found the archetype for this new cluster
-                    }
-                    else { e.plan = bestCode >= 0 ? bestCode : 0; }   // no free slot (shouldn't happen under cap)
+                    clusterArch[freeSlot] = cv;
+                    clusterName[freeSlot] = GenerateClusterEpithet(cv, freeSlot);
+                    e.plan = freeSlot;
                 }
                 else
                 {
-                    // At cap: join the nearest existing cluster regardless of threshold.
-                    e.plan = bestCode >= 0 ? bestCode : 0;
+                    // No dead slot — append a fresh cluster.
+                    int newIdx = clusterArch.Count;
+                    clusterArch.Add(cv);
+                    clusterName.Add(GenerateClusterEpithet(cv, newIdx));
+                    e.plan = newIdx;
                 }
             }
             // [CHURN] tracking: count births where child kept the parent's bauplan (logBins gate applied in Log())
@@ -422,6 +417,37 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < a.Length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
             float denom = Mathf.Sqrt(na * nb);
             return denom < 1e-9f ? 1f : dot / denom;
+        }
+
+        // Leg C open-ended naming: derive a descriptive Latin-ish epithet from the archetype body vector.
+        // cv = BodyVecM components: [0]=parts/8, [1]=bulk/area, [2]=swimProxy/2, [3]=asymmetry/0.5,
+        //                           [4]=fineness/6, [5]=propArea/0.4, [6]=compactness/1.
+        // Dominant feature picks the root; a deterministic suffix from the cluster index disambiguates.
+        static string GenerateClusterEpithet(float[] cv, int idx)
+        {
+            // Find the most distinctive axis (highest normalised value)
+            // Axis weights: fineness high→gracilis, bulk/area high→robustus, parts high→segmentatus,
+            //               asymmetry high→asymmetrus, swimProxy high→velox, propArea high→velifer, compactness high→globosus.
+            string[] roots = { "segmentatus", "robustus", "velox", "asymmetrus", "gracilis", "velifer", "globosus" };
+            int best = 0; float bestV = cv[0];
+            for (int i = 1; i < cv.Length && i < roots.Length; i++)
+                if (cv[i] > bestV) { bestV = cv[i]; best = i; }
+            // Latin suffix disambiguator: a-z cycling, then aa, ab, …
+            string suffix;
+            if (idx < 26) suffix = ((char)('a' + idx)).ToString();
+            else { int hi = idx / 26 - 1, lo = idx % 26; suffix = ((char)('a' + hi)).ToString() + ((char)('a' + lo)).ToString(); }
+            return roots[best] + "-" + suffix;
+        }
+
+        // Safe cluster epithet lookup: returns the stored name for a live cluster, or "incertae" for invalid index.
+        string ClusterEpithetOf(int plan) =>
+            (plan >= 0 && plan < clusterName.Count && clusterName[plan] != null) ? clusterName[plan] : "incertae";
+
+        // Full 3-part binomial: "Pelagodon velox-b" — genus from trophic guild, species from cluster epithet.
+        string FullNameOf(Ent c)
+        {
+            string twoArg = Narrative.Name(c.eff, c.carnivory);
+            return c.plan >= 0 ? twoArg + " " + ClusterEpithetOf(c.plan) : twoArg;
         }
 
         // Leg B (Task 13): inline morpho-distance from Ent to a T_niche row (allocation-free hot path).
@@ -678,7 +704,7 @@ namespace ProceduralWorld.Life
             var e = picked;
             string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
             string body =
-                $"<b>{Narrative.Name(e.eff, e.carnivory, e.plan)}</b>\n" +
+                $"<b>{FullNameOf(e)}</b>\n" +
                 $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}   hull {(e.integrity * 100f):F0}%\n" +
                 $"density {e.density:F1} ({(e.density < 3.4f ? "buoyant" : e.density > 5f ? "dense" : "neutral")})\n" +
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
@@ -1336,10 +1362,10 @@ namespace ProceduralWorld.Life
             dst.bornTime   = c.bornTime;   // FIX 2: capture birth time so age can be computed at display time
             if (dst.eff != null && c.eff != null)
                 System.Array.Copy(c.eff, dst.eff, F_Count);
-            // rebuild name only on identity change (avoid per-sample Narrative.Name call)
+            // rebuild name only on identity change (avoid per-sample name allocation)
             if (dst.id != c.id)
             {
-                dst.name = Narrative.Name(c.eff, c.carnivory, c.plan);
+                dst.name = FullNameOf(c);
                 dst.id   = c.id;
             }
         }
@@ -1668,7 +1694,7 @@ namespace ProceduralWorld.Life
                             {
                                 for (int pi = 0; pi < pop.Count; pi++)
                                 {
-                                    string nm = Narrative.Name(pop[pi].eff, pop[pi].carnivory, pop[pi].plan);
+                                    string nm = FullNameOf(pop[pi]);
                                     if (nm != null && nm.StartsWith(g2)) { rep = pop[pi]; break; }
                                 }
                             }
@@ -1953,21 +1979,24 @@ namespace ProceduralWorld.Life
             if (logBins && binQ.valid) {
                 var planSeen = new HashSet<int>(); for (int i=0;i<pop.Count;i++) planSeen.Add(pop[i].plan);
                 int planOcc = planSeen.Count;
-                // Prune codeArch for extinct codes so they re-found fresh archetypes if recolonized
-                for (int k = 0; k < 27; k++) if (codeArch[k] != null && !planSeen.Contains(k)) codeArch[k] = null;
-                // Count codes that have a living archetype (founded + occupied)
-                int archCount = 0; for (int k = 0; k < 27; k++) if (codeArch[k] != null) archCount++;
-                Debug.Log($"[BINS] occupied {planOcc}/27  archetypes {archCount}  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
+                // Prune dead cluster slots so they can be reused (null archetype = vacant).
+                int archCount = 0;
+                for (int k = 0; k < clusterArch.Count; k++)
+                {
+                    if (clusterArch[k] != null && !planSeen.Contains(k)) { clusterArch[k] = null; }   // extinct: free the slot
+                    if (clusterArch[k] != null) archCount++;
+                }
+                Debug.Log($"[BINS] occupied {planOcc}  archetypes {archCount} (of {clusterArch.Count} slots)  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
                 // [CHURN] diagnostic: how many births this window kept the parent's bauplan vs spawned a new one
                 int ct = _churnTotal, ci = _churnInherited;
                 float inheritPct = ct > 0 ? (ci * 100f / ct) : 0f;
-                Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}/27  species-threshold {speciesThreshold:F3}");
+                Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}  species-threshold {speciesThreshold:F3}");
                 _churnInherited = 0; _churnTotal = 0;
-                // [SPECIES]: census row count (distinct genus×plan species) + occupied codes.
+                // [SPECIES]: census row count (distinct genus×plan species) + live cluster count.
                 // Judge radiation by CENSUS rows (not bins counter) -- this is the ground truth.
                 // Census() called directly so this fires even when AnalyticsWanted=false (screen closed).
                 int censusCt = Census().Count;
-                Debug.Log($"[SPECIES] census {censusCt} | occupied-codes {archCount}/27 | inherit {inheritPct:F0}%");
+                Debug.Log($"[SPECIES] census {censusCt} | live-clusters {archCount} (slots {clusterArch.Count}) | inherit {inheritPct:F0}%");
             }
 
             // --- emit events for the feed ---
@@ -2066,7 +2095,7 @@ namespace ProceduralWorld.Life
         // Shared warp body: fpc lookup, position set, look-rotation, [WARP] log (audit #L4).
         void WarpToEnt(Ent c)
         {
-            string full = Narrative.Name(c.eff, c.carnivory, c.plan);   // 3-key name for the log
+            string full = FullNameOf(c);   // 3-key name for the log
             if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
             if (fpc != null)
             {
@@ -2111,14 +2140,14 @@ namespace ProceduralWorld.Life
             return false;   // creature is dead or was never in pop; caller greys the row (M1)
         }
 
-        // 3-key warp: matches the form-bearing name the Evolution panel now displays (audit #L4).
+        // 3-key warp: matches the full name (genus + eff-epithet + cluster-epithet) displayed in the Evolution panel.
         public bool WarpTo(string genus, string species, int plan)
         {
-            string full = genus + " " + species;   // species already carries "<epithet> <formword>"
+            string full = genus + " " + species;
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                if (Narrative.Name(c.eff, c.carnivory, c.plan) != full) continue;   // 3-key match
+                if (FullNameOf(c) != full) continue;   // 3-key match via cluster epithet
                 WarpToEnt(c);
                 return true;
             }
@@ -2229,9 +2258,9 @@ namespace ProceduralWorld.Life
                 {
                     s = new Species {
                         genus   = genus,
-                        species = Narrative.FormEpithet(c.plan),   // body-plan word: "fusiform", "radial", etc.
+                        species = ClusterEpithetOf(c.plan),   // generated cluster epithet (e.g. "velox-b", "robustus-aa")
                         vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count],
-                        plan = c.plan   // cosine cluster id — the species identity
+                        plan = c.plan   // cosine cluster id — unbounded index
                     };
                     map[key] = s;
                 }
