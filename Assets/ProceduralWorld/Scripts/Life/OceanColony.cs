@@ -225,6 +225,11 @@ namespace ProceduralWorld.Life
             sumProx = new float[Mathf.Max(1, nv)];
             ventMat = new VentMat(Mathf.Max(1, nv), matCap, seed + 11) { growth = matGrowth };
             int s = Mathf.Clamp(nv > 0 ? nv : 1, 1, sites);
+            // All founders descend from ONE canonical body plan (a shared common ancestor): each gets a
+            // Clone so they're independent for mutation but identical at birth. Body diversity then EMERGES
+            // via mutation + selection over generations instead of being seeded at frame 0. Tribes differ
+            // only by trophy (StarterEff/VentFounderEff/DetrFounderEff), so the colony starts as ~3 species.
+            var starter = BodyGenome.Random(rng);
             for (int k = 0; k < s; k++)
             {
                 Vector3 v = (nv > 0) ? food.Vents[k] : new Vector3(1739f, 0f, 8696f);
@@ -232,12 +237,12 @@ namespace ProceduralWorld.Life
                 float detrPress = Mathf.Clamp01(detritusDepth / pressDepth);      // and snow-eaters to the snow layer's depth
                 Vector3 photic = new Vector3(v.x, seaY - photicTarget, v.z);
                 for (int i = 0; i < driftPerSite; i++)
-                    Add(BodyGenome.Random(rng), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, StarterEff(F_Photo));
+                    Add(starter.Clone(), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, StarterEff(F_Photo));
                 for (int i = 0; i < riftPerSite; i++)
-                    Add(BodyGenome.Random(rng), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, VentFounderEff(ventPress));
+                    Add(starter.Clone(), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, VentFounderEff(ventPress));
                 Vector3 mid = new Vector3(v.x, seaY - detritusDepth, v.z);
                 for (int i = 0; i < detrPerSite; i++)
-                    Add(BodyGenome.Random(rng), mid + new Vector3(Rand(18f), Rand(8f), Rand(18f)), startEnergy, false, DetrFounderEff(detrPress));
+                    Add(starter.Clone(), mid + new Vector3(Rand(18f), Rand(8f), Rand(18f)), startEnergy, false, DetrFounderEff(detrPress));
             }
             Debug.Log($"[LIFE] seeded {s} founder sites ({driftPerSite} drifters + {riftPerSite} rifters each) across {nv} vents; sea y={seaY:F0}");
         }
@@ -2117,21 +2122,27 @@ namespace ProceduralWorld.Life
         }
         public List<Species> Census()
         {
+            // Leg C species = tribe: key on GENUS only (first token of the 2-arg name = the trophic tribe).
+            // This yields ~3 rows to start (Pelagodon/Bathynectes/Nivophagus); hunters split off only when
+            // carnivory evolves a new genus (Pelagovenator/Bathyvenator). The bauplan (c.plan) is demoted
+            // to a per-individual descriptor -- still shown in the INSPECT panel, NOT the census identity.
             var map = new Dictionary<string, Species>();
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                string full = Narrative.Name(c.eff, c.carnivory, c.plan);   // Leg C: 3-arg key (genus species formword)
-                if (!map.TryGetValue(full, out var s))
+                // Genus = first token of the 2-arg (no formword) name -- the tribe identifier.
+                string twoArg = Narrative.Name(c.eff, c.carnivory);   // "Pelagodon gracilis" etc.
+                int sp = twoArg.IndexOf(' ');
+                string genus = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
+                if (!map.TryGetValue(genus, out var s))
                 {
-                    int sp = full.IndexOf(' ');
                     s = new Species {
-                        genus   = sp > 0 ? full.Substring(0, sp) : full,
-                        species = sp > 0 ? full.Substring(sp + 1) : "",   // "<epithet> <formword>" rides here (design 7.2)
+                        genus   = genus,
+                        species = "",   // tribe row; bauplan not part of the species identity
                         vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count],
-                        plan = c.plan   // first-seen plan for this key
+                        plan = c.plan   // first-seen plan (kept for legacy; not the identity)
                     };
-                    map[full] = s;
+                    map[genus] = s;
                 }
                 s.count++;
                 s.avgMass += c.mass; s.avgEnergy += c.energy; s.avgDensity += c.density; s.avgSpeed += c.speed; s.avgGen += c.gen; s.avgCarn += c.carnivory;
@@ -2150,6 +2161,21 @@ namespace ProceduralWorld.Life
             }
             list.Sort((a, b) => b.count - a.count);
             return list;
+        }
+
+        // Warp to any living member of a given genus (tribe). Used by RADIATION row clicks and OUTLIERS
+        // species-extreme warp after Census() switched to genus-keyed rows (species == "").
+        public bool WarpToGenus(string genus)
+        {
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                string twoArg = Narrative.Name(c.eff, c.carnivory);
+                int sp = twoArg.IndexOf(' ');
+                string g = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
+                if (g == genus) { WarpToEnt(c); return true; }
+            }
+            return false;
         }
     }
 }
