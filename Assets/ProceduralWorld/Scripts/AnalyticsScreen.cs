@@ -61,8 +61,20 @@ namespace ProceduralWorld
         readonly CachedText radDetailTip = new CachedText();
         string hoverNameBuilt = null;   // the species key whose detail tip is currently built
 
+        // --- Plants tab (tab 3) ---
+        Graph.Series sPlantLight, sPlantTough, sPlantToxic, sPlantStruct, sPlantGrowth;
+        Texture2D txPlantTraits, txPlantBands; Color32[] pxPlantTraits, pxPlantBands;
+        // Per-genus CachedText rows for the PLANTS table (keyed on plant name, rebuilt on epoch edge, H2).
+        readonly System.Collections.Generic.Dictionary<string, CachedText> plantGenusRows = new();
+        readonly CachedText plantDetailTip = new CachedText();
+        string plantHoverNameBuilt = null;
+        Vector2 plantGenusScroll;
+        const int PlantTopN = 8;   // cap genus table rows (M3)
+
         // --- Economy tab ---
         Graph.Series sPlk, sSnowD, sTough, sToxic, sPLight; Texture2D txProd, txDef; Color32[] pxProd, pxDef;
+        // Supply-vs-demand readout text (CachedText, rebuilt on epoch edge).
+        readonly CachedText cachedEconReadout = new CachedText();
 
         // --- Log tab ---
         Vector2 logScroll;
@@ -121,6 +133,12 @@ namespace ProceduralWorld
 
             // Life series + texture
             sLife = new Graph.Series(10f); txLife = Graph.NewTex(); pxLife = new Color32[Graph.GW * Graph.GH];
+
+            // Plants series + textures (tab 3)
+            sPlantLight = new Graph.Series(1f); sPlantTough = new Graph.Series(1f); sPlantToxic = new Graph.Series(1f);
+            sPlantStruct = new Graph.Series(1f); sPlantGrowth = new Graph.Series(1f);
+            txPlantTraits = Graph.NewTex(); txPlantBands = Graph.NewTex();
+            pxPlantTraits = new Color32[Graph.GW * Graph.GH]; pxPlantBands = new Color32[Graph.GW * Graph.GH];
 
             // Economy series + textures
             sPlk = new Graph.Series(0.5f); sSnowD = new Graph.Series(0.5f); sTough = new Graph.Series(0.5f); sToxic = new Graph.Series(0.5f); sPLight = new Graph.Series(1f);
@@ -197,6 +215,13 @@ namespace ProceduralWorld
             // Life
             sLife.Push(colony.AvgLifespan);
 
+            // Plants -- O(1) property reads (all mirrored in OceanColony, no direct plankton access)
+            sPlantLight.Push(colony.PlanktonLight);
+            sPlantTough.Push(colony.PlanktonTough);
+            sPlantToxic.Push(colony.PlanktonToxic);
+            sPlantStruct.Push(colony.PlanktonStructure);
+            sPlantGrowth.Push(colony.PlanktonGrowth);
+
             // Economy -- read from colony properties (these are O(1) field reads, not LINQ)
             sPlk.Push(colony.PlanktonDensity); sSnowD.Push(colony.SnowDensity); sPLight.Push(colony.PlanktonLight);
             sTough.Push(colony.PlanktonTough); sToxic.Push(colony.PlanktonToxic);
@@ -219,7 +244,7 @@ namespace ProceduralWorld
                 case 0: RenderPopulationTextures();  break;   // audit #12: only these textures rebuilt this epoch
                 case 1: RenderMorphologyTextures();  break;
                 case 2: RenderTraitsTextures();      break;
-                // 3 PLANTS: coming soon
+                case 3: RenderPlantsTextures(); break;
                 // 4 RADIATION: no graph textures; census rows drawn from cached colony data
                 // 5 OUTLIERS: coming soon
                 case 6: RenderEconomyTextures();     break;
@@ -263,6 +288,17 @@ namespace ProceduralWorld
                 (sMorphDensity, new Color(0.7f, 0.85f, 1f), densMax));
         }
 
+        void RenderPlantsTextures()
+        {
+            float trMax = Mathf.Max(sPlantLight.vmax, sPlantTough.vmax, sPlantToxic.vmax, sPlantStruct.vmax, sPlantGrowth.vmax, 0.1f);
+            Graph.Render(txPlantTraits, pxPlantTraits,
+                (sPlantLight,  new Color(1f,   0.95f, 0.5f),  trMax),
+                (sPlantTough,  new Color(0.6f, 0.66f, 0.72f), trMax),
+                (sPlantToxic,  new Color(0.72f,0.4f,  0.78f), trMax),
+                (sPlantStruct, new Color(0.5f, 0.9f,  0.55f), trMax),
+                (sPlantGrowth, new Color(0.9f, 0.7f,  0.4f),  trMax));
+        }
+
         void RenderEconomyTextures()
         {
             float pMax = Mathf.Max(sPlk.vmax, sSnowD.vmax, 0.5f);
@@ -300,6 +336,12 @@ namespace ProceduralWorld
             // RADIATION rows: pre-build each row as a CachedText keyed on species name (genus+species or plant name).
             // Keying on NAME (not row index) means re-sorts between samples never show stale or rebuilt tips (H2).
             RebuildRadiationRows(epoch);
+
+            // PLANTS genus rows: per-genus rows for the PLANTS tab table (keyed on plant name, H2).
+            RebuildPlantGenusRows(epoch);
+
+            // ECONOMY readout: supply-vs-demand + CapRatios (rebuilt on epoch edge)
+            RebuildEconReadout(epoch);
 
             // Morphology -> function map: fixed 6 rows from MorphFunction (M2; live coefficients)
             if (cachedMorphMap.Dirty(epoch))
@@ -441,7 +483,7 @@ namespace ProceduralWorld
                 case 0: DrawPopulation(x, y, w); break;
                 case 1: DrawMorphology(x, y, w); break;
                 case 2: DrawTraits(x, y, w); break;
-                case 3: DrawComingSoon(x, y, w); break;    // PLANTS (Phase 5)
+                case 3: DrawPlants(x, y, w); break;
                 case 4: DrawRadiation(x, y, w, mouse); break;
                 case 5: DrawOutliers(x, y, w); break;
                 case 6: DrawEconomy(x, y, w); break;
@@ -894,6 +936,230 @@ namespace ProceduralWorld
                     ry += rh;
                 }
             }
+        }
+
+        // Rebuild per-genus CachedText rows for the PLANTS tab table. Keyed on plant name (H2).
+        // Top-N by frac (PlantTopN cap, M3). Rebuilt on epoch edge only.
+        void RebuildPlantGenusRows(int epoch)
+        {
+            var pCen = colony?.PlantCensusCached;
+            if (pCen == null) return;
+            int shown = 0;
+            foreach (var p in pCen)
+            {
+                if (shown >= PlantTopN) break;
+                if (!plantGenusRows.TryGetValue(p.name, out var ct)) { ct = new CachedText(); plantGenusRows[p.name] = ct; }
+                if (ct.Dirty(epoch))
+                {
+                    var sb = ct.Begin(epoch);
+                    sb.Append("<color=#9be7a0>"); sb.Append(p.name); sb.Append("</color>  ");
+                    sb.Append((p.frac * 100f).ToString("F1")); sb.Append("%");
+                    ct.End();
+                }
+                shown++;
+            }
+        }
+
+        // Build the DetailTip CachedText for a hovered plant genus row. Keyed on plant name (H2).
+        void BuildPlantDetailTip(Life.OceanColony.PlantSpecies p, int epoch)
+        {
+            int tipStamp = epoch ^ (p.name.GetHashCode() & 0x7FFF);
+            if (!plantDetailTip.Dirty(tipStamp) && plantHoverNameBuilt == p.name) return;
+            plantHoverNameBuilt = p.name;
+            var sb = plantDetailTip.Begin(tipStamp);
+            sb.Append("<b>"); sb.Append(p.name); sb.AppendLine("</b>");
+            sb.Append("abundance "); sb.Append((p.frac * 100f).ToString("F1")); sb.AppendLine("%");
+            if (p.avgEff != null && p.avgEff.Length >= PlanktonField.P_Count)
+            {
+                sb.Append("light "); sb.Append(p.avgEff[PlanktonField.P_Light].ToString("F2")); sb.AppendLine();
+                sb.Append("structure "); sb.Append(p.avgEff[PlanktonField.P_Structure].ToString("F2"));
+                sb.Append("  growth "); sb.Append(p.avgEff[PlanktonField.P_Growth].ToString("F2")); sb.AppendLine();
+                sb.Append("tough "); sb.Append(p.avgEff[PlanktonField.P_Tough].ToString("F2"));
+                sb.Append("  toxic "); sb.Append(p.avgEff[PlanktonField.P_Toxic].ToString("F2")); sb.AppendLine();
+                sb.Append("disperse "); sb.Append(p.avgEff[PlanktonField.P_Disperse].ToString("F2")); sb.AppendLine();
+            }
+            // band name from PlantBands if available
+            var bands = colony?.PlantBands;
+            if (bands != null && p.band >= 0 && p.band < bands.Length)
+                sb.Append("zone: ").Append(colony.PlanktonBandName(p.band)).AppendLine();
+            plantDetailTip.End();
+        }
+
+        // PLANTS tab (tab 3, Task 5.3):
+        // Row0 — plant-trait trend graphs (light/tough/toxic/structure/growth) + band-breakdown bars.
+        // Row1 — per-genus table (top-N by frac, M3) with hover DetailTip + depth-profile column diagram.
+        void DrawPlants(float x, float y, float w)
+        {
+            EnsureStyles();
+            if (colony == null) return;
+            float gh = Mathf.Min(200f, (Screen.height - y - 40f) / 2.5f - 18f);
+            var mouse = _mouse;
+
+            // Row 0 left: plant trait trend graph
+            var traitRect = GraphRect(x, y, w, 0, 0, gh);
+            DrawGraphHover(traitRect, txPlantTraits,
+                "<color=#fff080>light</color> / <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color> / <color=#80e68c>struct</color> / <color=#e8b266>growth</color>",
+                40, (sPlantLight, "light"), (sPlantTough, "tough"), (sPlantToxic, "toxic"),
+                    (sPlantStruct, "struct"), (sPlantGrowth, "growth"));
+
+            // Row 0 right: band-breakdown bars from PlantBands[]
+            var bandRect = GraphRect(x, y, w, 1, 0, gh);
+            DrawBandBreakdown(bandRect, mouse);
+
+            // Row 1 left: per-genus table (top-N, CachedText rows, hover DetailTip, click WarpToPlant)
+            float row1Y = y + gh + 18f;
+            float colW = (w - 24f) / 2f;
+            GUI.Label(new Rect(x, row1Y, colW, body.fontSize + 6f), "<b><color=#9be7a0>PLANTS</color></b>  <color=#67727f>top genera (click to fly)</color>", body);
+            row1Y += body.fontSize + 8f;
+            float rh = small.fontSize + 6f;
+
+            var pCen = colony.PlantCensusCached;
+            Life.OceanColony.PlantSpecies hoveredPlant = null;
+
+            if (pCen != null)
+            {
+                int shown = 0;
+                foreach (var p in pCen)
+                {
+                    if (shown >= PlantTopN) break;
+                    if (row1Y > Screen.height - 40f) break;
+                    var rowRect = new Rect(x, row1Y, colW, rh);
+                    if (rowRect.Contains(mouse)) hoveredPlant = p;
+                    GUIContent rowContent = plantGenusRows.TryGetValue(p.name, out var ct) ? ct.Content : new GUIContent(p.name);
+                    if (GUI.Button(rowRect, rowContent, small))
+                    {
+                        colony.WarpToPlant(p.name); ToggleShow(); return;
+                    }
+                    row1Y += rh;
+                    shown++;
+                }
+            }
+
+            // DetailTip: drawn ONCE after the loop (≤1 CalcSize/frame).
+            if (hoveredPlant != null)
+            {
+                BuildPlantDetailTip(hoveredPlant, lastEpoch);
+                DrawTip(mouse, plantDetailTip.Content, small);
+            }
+
+            // Row 1 right: depth-profile column diagram from PlantBands[].biomass by depth
+            DrawDepthProfile(x + colW + 24f, y + gh + 18f, colW, gh + (Screen.height - (y + gh * 2f + 36f)) * 0.5f);
+        }
+
+        // Draw per-band biomass-share bars + light/tough/toxic colour swatches.
+        void DrawBandBreakdown(Rect r, Vector2 mouse)
+        {
+            var bands = colony?.PlantBands;
+            if (bands == null || bands.Length == 0)
+            {
+                GUI.Label(r, "<color=#67727f>band data pending…</color>", small);
+                return;
+            }
+            GUI.Label(new Rect(r.x, r.y, r.width, small.fontSize + 4f), "<b>band breakdown</b>  <color=#67727f>biomass share</color>", small);
+            float startY = r.y + small.fontSize + 6f;
+            float availH = r.height - small.fontSize - 6f;
+            float bh = bands.Length > 0 ? availH / bands.Length - 4f : 40f;
+            bh = Mathf.Max(bh, 14f);
+            for (int bi = 0; bi < bands.Length; bi++)
+            {
+                var b2 = bands[bi];
+                float rowY = startY + bi * (bh + 4f);
+                if (rowY + bh > r.y + r.height) break;
+
+                // Bar background
+                GUI.Label(new Rect(r.x, rowY, 70f, bh), "<color=#67727f>" + colony.PlanktonBandName(bi) + " " + b2.depth.ToString("F0") + "m</color>", small);
+                // Biomass fraction bar
+                float barX = r.x + 72f;
+                float barW = (r.width - 72f - 60f) * Mathf.Clamp01(b2.frac);
+                var prevC = GUI.color;
+                GUI.color = new Color(0.3f, 0.75f, 0.35f, 0.7f);
+                GUI.DrawTexture(new Rect(barX, rowY + 2f, Mathf.Max(barW, 2f), bh - 4f), Texture2D.whiteTexture);
+                // Light swatch (yellow)
+                GUI.color = new Color(1f, 0.95f, 0.5f, b2.light);
+                GUI.DrawTexture(new Rect(r.x + r.width - 54f, rowY + 2f, 14f, bh - 4f), Texture2D.whiteTexture);
+                // Tough swatch (blue-grey)
+                GUI.color = new Color(0.6f, 0.66f, 0.72f, b2.tough);
+                GUI.DrawTexture(new Rect(r.x + r.width - 36f, rowY + 2f, 14f, bh - 4f), Texture2D.whiteTexture);
+                // Toxic swatch (purple)
+                GUI.color = new Color(0.72f, 0.4f, 0.78f, b2.toxic);
+                GUI.DrawTexture(new Rect(r.x + r.width - 18f, rowY + 2f, 14f, bh - 4f), Texture2D.whiteTexture);
+                GUI.color = prevC;
+                // Fraction label
+                GUI.Label(new Rect(barX + barW + 4f, rowY, 50f, bh), (b2.frac * 100f).ToString("F0") + "%", small);
+            }
+        }
+
+        // Depth-profile column diagram: PlantBands[].biomass by depth (bar chart, deepest at bottom).
+        void DrawDepthProfile(float x, float y, float w, float h)
+        {
+            var bands = colony?.PlantBands;
+            if (bands == null || bands.Length == 0) return;
+            GUI.Label(new Rect(x, y, w, small.fontSize + 4f), "<b>depth profile</b>  <color=#67727f>biomass by band</color>", small);
+            float startY = y + small.fontSize + 8f;
+            float availH = h - small.fontSize - 8f;
+            if (availH < 20f) return;
+
+            float maxBio = 0f;
+            for (int bi = 0; bi < bands.Length; bi++) if (bands[bi].biomass > maxBio) maxBio = bands[bi].biomass;
+            if (maxBio < 1e-6f) maxBio = 1f;
+
+            float bh = availH / bands.Length - 2f;
+            bh = Mathf.Max(bh, 10f);
+            for (int bi = 0; bi < bands.Length; bi++)
+            {
+                var b2 = bands[bi];
+                float rowY = startY + bi * (bh + 2f);
+                if (rowY + bh > y + h) break;
+                float barW = (w - 60f) * Mathf.Clamp01(b2.biomass / maxBio);
+                var prevC = GUI.color;
+                GUI.color = new Color(0.3f, 0.75f, 0.35f, 0.65f);
+                GUI.DrawTexture(new Rect(x, rowY + 1f, Mathf.Max(barW, 2f), bh - 2f), Texture2D.whiteTexture);
+                GUI.color = prevC;
+                GUI.Label(new Rect(x + barW + 4f, rowY, 60f, bh), b2.biomass.ToString("F2"), small);
+            }
+        }
+
+        // Rebuild ECONOMY readout CachedText (supply-vs-demand + CapRatios). Called on epoch edge.
+        void RebuildEconReadout(int epoch)
+        {
+            if (colony == null) return;
+            if (!cachedEconReadout.Dirty(epoch)) return;
+            var sb = cachedEconReadout.Begin(epoch);
+            var snap = colony.Snap;
+
+            // Producer summary
+            sb.Append("<b>producers</b>\n");
+            sb.Append("plankton biomass "); sb.Append(colony.PlanktonDensity.ToString("F3")); sb.AppendLine();
+            sb.Append("snow density ");     sb.Append(colony.SnowDensity.ToString("F3")); sb.AppendLine();
+            sb.Append("vent biomass ");     sb.Append(colony.VentBiomass.ToString("F3")); sb.AppendLine();
+            sb.AppendLine();
+
+            // Supply-vs-demand
+            sb.AppendLine("<b>supply vs demand</b>");
+            sb.Append("consumers pop: "); sb.Append(snap.pop); sb.AppendLine();
+            sb.Append("drifters: "); sb.Append(snap.drifters);
+            sb.Append("  rifters: "); sb.Append(snap.rifters);
+            sb.Append("  snow-eaters: "); sb.Append(snap.detritivores); sb.AppendLine();
+            sb.AppendLine();
+
+            // [CAP] intake/metabolism ratios (~1.0 at equilibrium)
+            sb.AppendLine("<b>[CAP] intake/metabolism ratios</b>  <color=#67727f>(~1.0 = at K)</color>");
+            var ratios = colony.CapRatios;
+            void AppendRatio(string label, float r2)
+            {
+                sb.Append(label); sb.Append(" ");
+                if (r2 < 0f) sb.Append("<color=#67727f>—</color>");
+                else { sb.Append("<b>"); sb.Append(r2.ToString("F2")); sb.Append("</b>"); }
+                sb.AppendLine();
+            }
+            if (ratios != null && ratios.Length == 3)
+            {
+                AppendRatio("drift (D):", ratios[0]);
+                AppendRatio("rift  (R):", ratios[1]);
+                AppendRatio("snow  (S):", ratios[2]);
+            }
+            else sb.AppendLine("<color=#67727f>—</color>");
+            cachedEconReadout.End();
         }
 
         // Temporary placeholder for tabs not yet implemented (PLANTS, OUTLIERS).

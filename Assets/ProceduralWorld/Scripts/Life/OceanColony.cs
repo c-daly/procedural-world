@@ -1952,10 +1952,13 @@ namespace ProceduralWorld.Life
         // --- HUD data (read on the panel's sample timer, not per-frame) ---
         public float AvgCarnivory => pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f;
         public float MaxCarnivory => pop.Count > 0 ? pop.Max(c => c.carnivory) : 0f;
-        public float PlanktonDensity => plankton != null ? plankton.AverageDensity() : 0f;
-        public float PlanktonTough => plankton != null ? plankton.AverageTough() : 0f;
-        public float PlanktonToxic => plankton != null ? plankton.AverageToxic() : 0f;
-        public float PlanktonLight => plankton != null ? plankton.AverageLight() : 0f;
+        public string PlanktonBandName(int band) => plankton != null ? plankton.BandName(band) : "—";
+        public float PlanktonDensity   => plankton != null ? plankton.AverageDensity()  : 0f;
+        public float PlanktonTough     => plankton != null ? plankton.AverageTough()    : 0f;
+        public float PlanktonToxic     => plankton != null ? plankton.AverageToxic()    : 0f;
+        public float PlanktonLight     => plankton != null ? plankton.AverageLight()    : 0f;
+        public float PlanktonStructure => plankton != null ? plankton.AverageStructure(): 0f;
+        public float PlanktonGrowth    => plankton != null ? plankton.AverageGrowth()   : 0f;
         public int BornTotal => bornTotal;
         public int DiedTotal => diedTotal;
         public int StarvedTotal => starvedTotal;
