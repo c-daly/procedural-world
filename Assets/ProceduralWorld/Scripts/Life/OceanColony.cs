@@ -93,16 +93,16 @@ namespace ProceduralWorld.Life
         public bool  logBins       = true;      // [BINS] occupancy diagnostic each census tick (Phase-5 verify; gate off later)
         public static float binHysteresisStatic = 0.10f;   // static mirror so Narrative.PlanCode (pure static) can read it without an instance handle
         // Leg C sticky bins: absolute per-axis re-bin margins (child re-bins only if it crosses a cut by this amount)
-        public float binMarginParts = 4f;       // Frame axis: min absolute distance past cut to re-bin
-        public float binMarginBuild = 0.6f;     // Build axis
-        public float binMarginGait  = 1.0f;     // Gait axis
-        public static float binMarginPartsStatic = 4f;
-        public static float binMarginBuildStatic = 0.6f;
-        public static float binMarginGaitStatic  = 1.0f;
+        public float binMarginParts = 16f;      // Frame axis: min absolute distance past cut to re-bin
+        public float binMarginBuild = 2.5f;     // Build axis
+        public float binMarginGait  = 4.0f;     // Gait axis
+        public static float binMarginPartsStatic = 16f;
+        public static float binMarginBuildStatic = 2.5f;
+        public static float binMarginGaitStatic  = 4.0f;
         // Leg C coarse bins: minimum absolute bin width per axis (prevents hair-trigger cuts on tight clusters)
-        public float binMinWidthParts = 6f;     // Frame axis: if tertile span < this, widen to this
-        public float binMinWidthBuild = 0.5f;   // Build axis
-        public float binMinWidthGait  = 1.2f;   // Gait axis
+        public float binMinWidthParts = 10f;    // Frame axis: if tertile span < this, widen to this
+        public float binMinWidthBuild = 1.5f;   // Build axis
+        public float binMinWidthGait  = 3.0f;   // Gait axis
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
 
@@ -594,7 +594,7 @@ namespace ProceduralWorld.Life
             var e = picked;
             string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
             string body =
-                $"<b>{Narrative.Name(e.eff, e.carnivory)}</b>\n" +
+                $"<b>{Narrative.Name(e.eff, e.carnivory, e.plan)}</b>\n" +
                 $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}   hull {(e.integrity * 100f):F0}%\n" +
                 $"density {e.density:F1} ({(e.density < 3.4f ? "buoyant" : e.density > 5f ? "dense" : "neutral")})\n" +
                 $"{Narrative.Describe(e.eff, e.vent)}\n" +
