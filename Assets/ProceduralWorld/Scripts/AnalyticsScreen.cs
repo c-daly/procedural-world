@@ -81,13 +81,16 @@ namespace ProceduralWorld
         string hoverNameBuilt = null;   // the species key whose detail tip is currently built
 
         // --- Plants tab (tab 3) ---
-        Graph.Series sPlantLight, sPlantTough, sPlantToxic, sPlantStruct, sPlantGrowth;
+        Graph.Series sPlantLight, sPlantTough, sPlantToxic, sPlantStruct, sPlantGrowth, sPlantDisperse;
         Texture2D txPlantTraits, txPlantBands; Color32[] pxPlantTraits, pxPlantBands;
         // Per-genus CachedText rows for the PLANTS table (keyed on plant name, rebuilt on epoch edge, H2).
         readonly System.Collections.Generic.Dictionary<string, CachedText> plantGenusRows = new();
         readonly CachedText plantDetailTip = new CachedText();
         string plantHoverNameBuilt = null;
         Vector2 plantGenusScroll;
+        // Per-band hover tip for the band-breakdown bars (keyed on band index, rebuilt only when hovered band changes).
+        readonly CachedText plantBandTip = new CachedText();
+        int plantBandHoverBuilt = -1;
         const int PlantTopN = 8;   // cap genus table rows (M3)
 
         // --- Economy tab (slimmed: producers + supply/demand readout; plant defense graphs moved to PLANTS) ---
@@ -175,7 +178,7 @@ namespace ProceduralWorld
 
             // Plants series + textures (tab 3)
             sPlantLight = new Graph.Series(1f); sPlantTough = new Graph.Series(1f); sPlantToxic = new Graph.Series(1f);
-            sPlantStruct = new Graph.Series(1f); sPlantGrowth = new Graph.Series(1f);
+            sPlantStruct = new Graph.Series(1f); sPlantGrowth = new Graph.Series(1f); sPlantDisperse = new Graph.Series(1f);
             txPlantTraits = Graph.NewTex(); txPlantBands = Graph.NewTex();
             pxPlantTraits = new Color32[Graph.GW * Graph.GH]; pxPlantBands = new Color32[Graph.GW * Graph.GH];
 
@@ -303,6 +306,7 @@ namespace ProceduralWorld
             sPlantToxic.Push(colony.PlanktonToxic);
             sPlantStruct.Push(colony.PlanktonStructure);
             sPlantGrowth.Push(colony.PlanktonGrowth);
+            sPlantDisperse.Push(colony.PlanktonDisperse);   // dispersal/spread trend (colony.PlanktonDisperse -> AverageDisperse)
 
             // Economy -- read from colony properties (these are O(1) field reads, not LINQ)
             sPlk.Push(colony.PlanktonDensity); sSnowD.Push(colony.SnowDensity); sPLight.Push(colony.PlanktonLight);
@@ -405,13 +409,14 @@ namespace ProceduralWorld
 
         void RenderPlantsTextures()
         {
-            float trMax = Mathf.Max(sPlantLight.vmax, sPlantTough.vmax, sPlantToxic.vmax, sPlantStruct.vmax, sPlantGrowth.vmax, 0.1f);
+            float trMax = Mathf.Max(sPlantLight.vmax, sPlantTough.vmax, sPlantToxic.vmax, sPlantStruct.vmax, sPlantGrowth.vmax, sPlantDisperse.vmax, 0.1f);
             Graph.Render(txPlantTraits, pxPlantTraits,
-                (sPlantLight,  new Color(1f,   0.95f, 0.5f),  trMax),
-                (sPlantTough,  new Color(0.6f, 0.66f, 0.72f), trMax),
-                (sPlantToxic,  new Color(0.72f,0.4f,  0.78f), trMax),
-                (sPlantStruct, new Color(0.5f, 0.9f,  0.55f), trMax),
-                (sPlantGrowth, new Color(0.9f, 0.7f,  0.4f),  trMax));
+                (sPlantLight,    new Color(1f,   0.95f, 0.5f),  trMax),
+                (sPlantTough,    new Color(0.6f, 0.66f, 0.72f), trMax),
+                (sPlantToxic,    new Color(0.72f,0.4f,  0.78f), trMax),
+                (sPlantStruct,   new Color(0.5f, 0.9f,  0.55f), trMax),
+                (sPlantGrowth,   new Color(0.9f, 0.7f,  0.4f),  trMax),
+                (sPlantDisperse, new Color(0.45f,0.78f, 1f),    trMax));
         }
 
         void RenderEconomyTextures()
@@ -1277,9 +1282,9 @@ namespace ProceduralWorld
 
             // Row 0 left: plant trait trend graph
             DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 2), txPlantTraits,
-                "<color=#fff080>light</color> / <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color> / <color=#80e68c>struct</color> / <color=#e8b266>growth</color>",
+                "<color=#fff080>light</color> / <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color> / <color=#80e68c>struct</color> / <color=#e8b266>growth</color> / <color=#73c7ff>disperse</color>",
                 40, (sPlantLight, "light"), (sPlantTough, "tough"), (sPlantToxic, "toxic"),
-                    (sPlantStruct, "struct"), (sPlantGrowth, "growth"));
+                    (sPlantStruct, "struct"), (sPlantGrowth, "growth"), (sPlantDisperse, "disperse"));
 
             // Row 0 right: band-breakdown bars from PlantBands[]
             DrawBandBreakdown(GraphRect(x, y, w, 1, 2, 0, 2), mouse);
@@ -1333,16 +1338,20 @@ namespace ProceduralWorld
                 GUI.Label(r, "<color=#67727f>band data pending…</color>", small);
                 return;
             }
-            GUI.Label(new Rect(r.x, r.y, r.width, small.fontSize + 4f), "<b>band breakdown</b>  <color=#67727f>biomass share</color>", small);
+            GUI.Label(new Rect(r.x, r.y, r.width, small.fontSize + 4f), "<b>band breakdown</b>  <color=#67727f>biomass share (hover for detail)</color>", small);
             float startY = r.y + small.fontSize + 6f;
             float availH = r.height - small.fontSize - 6f;
             float bh = bands.Length > 0 ? availH / bands.Length - 4f : 40f;
             bh = Mathf.Max(bh, 14f);
+            int hoveredBand = -1;
             for (int bi = 0; bi < bands.Length; bi++)
             {
                 var b2 = bands[bi];
                 float rowY = startY + bi * (bh + 4f);
                 if (rowY + bh > r.y + r.height) break;
+
+                // Per-band hover: capture the band whose full row rect contains the cursor.
+                if (new Rect(r.x, rowY, r.width, bh).Contains(mouse)) hoveredBand = bi;
 
                 // Bar background
                 GUI.Label(new Rect(r.x, rowY, 70f, bh), "<color=#67727f>" + colony.PlanktonBandName(bi) + " " + b2.depth.ToString("F0") + "m</color>", small);
@@ -1365,6 +1374,31 @@ namespace ProceduralWorld
                 // Fraction label
                 GUI.Label(new Rect(barX + barW + 4f, rowY, 50f, bh), (b2.frac * 100f).ToString("F0") + "%", small);
             }
+
+            // Per-band hover tip: drawn ONCE after the loop (<=1 CalcSize/frame; CachedText keyed on band index).
+            if (hoveredBand >= 0 && hoveredBand < bands.Length)
+            {
+                BuildBandTip(bands[hoveredBand], hoveredBand, lastEpoch);
+                DrawTip(mouse, plantBandTip.Content, small);
+            }
+        }
+
+        // Build the per-band detail tip CachedText (biomass / frac / light / tough / toxic). Keyed on band index;
+        // rebuilds only when the hovered band OR the epoch changes (zero per-frame $"...").
+        void BuildBandTip(PlanktonField.BandStats b2, int band, int epoch)
+        {
+            int stamp = epoch ^ ((band + 1) * 131);
+            if (!plantBandTip.Dirty(stamp) && plantBandHoverBuilt == band) return;
+            plantBandHoverBuilt = band;
+            var sb = plantBandTip.Begin(stamp);
+            sb.Append("<b>"); sb.Append(colony != null ? colony.PlanktonBandName(band) : "band");
+            sb.Append("  "); sb.Append(b2.depth.ToString("F0")); sb.AppendLine("m</b>");
+            sb.Append("biomass "); sb.Append(b2.biomass.ToString("F2"));
+            sb.Append("  share "); sb.Append((b2.frac * 100f).ToString("F0")); sb.AppendLine("%");
+            sb.Append("light "); sb.Append(b2.light.ToString("F2"));
+            sb.Append("  tough "); sb.Append(b2.tough.ToString("F2"));
+            sb.Append("  toxic "); sb.Append(b2.toxic.ToString("F2"));
+            plantBandTip.End();
         }
 
         // Depth-profile column diagram: PlantBands[].biomass by depth (bar chart, deepest at bottom).
