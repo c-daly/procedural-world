@@ -1062,6 +1062,9 @@ namespace ProceduralWorld.Life
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
         // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.
+        // Separate RNG for the proportional hunt-vs-graze heading choice, so it does NOT consume the
+        // shared `rng` stream that drives seeded selection/mutation (preserves that draw order).
+        readonly System.Random navRng = new System.Random(99173);
         Vector3 FoodHeading(Ent c)
         {
             int troph = TrophyOf(c);
@@ -1073,7 +1076,9 @@ namespace ProceduralWorld.Life
             Vector3 p = c.pos;
             // A1 probe-reach: opt-in speed coupling to foraging radius (reachFromSpeed=0 → +0 → identity, fix M2).
             float probe = 35f + 60f * Mathf.Clamp01(Perception(c)) + reachFromSpeed * (c.speed - 1f);
-            bool hunt = c.carnivory > 0.12f;
+            // Omnivore continuum: a creature heads toward prey with probability = its carnivory, so a
+            // 30%-carnivore seeks prey ~30% of the time and grazes the rest -- smooth from 0, no threshold.
+            bool hunt = navRng.NextDouble() < c.carnivory;
             int mode = hunt ? 1 : (troph == 2 ? 2 : 0);   // 0 plankton, 1 prey, 2 snow -- branch, no per-call delegate allocation
             int sband = plankton.BandOf(seaY - p.y);
             float best = Sense3(mode, p.x, p.z, sband); Vector3 dir = Vector3.zero;
