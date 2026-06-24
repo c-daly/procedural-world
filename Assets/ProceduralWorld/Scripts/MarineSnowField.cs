@@ -52,9 +52,9 @@ namespace ProceduralWorld
             }
         }
 
-        public void Produce(float x, float z, float amount) { int i = Idx(x, z); snow[i] = Mathf.Min(cap, snow[i] + amount); }
+        public void Produce(float x, float z, float amount) { if (float.IsNaN(amount) || float.IsInfinity(amount) || amount <= 0f) return; int i = Idx(x, z); snow[i] = Mathf.Min(cap, snow[i] + amount); }   // guard: never inject NaN/Inf into the shared snow field
         public float ConcentrationAt(float x, float z) => snow[Idx(x, z)];
-        public void Deplete(float x, float z, float amount) { int i = Idx(x, z); snow[i] = Mathf.Max(0f, snow[i] - amount); }
+        public void Deplete(float x, float z, float amount) { if (float.IsNaN(amount) || float.IsInfinity(amount) || amount <= 0f) return; int i = Idx(x, z); snow[i] = Mathf.Max(0f, snow[i] - amount); }   // guard: never inject NaN/Inf into the shared snow field
         public int Cells => n * n;
         public int CellOf(float x, float z) => Idx(x, z);
         public float Average() { float s = 0f; for (int i = 0; i < snow.Length; i++) s += snow[i]; return s / snow.Length; }

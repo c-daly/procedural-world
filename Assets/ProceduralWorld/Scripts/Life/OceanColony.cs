@@ -1038,7 +1038,7 @@ namespace ProceduralWorld.Life
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
 
-                if (c.energy <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 0); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                if (c.energy <= 0f || float.IsNaN(c.energy) || float.IsInfinity(c.energy)) { SinkCorpse(c, 1f); RecordDeath(c, 0); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PRESSURE IS DANGEROUS BOTH WAYS. Too deep -> the hull is CRUSHED. Too shallow for a
                 // deep-adapted body -> it DECOMPRESSES (gas expands, deep-tuned tissues fail). The body is

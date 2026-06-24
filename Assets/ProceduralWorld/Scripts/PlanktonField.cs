@@ -193,7 +193,7 @@ namespace ProceduralWorld
         }
         public float ToughAt(float x, float z, int band) => eff[Idx(x, z, band) * P_Count + P_Tough];
         public float ToxicAt(float x, float z, int band) => eff[Idx(x, z, band) * P_Count + P_Toxic];
-        public void Deplete(float x, float z, int band, float amount) { int i = Idx(x, z, band); biomass[i] = Mathf.Max(0f, biomass[i] - amount); }
+        public void Deplete(float x, float z, int band, float amount) { if (float.IsNaN(amount) || float.IsInfinity(amount) || amount <= 0f) return; int i = Idx(x, z, band); biomass[i] = Mathf.Max(0f, biomass[i] - amount); }   // guard: a degenerate grazer must not poison the shared field with NaN/Inf
 
         // for naming / census (called sparsely)
         public float[] StrainEffCopy(int cell, int band)
