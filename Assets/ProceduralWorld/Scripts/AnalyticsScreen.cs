@@ -45,8 +45,6 @@ namespace ProceduralWorld
         Graph.Series sPop, sDrift, sRift, sSnow, sBirthRate, sDeathRate, sStarve, sPred, sPress, sSenesce;
         Texture2D txPop, txNiche, txVital, txCause;
         Color32[] pxPop, pxNiche, pxVital, pxCause;
-        // NOTE: lastBorn/lastDied/etc. kept for backward compat but deltas now come from Snap
-        int lastBorn, lastDied, lastStarve, lastPred, lastPress;
 
         // --- Traits tab ---
         // sMass/sMouth/sBulk are body trends owned by MORPHOLOGY (kept here only for back-compat pushes; the
@@ -97,7 +95,7 @@ namespace ProceduralWorld
         const int PlantTopN = 8;   // cap genus table rows (M3)
 
         // --- Economy tab (slimmed: producers + supply/demand readout; plant defense graphs moved to PLANTS) ---
-        Graph.Series sPlk, sSnowD, sTough, sToxic, sPLight, sVentBio; Texture2D txProd, txDef; Color32[] pxProd, pxDef;
+        Graph.Series sPlk, sSnowD, sPLight, sVentBio; Texture2D txProd; Color32[] pxProd;
         // Supply-vs-demand readout text (CachedText, rebuilt on epoch edge).
         readonly CachedText cachedEconReadout = new CachedText();
 
@@ -186,9 +184,9 @@ namespace ProceduralWorld
             pxPlantTraits = new Color32[Graph.GW * Graph.GH]; pxPlantBands = new Color32[Graph.GW * Graph.GH];
 
             // Economy series + textures
-            sPlk = new Graph.Series(0.5f); sSnowD = new Graph.Series(0.5f); sTough = new Graph.Series(0.5f); sToxic = new Graph.Series(0.5f); sPLight = new Graph.Series(1f);
+            sPlk = new Graph.Series(0.5f); sSnowD = new Graph.Series(0.5f); sPLight = new Graph.Series(1f);
             sVentBio = new Graph.Series(1f);
-            txProd = Graph.NewTex(); txDef = Graph.NewTex(); pxProd = new Color32[Graph.GW * Graph.GH]; pxDef = new Color32[Graph.GW * Graph.GH];
+            txProd = Graph.NewTex(); pxProd = new Color32[Graph.GW * Graph.GH];
         }
 
         void Update()
@@ -313,7 +311,6 @@ namespace ProceduralWorld
 
             // Economy -- read from colony properties (these are O(1) field reads, not LINQ)
             sPlk.Push(colony.PlanktonDensity); sSnowD.Push(colony.SnowDensity); sPLight.Push(colony.PlanktonLight);
-            sTough.Push(colony.PlanktonTough); sToxic.Push(colony.PlanktonToxic);
             sVentBio.Push(colony.VentBiomass);
 
             // Radiation census -- read cached (already built by colony ScanPopulation)
@@ -1511,14 +1508,6 @@ namespace ProceduralWorld
             }
             else sb.AppendLine("<color=#67727f>—</color>");
             cachedEconReadout.End();
-        }
-
-        // Temporary placeholder for tabs not yet implemented (PLANTS, OUTLIERS).
-        void DrawComingSoon(float x, float y, float w)
-        {
-            EnsureStyles();
-            float cx = x + w * 0.5f - 100f, cy = y + (Screen.height - y) * 0.35f;
-            GUI.Label(new Rect(cx, cy, 200f, body.fontSize + 8f), "<color=#67727f>coming soon</color>", body);
         }
     }
 }
