@@ -108,7 +108,8 @@ namespace ProceduralWorld.Life
         // Mirror-flip-robust: a single-axis jump (e.g. asymmetry 0.49→0.51) barely moves the 7-D cosine.
         // Archetype is set ONCE (the founding form) and never updated: divergence is measured cumulatively
         // from the species origin, so each new split founds a fresh cluster around the diverging body.
-        public float speciesThreshold = 0.9995f;  // cosine cutoff; raise toward 1.0 = slower splits, lower toward 0.997 = faster; useful band 0.997-0.9999
+        public float speciesThreshold = 0.80f;  // cosine cutoff; HIGHER = stricter = more clusters (faster radiation); LOWER = looser = fewer; empirical sweet-spot 0.80 (parent→child cosines run 0.78-0.9996; 0.80 gives gradual 3→15 census rows over ~2 min)
+        public int   maxClusters = 6;             // hard cap on simultaneously live cosine clusters; census bounded at maxClusters × genera (e.g. 6 × 3 = 18 max rows)
         float[][] codeArch = new float[27][];     // founding archetype body vector per bauplan code; null = code vacant
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
@@ -325,17 +326,48 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
-            // Leg C cosine speciation: child stays in parent's species while cosine(body, archetype) >= threshold.
-            // Founders (prevPlan < 0) always get a fresh PlanCode assignment; no parent archetype to compare.
+            // Leg C cosine speciation: species = cosine cluster around a founding archetype body vector.
+            // A child JOINS the nearest occupied cluster if cosine >= speciesThreshold; only genuinely
+            // divergent bodies mint a new cluster. This keeps cluster count LOW (few species) and growing
+            // only when forms truly separate, rather than auto-filling all 27 codes.
             var cv = BodyVecM(m, e.parts);
-            if (prevPlan >= 0 && codeArch[prevPlan] != null && Cosine(cv, codeArch[prevPlan]) >= speciesThreshold)
+            // Find the cosine-nearest occupied cluster across ALL occupied codes.
+            int bestCode = -1; float bestSim = -1f;
+            for (int k = 0; k < 27; k++)
             {
-                e.plan = prevPlan;   // SAME species: cosine close enough to the founding archetype
+                if (codeArch[k] == null) continue;
+                float s2 = Cosine(cv, codeArch[k]);
+                if (s2 > bestSim) { bestSim = s2; bestCode = k; }
+            }
+            if (bestCode >= 0 && bestSim >= speciesThreshold)
+            {
+                e.plan = bestCode;   // join nearest existing cosine cluster (same species)
             }
             else
             {
-                e.plan = Narrative.PlanCode(m, e.parts, prevPlan, binQ);   // SPECIATE: diverged from parent archetype, or founder path
-                if (codeArch[e.plan] == null) codeArch[e.plan] = cv;       // first creature of this code founds the archetype (set once, never updated)
+                // Genuinely new form — but only mint a new cluster if we're under the cap.
+                // Count occupied slots first (prune step nulled extinct codes in Log(), so this is live count).
+                int occupiedCount = 0;
+                for (int k = 0; k < 27; k++) if (codeArch[k] != null) occupiedCount++;
+
+                if (occupiedCount < maxClusters)
+                {
+                    // Under cap: find the first unoccupied slot and file a new cluster there.
+                    // Slot index owns the cluster identity; FormEpithet(slot) gives the species name.
+                    int freeSlot = -1;
+                    for (int k = 0; k < 27; k++) { if (codeArch[k] == null) { freeSlot = k; break; } }
+                    if (freeSlot >= 0)
+                    {
+                        e.plan = freeSlot;
+                        codeArch[freeSlot] = cv;   // found the archetype for this new cluster
+                    }
+                    else { e.plan = bestCode >= 0 ? bestCode : 0; }   // no free slot (shouldn't happen under cap)
+                }
+                else
+                {
+                    // At cap: join the nearest existing cluster regardless of threshold.
+                    e.plan = bestCode >= 0 ? bestCode : 0;
+                }
             }
             // [CHURN] tracking: count births where child kept the parent's bauplan (logBins gate applied in Log())
             if (prevPlan >= 0) { _churnTotal++; if (e.plan == prevPlan) _churnInherited++; }
@@ -1931,10 +1963,11 @@ namespace ProceduralWorld.Life
                 float inheritPct = ct > 0 ? (ci * 100f / ct) : 0f;
                 Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}/27  species-threshold {speciesThreshold:F3}");
                 _churnInherited = 0; _churnTotal = 0;
-                // [SPECIES]: plan-code diversity + genus count (the RADIATION tab row count); Census() called
-                // directly here so this fires even when AnalyticsWanted=false (screen closed).
-                int genusCt = Census().Count;
-                Debug.Log($"[SPECIES] plans {planOcc}/27 | genera (RADIATION rows) {genusCt} | inherit {inheritPct:F0}%");
+                // [SPECIES]: census row count (distinct genus×plan species) + occupied codes.
+                // Judge radiation by CENSUS rows (not bins counter) -- this is the ground truth.
+                // Census() called directly so this fires even when AnalyticsWanted=false (screen closed).
+                int censusCt = Census().Count;
+                Debug.Log($"[SPECIES] census {censusCt} | occupied-codes {archCount}/27 | inherit {inheritPct:F0}%");
             }
 
             // --- emit events for the feed ---
@@ -2177,27 +2210,30 @@ namespace ProceduralWorld.Life
         }
         public List<Species> Census()
         {
-            // Leg C species = tribe: key on GENUS only (first token of the 2-arg name = the trophic tribe).
-            // This yields ~3 rows to start (Pelagodon/Bathynectes/Nivophagus); hunters split off only when
-            // carnivory evolves a new genus (Pelagovenator/Bathyvenator). The bauplan (c.plan) is demoted
-            // to a per-individual descriptor -- still shown in the INSPECT panel, NOT the census identity.
+            // Leg C: species identity = (genus, cosine body-plan cluster).
+            // Key = genus + "\x00" + plan so each distinct cosine cluster gets its own row.
+            // species field = the body-plan form epithet (e.g. "fusiform"), so the row reads
+            // "Pelagodon fusiform". Radiation grows from ~3 (shared ancestor → 1 cluster × 3 tribes)
+            // and radiates gradually as cosine-distinct body plans emerge.
             var map = new Dictionary<string, Species>();
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                // Genus = first token of the 2-arg (no formword) name -- the tribe identifier.
+                // Genus = first token of the 2-arg (no formword) name -- the trophic tribe identifier.
                 string twoArg = Narrative.Name(c.eff, c.carnivory);   // "Pelagodon gracilis" etc.
                 int sp = twoArg.IndexOf(' ');
                 string genus = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
-                if (!map.TryGetValue(genus, out var s))
+                // Species key = genus × cosine cluster (plan code).
+                string key = genus + "\x00" + c.plan;
+                if (!map.TryGetValue(key, out var s))
                 {
                     s = new Species {
                         genus   = genus,
-                        species = "",   // tribe row; bauplan not part of the species identity
+                        species = Narrative.FormEpithet(c.plan),   // body-plan word: "fusiform", "radial", etc.
                         vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count],
-                        plan = c.plan   // first-seen plan (kept for legacy; not the identity)
+                        plan = c.plan   // cosine cluster id — the species identity
                     };
-                    map[genus] = s;
+                    map[key] = s;
                 }
                 s.count++;
                 s.avgMass += c.mass; s.avgEnergy += c.energy; s.avgDensity += c.density; s.avgSpeed += c.speed; s.avgGen += c.gen; s.avgCarn += c.carnivory;
@@ -2218,13 +2254,28 @@ namespace ProceduralWorld.Life
             return list;
         }
 
-        // Warp to any living member of a given genus (tribe). Used by RADIATION row clicks and OUTLIERS
-        // species-extreme warp after Census() switched to genus-keyed rows (species == "").
+        // Warp to any living member of a given genus (tribe). Kept for legacy callers.
         public bool WarpToGenus(string genus)
         {
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
+                string twoArg = Narrative.Name(c.eff, c.carnivory);
+                int sp = twoArg.IndexOf(' ');
+                string g = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
+                if (g == genus) { WarpToEnt(c); return true; }
+            }
+            return false;
+        }
+
+        // Warp to any living member of the species = (genus, cosine body-plan cluster).
+        // Used by RADIATION row clicks and OUTLIERS species-extreme warp (Census keys on genus×plan).
+        public bool WarpToSpecies(string genus, int plan)
+        {
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                if (c.plan != plan) continue;
                 string twoArg = Narrative.Name(c.eff, c.carnivory);
                 int sp = twoArg.IndexOf(' ');
                 string g = sp > 0 ? twoArg.Substring(0, sp) : twoArg;

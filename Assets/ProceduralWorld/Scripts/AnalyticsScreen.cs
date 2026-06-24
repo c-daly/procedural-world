@@ -692,7 +692,7 @@ namespace ProceduralWorld
                     GUIContent rowContent = radAnimalRows.TryGetValue(key, out var ct) ? ct.Content : new GUIContent(key);
                     if (GUI.Button(rowRect, rowContent, small) && colony != null)
                     {
-                        colony.WarpTo(s.genus, s.species, s.plan); ToggleShow(); return;
+                        colony.WarpToSpecies(s.genus, s.plan); ToggleShow(); return;
                     }
                     ay += rh;
                 }
