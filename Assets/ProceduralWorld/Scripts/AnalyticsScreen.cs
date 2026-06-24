@@ -107,7 +107,11 @@ namespace ProceduralWorld
         // Outlier rows: rebuilt on AnalyticsEpoch (live-population extremes change each scan).
         // Notable rows: rebuilt only on NotableEpoch (persistent records; bumped only when a record breaks).
         // Zero per-frame $"..." -- all strings are CachedText.
-        readonly CachedText[] cachedOutlierRows  = new CachedText[7];   // one per OutDim
+        readonly CachedText[] cachedOutlierRows  = new CachedText[7];   // one per OutDim (main creature extreme)
+        readonly CachedText[] cachedOutlierSpRows = new CachedText[7];  // one per OutDim (SPECIES extreme -- own clickable button)
+        // Per-row species-extreme warp target captured on the epoch (genus+plan -> WarpToSpecies). -1 plan = no target.
+        readonly string[] outlierSpGenus = new string[7];
+        readonly int[]    outlierSpPlan  = new int[7];
         readonly CachedText[] cachedNotableRows  = new CachedText[9];   // one per Notable
         // Track dead notable rows so we can grey them lazily at click time (M1).
         // If WarpToId returns false we mark the slot dead here; doesn't require a rebuild (just skip the button).
@@ -144,7 +148,7 @@ namespace ProceduralWorld
             colony = FindFirstObjectByType<Life.OceanColony>();
             atmo = FindFirstObjectByType<Atmosphere>();
             fpc = FindFirstObjectByType<FirstPersonController>();
-            for (int k = 0; k < 7; k++) cachedOutlierRows[k] = new CachedText();
+            for (int k = 0; k < 7; k++) { cachedOutlierRows[k] = new CachedText(); cachedOutlierSpRows[k] = new CachedText(); outlierSpPlan[k] = -1; }
             for (int k = 0; k < 9; k++) cachedNotableRows[k] = new CachedText();
 
             // Population series + textures
@@ -1082,12 +1086,18 @@ namespace ProceduralWorld
                 }
                 sb.Append("  <color=#67727f>[gen "); sb.Append(sn.gen);
                 sb.Append(", mass "); sb.Append(sn.mass.ToString("F2")); sb.Append("]</color>");
+                sb.Append("  <color=#67727f>→ fly</color>");
+                cachedOutlierRows[k].End();
 
-                // Species extreme (max of matching avg* across CensusCached)
+                // Species extreme (max of matching avg* across CensusCached) -- its OWN clickable button row.
+                // We capture spGenus/spPlan into per-row fields so DrawOutliers can warp via WarpToSpecies.
+                if (cachedOutlierSpRows[k] == null) cachedOutlierSpRows[k] = new CachedText();
+                var spb = cachedOutlierSpRows[k].Begin(epoch);
+                outlierSpPlan[k] = -1; outlierSpGenus[k] = null;
                 if (cen != null && cen.Count > 0)
                 {
                     float spExtreme = float.MinValue;
-                    string spName = null; string spGenus = null; string spSpecies = null; int spPlan = -1;
+                    string spName = null; string spGenus = null; int spPlan = -1;
                     foreach (var s in cen)
                     {
                         float sv = k switch {
@@ -1100,17 +1110,16 @@ namespace ProceduralWorld
                             6 => s.avgCarn,
                             _ => 0f
                         };
-                        if (sv > spExtreme) { spExtreme = sv; spName = s.genus + " " + s.species; spGenus = s.genus; spSpecies = s.species; spPlan = s.plan; }
+                        if (sv > spExtreme) { spExtreme = sv; spName = s.genus + " " + s.species; spGenus = s.genus; spPlan = s.plan; }
                     }
                     if (spName != null)
                     {
-                        sb.Append("  <color=#67727f>sp.max "); sb.Append(spExtreme.ToString("F2")); sb.Append(" (");
-                        sb.Append(spName); sb.Append(")</color>");
+                        outlierSpGenus[k] = spGenus; outlierSpPlan[k] = spPlan;
+                        spb.Append("<color=#67727f>   sp.max "); spb.Append(spExtreme.ToString("F2")); spb.Append(" (");
+                        spb.Append(spName); spb.Append(")  → fly species</color>");
                     }
                 }
-
-                sb.Append("  <color=#67727f>→ fly</color>");
-                cachedOutlierRows[k].End();
+                cachedOutlierSpRows[k].End();
             }
         }
 
@@ -1130,6 +1139,9 @@ namespace ProceduralWorld
                 if (!hasRecord) { cachedNotableRows[k].Begin(notableEpoch).Append("<color=#67727f>—</color>"); cachedNotableRows[k].End(); continue; }
 
                 var sn = rec.snap;
+                // FIX sticky dead-row bug: a freshly-recorded living record (snap.alive) must clear the lazy
+                // dead flag, otherwise a new record in this slot stays permanently greyed after a prior death.
+                if (sn.alive) notableRowDead[k] = false;
                 var sb = cachedNotableRows[k].Begin(notableEpoch);
 
                 string dimName = ((Life.OceanColony.Notable)k).ToString();
@@ -1147,7 +1159,11 @@ namespace ProceduralWorld
                     sb.Append("<color=#67727f>"); sb.Append(dimName); sb.Append("  ");
                     sb.Append(sn.name ?? "—");
                     sb.Append("  lived to gen "); sb.Append(sn.gen);
-                    sb.Append(",  "); sb.Append(rec.why); sb.Append("</color>");
+                    sb.Append(",  "); sb.Append(rec.why);
+                    // Surface when the record was set (recordedAt is a Time.time stamp; show as @Ns -- the
+                    // world-day rate is variable (fast-mode), so a raw seconds stamp is the accurate readout).
+                    sb.Append("  @"); sb.Append(rec.recordedAt.ToString("F0")); sb.Append("s");
+                    sb.Append("</color>");
                 }
 
                 // Dim annotation for MostFecund: note the coarse births count
@@ -1193,21 +1209,25 @@ namespace ProceduralWorld
                     {
                         if (GUI.Button(rowRect, cachedOutlierRows[k].Content, small))
                         {
-                            // WarpToId returns false if creature died since the scan
-                            if (!colony.WarpToId(sn.id))
-                            {
-                                // creature gone -- just close (no warp, no grey needed for Outliers; they refresh next scan)
-                            }
-                            else ToggleShow();
+                            // WarpToId returns false if creature died since the scan -> just close (Outliers refresh next scan).
+                            if (colony.WarpToId(sn.id)) ToggleShow();
                         }
-                        // Also draw the species extreme warp: find the dim text region and let the species name be a button
-                        // (simplified: the fly click on the main row warps to the individual; species extreme is display-only)
+                        ay += rh;
+                        // Species-extreme sub-row: now its OWN clickable button -> WarpToSpecies(genus, plan) + close.
+                        if (outlierSpPlan[k] >= 0 && cachedOutlierSpRows[k] != null && ay <= Screen.height - 40f)
+                        {
+                            if (GUI.Button(new Rect(x, ay, colW, rh), cachedOutlierSpRows[k].Content, small))
+                            {
+                                if (colony.WarpToSpecies(outlierSpGenus[k], outlierSpPlan[k])) ToggleShow();
+                            }
+                            ay += rh;
+                        }
                     }
                     else
                     {
                         GUI.Label(rowRect, "<color=#67727f>—</color>", small);
+                        ay += rh;
                     }
-                    ay += rh;
                 }
             }
 
