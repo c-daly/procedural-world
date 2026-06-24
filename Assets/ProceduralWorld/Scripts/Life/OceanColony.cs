@@ -733,12 +733,39 @@ namespace ProceduralWorld.Life
             return n > 0 ? c / n : sw.transform.position;
         }
 
+        // --- hunt-kill flash: a brief red pop at a NEAR-FIELD predation kill so kills read as events ---
+        HuntFlash[] flashPool; int flashNext; const int FlashPoolN = 24;
+        void HuntFlashAt(Vector3 pos)
+        {
+            if (flashPool == null)   // lazy build a small round-robin pool of unlit-red spheres
+            {
+                flashPool = new HuntFlash[FlashPoolN];
+                var sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Universal Render Pipeline/Lit");
+                var mat = new Material(sh) { color = new Color(1f, 0.18f, 0.12f) };
+                for (int i = 0; i < FlashPoolN; i++)
+                {
+                    var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    go.name = "HuntFlash";
+                    var cl = go.GetComponent<Collider>(); if (cl != null) Destroy(cl);   // visual only, no physics
+                    go.GetComponent<Renderer>().sharedMaterial = mat;
+                    go.transform.SetParent(transform, false);
+                    go.SetActive(false);
+                    flashPool[i] = go.AddComponent<HuntFlash>();
+                }
+            }
+            flashPool[flashNext].Pop(pos);
+            flashNext = (flashNext + 1) % FlashPoolN;
+        }
+
         Swimmer MakeAvatar(Ent e)
         {
             var go = SwimmerBuilder.Develop(e.genome, e.pos, 1f, out var sw);   // size is intrinsic to the (now larger) parts -> no extra mass-scaling; mass stays visible
             go.name = e.vent ? "Rifter~" : (TrophyOf(e) == 2 ? "Snow~" : "Drifter~");
             go.transform.SetParent(transform, true);
             Color col = e.vent ? new Color(1f, 0.5f, 0.2f) : (TrophyOf(e) == 2 ? new Color(0.82f, 0.85f, 0.92f) : new Color(0.45f, 0.85f, 0.55f));
+            // HUNTER TINT: blend the guild colour toward predator-red by carnivory, so hunters are visible at a glance
+            // (herbivore -> its guild colour; committed carnivore -> red). carnivory*1.5 so even mid-carnivores read clearly.
+            col = Color.Lerp(col, new Color(0.95f, 0.13f, 0.1f), Mathf.Clamp01(e.carnivory * 1.5f));
             if (skinnedCount < MaxSkins && CreatureSkin.Build(sw.builds, go.transform, CreatureMat(), out _))
             {
                 skinnedCount++;
@@ -1011,7 +1038,7 @@ namespace ProceduralWorld.Life
                     float risk = othersSat * predLethality * dt / defense;
                     float alert = lateralEvade * c.eff[F_Lateral] + senseEvade * cPerc;   // DETECT the predator: lateral line feels the strike (short range) + sight/smell see/smell it coming (long range, cPerc -- same Perception that lets hunters find prey). Senses pay off for prey too.
                     risk *= 1f - Mathf.Clamp01(alert);
-                    if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                    if (risk > 0f && rng.NextDouble() < risk) { if (avatars.ContainsKey(c.id)) HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 // SENESCENCE -- past maturity, a small RISING per-tick death hazard (density-INDEPENDENT turnover;
