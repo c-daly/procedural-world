@@ -1422,6 +1422,9 @@ namespace ProceduralWorld.Life
         void Emit(string msg, int cat)
         {
             Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0);
+            // FIX 8: the ring-buffer EmitLog (only the analytics screen reads it; ~8s/event $"...") is gated
+            // on AnalyticsWanted -> zero cost when the screen is closed. The legacy Events stream stays fed.
+            if (!AnalyticsWanted) return;
             LogKind k = cat == 1 ? LogKind.Bloom : cat == 2 ? LogKind.Death : cat == 3 ? LogKind.Crash : LogKind.Info;
             EmitLog(k, cat, msg);
         }
@@ -2077,9 +2080,15 @@ namespace ProceduralWorld.Life
                 _churnInherited = 0; _churnTotal = 0;
                 // [SPECIES]: census row count (distinct genus×plan species) + live cluster count.
                 // Judge radiation by CENSUS rows (not bins counter) -- this is the ground truth.
-                // Census() called directly so this fires even when AnalyticsWanted=false (screen closed).
-                int censusCt = Census().Count;
-                Debug.Log($"[SPECIES] census {censusCt} | live-clusters {archCount} (slots {clusterArch.Count}) | inherit {inheritPct:F0}%");
+                // FIX 8: the O(N)+dict Census() run is gated on AnalyticsWanted -> zero cost when the
+                // screen is closed (the cheap live-cluster count still prints; census shows "—").
+                if (AnalyticsWanted)
+                {
+                    int censusCt = Census().Count;
+                    Debug.Log($"[SPECIES] census {censusCt} | live-clusters {archCount} (slots {clusterArch.Count}) | inherit {inheritPct:F0}%");
+                }
+                else
+                    Debug.Log($"[SPECIES] census — | live-clusters {archCount} (slots {clusterArch.Count}) | inherit {inheritPct:F0}%");
             }
 
             // --- emit events for the feed ---
