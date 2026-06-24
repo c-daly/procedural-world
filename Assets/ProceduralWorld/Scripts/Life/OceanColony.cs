@@ -39,11 +39,15 @@ namespace ProceduralWorld.Life
         public float detritusDepth = 130f;                      // the layer detritivores sink to (below the photic zone)
         public int detrPerSite = 2;                             // detritivore founders per site
         public float mouthRef = 0.4f, mouthCapMax = 3f;   // mouth gape that yields ~1x feeding; saturation ceiling
-        public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f;   // predation: meat->energy, hunting->mortality (predGain lowered so hunting doesn't dominate grazing)
+        public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f, predHalf = 1.5f;   // predation: meat->energy, hunting->mortality. predHalf = half-saturation of the predation-MORTALITY term (type-II response): bounds runaway local predator pressure so over-predation can't crash prey then predator (boom-bust guardrail; behavior-neutral while carnivory~0)
+        public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
         public float sizeDefense = 2.5f;   // how strongly mass protects against predation -- size is a BIG help, not an absolute shield
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
         public float electroKill = 0.6f, lateralEvade = 0.7f;   // electroreception -> hunting bonus (pinpoint kill); lateral line -> evade the strike
+        public float huntBase = 0.3f;   // hunt-acuity FLOOR (was a hardcoded 0.8): keep LOW so Perception/senses dominate acuity -- a near-blind carnivore hunts poorly, so senses get SELECTED and the blanket predation pressure falls (prey get room to evolve evasion). The detect-vs-evade arms race lives in this number.
+        public float senseEvade = 0.6f;   // prey use their LONG-RANGE senses (sight/smell = Perception) to detect a predator and slip away -- senses pay off for PREY, not just hunters. Two-sided: senses now selected for BOTH hunting AND evading -> the sensory arms race actually ignites (and prey that can't sense get eaten).
+        public float forageSense = 0.8f;   // senses find FOOD too: a keen forager (high Perception) locates + exploits richer patches -> more intake. This is the BASE payoff that lifts senses off the floor for everyone who eats; once senses are worth having, hunting-by-sense + evading-by-sense become viable on top (breaks the bootstrap deadlock without seeding predators).
         public float baroWobble = 18f;   // pressure SENSE: poor baroreception -> you can't hold your depth (drift off-layer, toward the crush)
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
         public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
@@ -856,7 +860,7 @@ namespace ProceduralWorld.Life
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);
                     preyMass[cell] += c.mass;
-                    predPressure[cell] += c.carnivory * (0.8f + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // tendency x acuity; + A4 agility bonus (huntAgility=0 → identity)
+                    predPressure[cell] += c.carnivory * c.carnivory * (huntBase + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory SQUARED (matches the herb=1-carn^2 + carnCost gates): only COMMITTED carnivores create hunting pressure -- herbivores stop ambiently nibbling, so predation localizes to real hunters instead of a blanket per-cell hazard. + A4 agility bonus (huntAgility=0 → identity)
                 }
             }
 
@@ -888,10 +892,10 @@ namespace ProceduralWorld.Life
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
-                float cAcuity = c.carnivory * (0.8f + cPerc + electroKill * c.eff[F_Electro]);   // tendency x acuity (hunt + pred-death)
+                float cAcuity = c.carnivory * c.carnivory * (huntBase + cPerc + electroKill * c.eff[F_Electro]);   // carnivory SQUARED (matches predPressure + the herb gate): only committed carnivores hunt; huntBase floor low -> senses gate the hunt
                 c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
 
-                float fe = 1f + effBenefit * c.eff[F_Feed];   // general feeding efficiency
+                float fe = 1f + effBenefit * c.eff[F_Feed] + forageSense * cPerc;   // general feeding efficiency + FORAGE-BY-SENSE: sight/smell (cPerc) find + exploit richer food patches, so senses pay off for everyone who eats -- the base that bootstraps the whole sensory arms race
                 float herb = 1f - c.carnivory * c.carnivory;  // sub-linear: low carnivory barely cuts grazing; full carnivore still forfeits it
                 float photo = c.eff[F_Photo], chemo = c.eff[F_Chemo];
                 float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // feeding scales with MOUTH gape, not skin -> no mouth, no food
@@ -1003,8 +1007,10 @@ namespace ProceduralWorld.Life
                     // A3 two-strategy escape: armored (bulk) OR fast (agile) -- both are viable body plans.
                     // escapeAgility=0 → (1+0*agility)=1 → factor collapses → byte-identical to pre-Task-12 defense.
                     float defense = (1f + sizeDefense * c.bulk) * (1f + escapeAgility * c.agility);   // size defense × agility escape (escapeAgility=0 → identity)
-                    float risk = Mathf.Max(0f, others) * predLethality * dt / defense;
-                    risk *= 1f - Mathf.Clamp01(lateralEvade * c.eff[F_Lateral]);   // the lateral line feels the strike coming -> you dodge
+                    float othersSat = Mathf.Max(0f, others) / (Mathf.Max(0f, others) + predHalf);   // saturate hunting pressure (type-II): mortality stops growing without bound as predators pile up, matching the saturating bite intake -> no over-predation crash
+                    float risk = othersSat * predLethality * dt / defense;
+                    float alert = lateralEvade * c.eff[F_Lateral] + senseEvade * cPerc;   // DETECT the predator: lateral line feels the strike (short range) + sight/smell see/smell it coming (long range, cPerc -- same Perception that lets hunters find prey). Senses pay off for prey too.
+                    risk *= 1f - Mathf.Clamp01(alert);
                     if (risk > 0f && rng.NextDouble() < risk) { SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
@@ -1032,13 +1038,18 @@ namespace ProceduralWorld.Life
                     rawFitSum += raw_i13; rawFitCount++;
                     if (c.energy >= reproEnergy && pop.Count < maxCount)
                     {
-                        float flat = Mathf.Clamp01(1f - pop.Count / carryingCap);
+                        // PER-GUILD brake: each trophy guild is bounded by its OWN share of carryingCap, not one global cap,
+                        // so drifters filling the plankton niche can't starve rifters/snow-eaters of reproduction slots.
+                        float guildCap = (nicheCapFrac != null && troph13 < nicheCapFrac.Length)
+                            ? Mathf.Max(1f, carryingCap * nicheCapFrac[troph13]) : carryingCap;
+                        float guildPop = (nichePop != null && troph13 < nichePop.Length) ? nichePop[troph13] : pop.Count;
+                        float flat = Mathf.Clamp01(1f - guildPop / guildCap);
                         // formFit: mean-normalized Gaussian niche fitness, clamped and lerped by strength.
                         // At strength=0: Lerp(1, *, 0) = 1 → chance is EXACTLY Lerp(flat,1,kBlend) → byte-identical to Task-4 gate.
                         float formFit13 = Mathf.Clamp(raw_i13 / Mathf.Max(meanRawFit, 1e-4f), 0.5f, 1.5f);
                         formFit13 = Mathf.Lerp(1f, formFit13, formSelectionStrength);   // == 1 at strength=0 → IDENTITY
                         bool floorOK13 = nichePop != null && nichePop[troph13] > nicheRecoveryFloor;
-                        float chance = Mathf.Lerp(flat, 1f, kBlend) * (floorOK13 ? formFit13 : 1f);
+                        float chance = flat * (floorOK13 ? formFit13 : 1f);   // density brake RE-ARMED: always apply flat=1-pop/carryingCap (decoupled from kBlend, which still governs only the per-cell flux INTAKE split). A global pop governor the per-cell flux gate lacks -> pop plateaus below maxCount instead of slamming it.
                         if (rng.NextDouble() < chance) Reproduce(c);
                     }
                 }
@@ -1162,7 +1173,7 @@ namespace ProceduralWorld.Life
         {
             float light = Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth);
             float vision = c.eff[F_Sense] * light;   // eyes, long range, but only in the light
-            float smell = c.eff[F_Smell] * 0.8f;     // chemoreception, dark-ok -- the deep's finder
+            float smell = c.eff[F_Smell] * 1.0f;     // chemoreception, dark-ok -- the deep's finder (un-penalized 0.8->1.0: the deep guilds need a sense that beats F_Feed in the dark, else they're selected against senses and drag the average to 0)
             return Mathf.Max(vision, smell);
         }
 

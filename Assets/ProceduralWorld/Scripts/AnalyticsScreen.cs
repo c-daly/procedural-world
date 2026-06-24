@@ -456,7 +456,7 @@ namespace ProceduralWorld
                 var sb = cachedTraitsNow.Begin(epoch);
                 sb.Append("<b>now</b>   carnivory "); sb.Append(g.AvgCarnivory.ToString("F2"));
                 sb.Append("   investment "); sb.Append(g.AvgInvest.ToString("F2"));
-                sb.Append("   jaws "); sb.Append(Eff(F_Crack).ToString("F2"));
+                sb.Append("   crack "); sb.Append(Eff(F_Crack).ToString("F2"));
                 sb.Append("\nvision/trophy:  eye "); sb.Append(Eff(F_Sense).ToString("F2"));
                 sb.Append("   photo "); sb.Append(Eff(F_Photo).ToString("F2"));
                 sb.Append("   chemo "); sb.Append(Eff(F_Chemo).ToString("F2"));
@@ -605,7 +605,7 @@ namespace ProceduralWorld
                 sb.Append("  photo "); sb.Append(E(F_Photo).ToString("F2"));
                 sb.Append("  chemo "); sb.Append(E(F_Chemo).ToString("F2")); sb.AppendLine();
                 sb.AppendLine("<color=#67727f>— kit —</color>");
-                sb.Append("jaws "); sb.Append(E(F_Crack).ToString("F2"));
+                sb.Append("crack "); sb.Append(E(F_Crack).ToString("F2"));
                 sb.Append("  detox "); sb.Append(E(F_Detox).ToString("F2"));
                 sb.Append("  pressure "); sb.Append(E(F_Press).ToString("F2"));
             }
@@ -892,10 +892,10 @@ namespace ProceduralWorld
         void DrawTraits(float x, float y, float w)
         {
             // 3 grid rows: row0/row1 are charts; row2 is the now-block strip.
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 3), txCarn,   "<color=#ff8066>carnivory</color> / <color=#ffb380>jaws</color> / <color=#b3b3b3>investment</color>", 20, (sCarn, "carn"), (sJaws, "jaws"), (sInvest, "invest"));
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 3), txCarn,   "adaptations — <color=#ff8066>carnivory</color> / <color=#ffb380>crack</color> / <color=#b3ff99>detox</color>", 20, (sCarn, "carn"), (sJaws, "crack"), (sDetox, "detox"));   // 3 evolving 0-1 traits on their own scale (investment SUM removed -- it ran ~1.8 and squished these flat; the sum stays in the now-block)
             DrawGraphHover(GraphRect(x, y, w, 1, 2, 0, 3), txTrophy, "vision/trophy — <color=#b3e6ff>eye</color> / <color=#fff080>photo</color> / <color=#99ffb3>chemo</color>", 21, (sEye, "eye"), (sPhoto, "photo"), (sChemo, "chemo"));
             DrawGraphHover(GraphRect(x, y, w, 0, 2, 1, 3), txDark,   "dark senses — <color=#cc99ff>smell</color> / <color=#80d9e6>lateral</color> / <color=#ffd966>electro</color> / <color=#99b3d9>baro</color>", 22, (sSmell, "smell"), (sLateral, "lateral"), (sElectro, "electro"), (sBaro, "baro"));
-            DrawGraphHover(GraphRect(x, y, w, 1, 2, 1, 3), txEnv,    "survival — <color=#b3ff99>detox</color> / <color=#8cb3ff>pressure</color>", 23, (sDetox, "detox"), (sPressTrait, "press"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 2, 1, 3), txEnv,    "survival — <color=#8cb3ff>pressure</color> / <color=#99b3d9>baro</color>", 23, (sPressTrait, "press"), (sBaro, "baro"));   // detox moved to the adaptations graph; depth-survival pair here
 
             // now: block reads from cachedTraitsNow (zero per-frame $"...", H3). Full-width bottom strip.
             float nowY = gridTop + (ChartRowHeight(3) + RowGap) * 2f;

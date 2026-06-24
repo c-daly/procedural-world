@@ -23,12 +23,21 @@ namespace ProceduralWorld.Life
             return 0;
         }
 
-        // Total trait investment = sum of all F_Count eff slots (drives upkeep). One definition so a new
-        // trait is automatically taxed.
+        // Trait investment that drives UPKEEP -- only DISCRETIONARY investment, not the mandatory base.
+        // Two slots are excluded so specialization can actually pay (else the flat upkeep tax on the
+        // forced base makes a minimal generalist the only viable strategy -- senses/jaws never clear the bar):
+        //   * F_Met -- already REWARDED via metBase in the burn; taxing it too is double-counting.
+        //   * the DOMINANT trophic trait (max of photo/chemo/detritus) -- the energy base every creature
+        //     must carry to eat at all. Only the MAX is freed, so SECONDARY trophies still cost upkeep
+        //     (breadth is discretionary) -> no free-omnivory loophole that would blur the guilds.
         public static float InvestSum(float[] eff)
         {
             float s = 0f;
             for (int i = 0; i < F_Count; i++) s += eff[i];
+            float baseTrophy = eff[F_Photo];
+            if (eff[F_Chemo]    > baseTrophy) baseTrophy = eff[F_Chemo];
+            if (eff[F_Detritus] > baseTrophy) baseTrophy = eff[F_Detritus];
+            s -= eff[F_Met] + baseTrophy;   // free the mandatory base; tax only discretionary specialization
             return s;
         }
 
