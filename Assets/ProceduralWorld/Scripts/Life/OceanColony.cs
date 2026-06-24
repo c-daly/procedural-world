@@ -92,6 +92,19 @@ namespace ProceduralWorld.Life
         public int   binSampleCap  = 512;       // cap the per-recompute sample (cheap sort), like PlantCensus's cells/512
         public bool  logBins       = true;      // [BINS] occupancy diagnostic each census tick (Phase-5 verify; gate off later)
         public static float binHysteresisStatic = 0.10f;   // static mirror so Narrative.PlanCode (pure static) can read it without an instance handle
+        // Leg C sticky bins: absolute per-axis re-bin margins (child re-bins only if it crosses a cut by this amount)
+        public float binMarginParts = 4f;       // Frame axis: min absolute distance past cut to re-bin
+        public float binMarginBuild = 0.6f;     // Build axis
+        public float binMarginGait  = 1.0f;     // Gait axis
+        public static float binMarginPartsStatic = 4f;
+        public static float binMarginBuildStatic = 0.6f;
+        public static float binMarginGaitStatic  = 1.0f;
+        // Leg C coarse bins: minimum absolute bin width per axis (prevents hair-trigger cuts on tight clusters)
+        public float binMinWidthParts = 6f;     // Frame axis: if tertile span < this, widen to this
+        public float binMinWidthBuild = 0.5f;   // Build axis
+        public float binMinWidthGait  = 1.2f;   // Gait axis
+        // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
+        int _churnInherited, _churnTotal;
 
         // the live tertile cut-points of the three bauplan axes (recomputed on the slow census timer)
         public struct BinQuantiles {
@@ -99,6 +112,7 @@ namespace ProceduralWorld.Life
             public float buildLo, buildHi;     // Build axis: bulk/(area+eps) tertiles
             public float gaitLo,  gaitHi;      // Gait axis: swimProxy tertiles
             public bool  valid;                // false until first populated -> PlanCode returns a neutral mid code
+            public float marginParts, marginBuild, marginGait;   // absolute re-bin margins (threaded from OceanColony dials)
         }
         BinQuantiles binQ;                      // current cuts; threaded into PlanCode
         readonly List<float> _qParts = new(), _qBuild = new(), _qGait = new();   // scratch, reused (no per-tick alloc)
@@ -165,7 +179,10 @@ namespace ProceduralWorld.Life
         void Start()
         {
             rng = new System.Random(seed);
-            binHysteresisStatic = binHysteresis;   // Leg C: mirror serialized dial into static so Narrative.PlanCode can read it
+            binHysteresisStatic    = binHysteresis;   // Leg C: mirror serialized dial into static so Narrative.PlanCode can read it
+            binMarginPartsStatic   = binMarginParts;
+            binMarginBuildStatic   = binMarginBuild;
+            binMarginGaitStatic    = binMarginGait;
             food = FindFirstObjectByType<OceanFood>();
             var world = FindFirstObjectByType<InfiniteWorld>();
             if (world == null) { Debug.LogWarning("[LIFE] no InfiniteWorld; disabling"); enabled = false; return; }
@@ -297,6 +314,8 @@ namespace ProceduralWorld.Life
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
             e.plan = Narrative.PlanCode(m, e.parts, prevPlan, binQ);   // Leg C: hysteresis anchored to parent plan; founders pass -1 (default)
+            // [CHURN] tracking: count births where child kept the parent's bauplan (logBins gate applied in Log())
+            if (prevPlan >= 0) { _churnTotal++; if (e.plan == prevPlan) _churnInherited++; }
             pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
             return e;
         }
@@ -356,7 +375,20 @@ namespace ProceduralWorld.Life
             Tertiles(_qParts, out binQ.partsLo, out binQ.partsHi);
             Tertiles(_qBuild, out binQ.buildLo, out binQ.buildHi);
             Tertiles(_qGait,  out binQ.gaitLo,  out binQ.gaitHi);
+            // Leg C coarse bins: enforce minimum absolute bin width so tight clusters yield wide, stable bins
+            EnforceMinWidth(ref binQ.partsLo, ref binQ.partsHi, binMinWidthParts);
+            EnforceMinWidth(ref binQ.buildLo, ref binQ.buildHi, binMinWidthBuild);
+            EnforceMinWidth(ref binQ.gaitLo,  ref binQ.gaitHi,  binMinWidthGait);
+            // Thread per-axis absolute margins into the quantiles struct so Narrative.PlanCode can read them
+            binQ.marginParts = binMarginParts;
+            binQ.marginBuild = binMarginBuild;
+            binQ.marginGait  = binMarginGait;
             binQ.valid = true;
+        }
+        // If the tertile span is narrower than minWidth, widen symmetrically around the midpoint.
+        static void EnforceMinWidth(ref float lo, ref float hi, float minWidth)
+        {
+            if (hi - lo < minWidth) { float mid = (lo + hi) * 0.5f; lo = mid - minWidth * 0.5f; hi = mid + minWidth * 0.5f; }
         }
         static void Tertiles(List<float> s, out float lo, out float hi)
         {
@@ -1792,6 +1824,11 @@ namespace ProceduralWorld.Life
                 var planSeen = new HashSet<int>(); for (int i=0;i<pop.Count;i++) planSeen.Add(pop[i].plan);
                 int planOcc = planSeen.Count;
                 Debug.Log($"[BINS] occupied {planOcc}/27  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
+                // [CHURN] diagnostic: how many births this window kept the parent's bauplan vs spawned a new one
+                int ct = _churnTotal, ci = _churnInherited;
+                float inheritPct = ct > 0 ? (ci * 100f / ct) : 0f;
+                Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}/27");
+                _churnInherited = 0; _churnTotal = 0;
             }
 
             // --- emit events for the feed ---

@@ -51,22 +51,23 @@ namespace ProceduralWorld.Life
             // Frame: a combined parts+symmetry axis. High asymmetry overrides toward "radial/asymmetric" (2).
             int frame;
             if (m.asymmetry > 0.5f) frame = 2;
-            else frame = Bin(parts, q.partsLo, q.partsHi, pFrame, q.partsHi - q.partsLo);
-            int build = Bin(m.bulk / (m.area + 1e-3f), q.buildLo, q.buildHi, pBuild, q.buildHi - q.buildLo);
-            int gait  = Bin(m.swimProxy,               q.gaitLo,  q.gaitHi,  pGait,  q.gaitHi  - q.gaitLo);
+            else frame = Bin(parts, q.partsLo, q.partsHi, pFrame, q.marginParts);
+            int build = Bin(m.bulk / (m.area + 1e-3f), q.buildLo, q.buildHi, pBuild, q.marginBuild);
+            int gait  = Bin(m.swimProxy,               q.gaitLo,  q.gaitHi,  pGait,  q.marginGait);
             return frame * 9 + build * 3 + gait;             // 0..26
         }
 
-        // Quantile bin with hysteresis: stay in prevBin unless the value crosses the cut by hysteresis*span.
-        static int Bin(float v, float lo, float hi, int prevBin, float span)
+        // Quantile bin with ABSOLUTE margin: stay in prevBin unless the value crosses the cut by an absolute amount.
+        // margin is per-axis (binMarginParts/Build/Gait from OceanColony), NOT relative to span.
+        // Founder path (prevBin < 0): take the raw bin with no hysteresis.
+        static int Bin(float v, float lo, float hi, int prevBin, float margin)
         {
-            float h = OceanColony.binHysteresisStatic * Mathf.Max(span, 1e-4f);   // deadband relative to cut spacing
             int raw = v < lo ? 0 : (v < hi ? 1 : 2);
             if (prevBin < 0) return raw;                     // founder: no parent bin, take the raw bin
             if (raw == prevBin) return prevBin;
-            // moving up: require clearing the upper edge of prevBin by h; moving down: clearing the lower edge by h
-            if (raw > prevBin) { float edge = (prevBin == 0) ? lo : hi; return (v >= edge + h) ? raw : prevBin; }
-            else               { float edge = (prevBin == 2) ? hi : lo; return (v <= edge - h) ? raw : prevBin; }
+            // moving up: require clearing the upper edge of prevBin by margin; moving down: clearing the lower edge by margin
+            if (raw > prevBin) { float edge = (prevBin == 0) ? lo : hi; return (v >= edge + margin) ? raw : prevBin; }
+            else               { float edge = (prevBin == 2) ? hi : lo; return (v <= edge - margin) ? raw : prevBin; }
         }
 
         // form words indexed by PlanCode (0..26): frame*9 + build*3 + gait.
