@@ -731,6 +731,7 @@ MonoBehaviour:
   viewDistance: 480
   chunksBuiltPerFrame: 3
   maxConcurrentBuilds: 6
+  collidersBakedPerFrame: 1
   autoCreatePlayer: 0
   autoCreateLight: 0
   useSpawnOverride: 1
@@ -799,6 +800,52 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &918643580
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 918643582}
+  - component: {fileID: 918643581}
+  m_Layer: 0
+  m_Name: _AnalyticsRuntimeProbe
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &918643581
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 918643580}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1f1d95712805703478fd4050867aaec1, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.AnalyticsRuntimeProbe
+  col: {fileID: 0}
+  reportTimer: 0
+--- !u!4 &918643582
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 918643580}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1277313721
 GameObject:
   m_ObjectHideFlags: 0
@@ -832,17 +879,17 @@ MonoBehaviour:
   sites: 10
   driftPerSite: 3
   riftPerSite: 2
-  maxCount: 3000
+  maxCount: 4500
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
-  carryingCap: 3000
+  carryingCap: 4500
   metabolicRate: 0.25
   mutationRate: 0.12
   energyCap: 16
   disperseBase: 0.12
   disperseCostPerM: 0.002
-  productivityScale: 42
+  productivityScale: 15
   kBlend: 1
   grazeClaim: []
   snowClaim: []
@@ -862,13 +909,21 @@ MonoBehaviour:
   carnivoryMut: 0.03
   predGain: 3
   predLethality: 0.5
-  carnUpkeep: 0.6
+  predHalf: 1.5
+  nicheCapFrac:
+  - 0.6
+  - 0.12
+  - 0.3
+  carnUpkeep: 0.4
   sizeDefense: 2.5
   crushMargin: 0.15
   crushRate: 2
   crushHeal: 0.4
   electroKill: 0.6
-  lateralEvade: 0.7
+  lateralEvade: 0.8
+  huntBase: 0.45
+  senseEvade: 0.6
+  forageSense: 1.4
   baroWobble: 18
   neutralDensity: 4
   buoyancyForce: 2.5
@@ -909,6 +964,16 @@ MonoBehaviour:
   sigma: 0.5
   nicheMeanBlend: 0.1
   nicheRecoveryFloor: 30
+  binHysteresis: 0.1
+  binSampleCap: 512
+  logBins: 1
+  binMarginParts: 2.5
+  binMarginBuild: 0.4
+  binMarginGait: 0.6
+  binMinWidthParts: 4
+  binMinWidthBuild: 0.5
+  binMinWidthGait: 0.8
+  speciesThreshold: 0.8
   nearRadius: 55
   maxAvatars: 55
   pickRadius: 55
@@ -944,7 +1009,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c524e8cad48a7874f9a743044e3a1b8a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.AnalyticsScreen
-  sampleInterval: 0.5
 --- !u!1 &1327573235
 GameObject:
   m_ObjectHideFlags: 0
@@ -1007,3 +1071,4 @@ SceneRoots:
   - {fileID: 51885453}
   - {fileID: 1327573237}
   - {fileID: 1277313723}
+  - {fileID: 918643582}
