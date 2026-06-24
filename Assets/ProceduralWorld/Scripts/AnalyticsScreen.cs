@@ -1339,8 +1339,8 @@ namespace ProceduralWorld
 
             // Row 0 left: plant trait trend graph
             DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 2), txPlantTraits,
-                "<color=#fff080>light</color> / <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color> / <color=#80e68c>struct</color> / <color=#e8b266>growth</color> / <color=#73c7ff>disperse</color>",
-                40, (sPlantLight, "light"), (sPlantTough, "tough"), (sPlantToxic, "toxic"),
+                "<color=#fff080>harvest</color> / <color=#99b3bf>tough</color> / <color=#b866c7>toxic</color> / <color=#80e68c>struct</color> / <color=#e8b266>growth</color> / <color=#73c7ff>disperse</color>   <color=#67727f>(evolved traits — depth-light is in the band bars →)</color>",
+                40, (sPlantLight, "harvest"), (sPlantTough, "tough"), (sPlantToxic, "toxic"),
                     (sPlantStruct, "struct"), (sPlantGrowth, "growth"), (sPlantDisperse, "disperse"));
 
             // Row 0 right: band-breakdown bars from PlantBands[]
@@ -1452,7 +1452,7 @@ namespace ProceduralWorld
             sb.Append("  "); sb.Append(b2.depth.ToString("F0")); sb.AppendLine("m</b>");
             sb.Append("biomass "); sb.Append(b2.biomass.ToString("F2"));
             sb.Append("  share "); sb.Append((b2.frac * 100f).ToString("F0")); sb.AppendLine("%");
-            sb.Append("light "); sb.Append(b2.light.ToString("F2"));
+            sb.Append("depth-light "); sb.Append(b2.light.ToString("F2"));
             sb.Append("  tough "); sb.Append(b2.tough.ToString("F2"));
             sb.Append("  toxic "); sb.Append(b2.toxic.ToString("F2"));
             plantBandTip.End();

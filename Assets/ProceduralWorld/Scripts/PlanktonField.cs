@@ -293,7 +293,7 @@ namespace ProceduralWorld
                     depth     = BandDepth(band),
                     biomass   = w,
                     frac      = totalBiomass > 1e-6f ? w / totalBiomass : 0f,
-                    light     = w > 1e-6f ? sumLight[band]  / w : 0f,
+                    light     = bandLightArr[band],   // realized DEPTH-light (Beer-Lambert falloff) at this band -- the actual light RESOURCE limiting growth here, not the P_Light harvesting trait (which lives in the trait trend)
                     structure = w > 1e-6f ? sumStruct[band] / w : 0f,
                     tough     = w > 1e-6f ? sumTough[band]  / w : 0f,
                     toxic     = w > 1e-6f ? sumToxic[band]  / w : 0f,
