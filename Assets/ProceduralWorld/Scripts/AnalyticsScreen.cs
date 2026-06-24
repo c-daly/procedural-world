@@ -191,6 +191,10 @@ namespace ProceduralWorld
             sBirthRate.Push(snap.bornDelta); sDeathRate.Push(snap.diedDelta);
             sStarve.Push(snap.starvedDelta); sPred.Push(snap.predDiedDelta); sPress.Push(snap.crushDiedDelta);
 
+            // Guard: guild array is null until the first ScanPopulation (~0.5s after startup/domain-reload).
+            // Pop counts above are safe (int defaults). Skip guild-dependent pushes until the scan lands.
+            if (snap.guild == null) return;
+
             // Traits series -- read from Snap means (no LINQ, no per-frame $"...")
             var g = snap.guild[0];
             float avgMass  = g.AvgMass;
@@ -317,6 +321,8 @@ namespace ProceduralWorld
             if (colony == null) return;
             int epoch = lastEpoch;
             var snap = colony.Snap;
+            // Guard: guild array is null until the first ScanPopulation (~0.5s after startup/domain-reload).
+            if (snap.guild == null) return;
             var g = snap.guild[0];
 
             // OUTLIERS: rebuild live-population extreme rows every epoch (extremes change each scan).
