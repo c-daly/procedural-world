@@ -217,5 +217,99 @@ namespace ProceduralWorld
         public float AverageTough() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Tough] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
         public float AverageToxic() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Toxic] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
         public float AverageLight() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Light] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
+
+        // Mirroring AverageTough/AverageLight: biomass-weighted averages for the remaining trait columns.
+        public float AverageStructure() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Structure] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
+        public float AverageGrowth()    { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Growth]    * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
+        public float AverageDisperse()  { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Disperse]  * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
+
+        // --- analytics: per-band aggregates (design §5 PlanktonField, §11 H6) ---
+        // BandStats carries a biomass-weighted summary for one depth band (ocean cells only, sparse sample).
+        public struct BandStats
+        {
+            public int    band;
+            public float  depth, biomass, frac, light, structure, tough, toxic, growth;
+            public string dominant;
+            public float[] domEff;
+        }
+
+        // Depth-derived band name: forward-compatible (doesn't hardcode band count).
+        // <40m = surface, <90m = mid, else = deep. Negative depth = land (forward-compat label).
+        public string BandName(int band)
+        {
+            float depth = BandDepth(band);
+            if (depth < 0f)  return "land";
+            if (depth < 40f) return "surface";
+            if (depth < 90f) return "mid";
+            return "deep";
+        }
+
+        // Ocean-masked, biomass-weighted per-band stats. Sparse: step = cells/512 (matches PlantCensus precedent).
+        // Returns one BandStats per band (length == Bands). Cheap enough to call once per 0.5s scan.
+        public BandStats[] PerBand()
+        {
+            int cells = n * n;
+            int step = Mathf.Max(1, cells / 512);
+            var result = new BandStats[b];
+            // per-band accumulators
+            float[] sumB      = new float[b];
+            float[] sumLight  = new float[b];
+            float[] sumStruct = new float[b];
+            float[] sumTough  = new float[b];
+            float[] sumToxic  = new float[b];
+            float[] sumGrowth = new float[b];
+            // for dominant strain: track best biomass per band + its eff copy
+            float[] domBest   = new float[b];
+            int[]   domCell   = new int[b];
+            for (int k = 0; k < b; k++) { domCell[k] = -1; domBest[k] = -1f; }
+
+            for (int ci = 0; ci < cells; ci += step)
+            {
+                if (!ocean[ci]) continue;
+                for (int band = 0; band < b; band++)
+                {
+                    int i = ci * b + band;
+                    float bm = biomass[i];
+                    int o = i * P_Count;
+                    sumB[band]      += bm;
+                    sumLight[band]  += eff[o + P_Light]     * bm;
+                    sumStruct[band] += eff[o + P_Structure] * bm;
+                    sumTough[band]  += eff[o + P_Tough]     * bm;
+                    sumToxic[band]  += eff[o + P_Toxic]     * bm;
+                    sumGrowth[band] += eff[o + P_Growth]    * bm;
+                    if (bm > domBest[band]) { domBest[band] = bm; domCell[band] = ci; }
+                }
+            }
+
+            float totalBiomass = 0f;
+            for (int band = 0; band < b; band++) totalBiomass += sumB[band];
+
+            for (int band = 0; band < b; band++)
+            {
+                float w = sumB[band];
+                var bs = new BandStats
+                {
+                    band      = band,
+                    depth     = BandDepth(band),
+                    biomass   = w,
+                    frac      = totalBiomass > 1e-6f ? w / totalBiomass : 0f,
+                    light     = w > 1e-6f ? sumLight[band]  / w : 0f,
+                    structure = w > 1e-6f ? sumStruct[band] / w : 0f,
+                    tough     = w > 1e-6f ? sumTough[band]  / w : 0f,
+                    toxic     = w > 1e-6f ? sumToxic[band]  / w : 0f,
+                    growth    = w > 1e-6f ? sumGrowth[band] / w : 0f,
+                };
+                // dominant strain: eff copy from the heaviest sampled cell in this band
+                if (domCell[band] >= 0)
+                {
+                    int dc = domCell[band];
+                    int di = dc * b + band, dBase = di * P_Count;
+                    bs.domEff = new float[P_Count];
+                    for (int k = 0; k < P_Count; k++) bs.domEff[k] = eff[dBase + k];
+                }
+                result[band] = bs;
+            }
+            return result;
+        }
     }
 }
