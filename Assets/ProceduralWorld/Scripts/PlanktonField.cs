@@ -29,7 +29,7 @@ namespace ProceduralWorld
         public readonly float[] Loss;  // per cell-band senescence this tick -> marine snow
         readonly System.Random rng;
 
-        public float baseGrowth = 0.4f, seedRate = 0.08f, lightK = 45f, mortality = 0.03f;
+        public float baseGrowth = 0.4f, seedRate = 0.08f, lightK = 28f, mortality = 0.03f, photicDepth = 80f;   // lightK steeper (45->28) + photic zone pulled up to 80m (matches creature lightDepth) so the deep goes properly dark + plankton-free
         public float lightGain = 1.2f, defenseCost = 0.4f, structureCost = 0.25f, growthGain = 0.8f;
         public float seasonAmp = 0.6f, dielFloor = 0.85f;
         public float mut = 0.04f, disperseSpread = 0.06f;
@@ -55,7 +55,7 @@ namespace ProceduralWorld
             bandDepthArr = new float[this.b]; bandLightArr = new float[this.b];
             for (int band = 0; band < this.b; band++)
             {
-                bandDepthArr[band] = (band + 0.5f) / this.b * 120f;             // bands span 0..120 m
+                bandDepthArr[band] = (band + 0.5f) / this.b * photicDepth;       // bands span 0..photicDepth (80m); below that is the dark, plankton-free deep for the chemo/detritus guilds
                 bandLightArr[band] = Mathf.Exp(-bandDepthArr[band] / Mathf.Max(lightK, 1f));   // Beer-Lambert falloff
             }
             float ox = (float)rng.NextDouble() * 1000f, oz = (float)rng.NextDouble() * 1000f;
@@ -105,7 +105,7 @@ namespace ProceduralWorld
         public int CellOf(float x, float z) => CellOfXZ(x, z);
         public int BandOf(float depthMeters)
         {
-            float t = Mathf.Clamp01(depthMeters / 120f);
+            float t = Mathf.Clamp01(depthMeters / photicDepth);   // same photic span as bandDepthArr -> band assignment + lookup stay consistent
             return Mathf.Clamp(Mathf.FloorToInt(t * b), 0, b - 1);
         }
         int Idx(float x, float z, int band) => CellOfXZ(x, z) * b + Mathf.Clamp(band, 0, b - 1);

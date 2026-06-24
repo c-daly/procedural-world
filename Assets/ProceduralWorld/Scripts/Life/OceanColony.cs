@@ -887,7 +887,7 @@ namespace ProceduralWorld.Life
                     var c = pop[i];
                     int cell = plankton.CellOf(c.pos.x, c.pos.z);
                     preyMass[cell] += c.mass;
-                    predPressure[cell] += c.carnivory * c.carnivory * (huntBase + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory SQUARED (matches the herb=1-carn^2 + carnCost gates): only COMMITTED carnivores create hunting pressure -- herbivores stop ambiently nibbling, so predation localizes to real hunters instead of a blanket per-cell hazard. + A4 agility bonus (huntAgility=0 → identity)
+                    predPressure[cell] += c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory^2 (only committed carnivores hunt); huntBase floor now LIGHT-GATED so the innate hunt fails in the dark -> only smell/electro predators threaten prey in the deep -> the dark is a prey REFUGE. + A4 agility (huntAgility=0 -> identity)
                 }
             }
 
@@ -919,7 +919,7 @@ namespace ProceduralWorld.Life
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
-                float cAcuity = c.carnivory * c.carnivory * (huntBase + cPerc + electroKill * c.eff[F_Electro]);   // carnivory SQUARED (matches predPressure + the herb gate): only committed carnivores hunt; huntBase floor low -> senses gate the hunt
+                float cAcuity = c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + cPerc + electroKill * c.eff[F_Electro]);   // carnivory^2 + LIGHT-GATED huntBase floor (matches predPressure): the innate hunt fails in the dark, so the deep is a prey refuge; smell/electro still hunt there
                 c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
 
                 float fe = 1f + effBenefit * c.eff[F_Feed] + forageSense * cPerc;   // general feeding efficiency + FORAGE-BY-SENSE: sight/smell (cPerc) find + exploit richer food patches, so senses pay off for everyone who eats -- the base that bootstraps the whole sensory arms race
