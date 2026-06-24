@@ -1282,6 +1282,20 @@ namespace ProceduralWorld.Life
                 _notables[k].snap.eff = new float[F_Count];   // pool once; SnapInto copies in place
         }
 
+        // FIX 7: MostFecund tiebreak -- equal births resolved by higher generation, then older age.
+        // Returns true if candidate `a` should displace the current best `b` at an equal births count.
+        bool FecundBeats(Ent a, Ent b)
+        {
+            if (a.gen != b.gen) return a.gen > b.gen;
+            return (Time.time - a.bornTime) > (Time.time - b.bornTime);   // older (earlier bornTime) wins
+        }
+        // Same tiebreak against a stored EntSnap record (gen then age; older bornTime wins).
+        bool FecundBeatsSnap(Ent a, EntSnap rec)
+        {
+            if (a.gen != rec.gen) return a.gen > rec.gen;
+            return a.bornTime < rec.bornTime;   // earlier birth -> older -> wins
+        }
+
         // Check living candidates against stored Notable records; snap + EmitLog on a new record.
         // Indices 0..6 map to Oldest..ApexHunter (loop-tracked). 7=FirstOfGenus, 8=FirstPredator are
         // event-driven (set elsewhere; skipped here so we don't overwrite them).
@@ -1290,10 +1304,13 @@ namespace ProceduralWorld.Life
             for (int k = 0; k <= 6; k++)
             {
                 if (best[k] == null) continue;
-                if (bestVal[k] <= _notables[k].score) continue;   // no improvement
-
-                // new record
                 var c = best[k];
+                if (bestVal[k] > _notables[k].score) { /* strict improvement: snap */ }
+                else if (k == (int)Notable.MostFecund && bestVal[k] == _notables[k].score &&
+                         c.id != _notables[k].snap.id && FecundBeatsSnap(c, _notables[k].snap))
+                { /* FIX 7: equal births but candidate wins on gen-then-age tiebreak: snap */ }
+                else continue;   // no improvement (or same record holder)
+
                 _notables[k].score      = bestVal[k];
                 _notables[k].recordedAt = Time.time;
                 SnapInto(ref _notables[k].snap, c);
@@ -1553,7 +1570,10 @@ namespace ProceduralWorld.Life
                 if (cSpeed       > bestNotVal[1]) { bestNotVal[1] = cSpeed;      bestNotable[1] = c; }  // Fastest
                 if (c.mass       > bestNotVal[2]) { bestNotVal[2] = c.mass;      bestNotable[2] = c; }  // Biggest
                 if (c.bulk       > bestNotVal[3]) { bestNotVal[3] = c.bulk;      bestNotable[3] = c; }  // MostArmored
-                if (c.births     > bestNotVal[4]) { bestNotVal[4] = c.births;    bestNotable[4] = c; }  // MostFecund (coarse births count, C3)
+                // MostFecund (coarse births count, C3) with tiebreak: births, then higher gen, then older age
+                if (c.births > bestNotVal[4] ||
+                    (c.births == bestNotVal[4] && bestNotable[4] != null && FecundBeats(c, bestNotable[4])))
+                { bestNotVal[4] = c.births; bestNotable[4] = c; }
                 float cDepth = seaY - c.pos.y;
                 if (cDepth       > bestNotVal[5]) { bestNotVal[5] = cDepth;      bestNotable[5] = c; }  // Deepest
                 if (c.carnivory  > bestNotVal[6]) { bestNotVal[6] = c.carnivory; bestNotable[6] = c; }  // ApexHunter
@@ -1722,6 +1742,44 @@ namespace ProceduralWorld.Life
                         }
                     }
                     foreach (var g2 in knownGenera) if (!genera.Contains(g2))      EmitLog(LogKind.Extinct, 3, $"{g2} has died out");
+                }
+                else
+                {
+                    // FIX 6: FIRST scan -- before silently seeding knownGenera, snap a representative of the
+                    // MOST-POPULOUS founder genus into FirstOfGenus so the slot isn't permanently "—".
+                    EnsureNotables();
+                    string topGenus = null; int topCount = -1;
+                    var genusCount = new Dictionary<string, int>();
+                    foreach (var sp in CensusCached)
+                    {
+                        genusCount.TryGetValue(sp.genus, out int cnt);
+                        cnt += sp.count; genusCount[sp.genus] = cnt;
+                        if (cnt > topCount) { topCount = cnt; topGenus = sp.genus; }
+                    }
+                    if (topGenus != null)
+                    {
+                        var genusPlans = new HashSet<int>();
+                        foreach (var sp in CensusCached) if (sp.genus == topGenus) genusPlans.Add(sp.plan);
+                        Ent rep = null;
+                        for (int pi = 0; pi < pop.Count; pi++)
+                            if (genusPlans.Contains(pop[pi].plan)) { rep = pop[pi]; break; }
+                        if (rep == null)   // fallback: name-prefix match
+                            for (int pi = 0; pi < pop.Count; pi++)
+                            {
+                                string nm = FullNameOf(pop[pi]);
+                                if (nm != null && nm.StartsWith(topGenus)) { rep = pop[pi]; break; }
+                            }
+                        if (rep != null)
+                        {
+                            int fogIdx = (int)Notable.FirstOfGenus;
+                            _notables[fogIdx].score      = 1f;
+                            _notables[fogIdx].recordedAt = Time.time;
+                            SnapInto(ref _notables[fogIdx].snap, rep);
+                            _notables[fogIdx].why = BuildNotableWhy(Notable.FirstOfGenus, rep, 1f);
+                            NotableEpoch++;
+                            EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
+                        }
+                    }
                 }
                 knownGenera = genera;
             }
@@ -2208,22 +2266,48 @@ namespace ProceduralWorld.Life
         {
             var map = new System.Collections.Generic.Dictionary<string, PlantSpecies>();
             if (plankton == null) return new System.Collections.Generic.List<PlantSpecies>();
+            int bands = plankton.Bands;
+            // Per-genus dominant-band tracking: biomass summed per band, and the richest cell seen in each band.
+            var bandBio  = new System.Collections.Generic.Dictionary<string, float[]>();   // name -> biomass per band
+            var bandCell = new System.Collections.Generic.Dictionary<string, int[]>();      // name -> richest cell index per band
+            var bandBest = new System.Collections.Generic.Dictionary<string, float[]>();    // name -> richest cell biomass per band
             int cells = plankton.Cells, step = Mathf.Max(1, cells / 512), total = 0;
             for (int ci = 0; ci < cells; ci += step)
             {
                 if (!plankton.IsOcean(ci)) continue;   // only count sea cells -> census %s are meaningful + warp lands in water
-                for (int band = 0; band < plankton.Bands; band++)
+                Vector2 cc = plankton.CellCenter(ci);   // round-trips to ci; lets us read biomass per (ci, band) via the public API
+                for (int band = 0; band < bands; band++)
                 {
                     var e = plankton.StrainEffCopy(ci, band);
                     string nm = Narrative.NamePlant(e);
-                    if (!map.TryGetValue(nm, out var ps)) { ps = new PlantSpecies { name = nm, avgEff = new float[e.Length], cell = ci, band = band }; map[nm] = ps; }
+                    if (!map.TryGetValue(nm, out var ps))
+                    {
+                        ps = new PlantSpecies { name = nm, avgEff = new float[e.Length], cell = ci, band = band };
+                        map[nm] = ps;
+                        bandBio[nm]  = new float[bands];
+                        bandCell[nm] = new int[bands];
+                        bandBest[nm] = new float[bands];
+                    }
                     ps.count++;
                     for (int k = 0; k < e.Length; k++) ps.avgEff[k] += e[k];
+                    float bm = plankton.DensityAt(cc.x, cc.y, band);   // standing biomass of this strain at (ci, band)
+                    var bb = bandBio[nm]; bb[band] += bm;
+                    var bcBest = bandBest[nm];
+                    if (bm > bcBest[band]) { bcBest[band] = bm; bandCell[nm][band] = ci; }
                     total++;
                 }
             }
             var list = new System.Collections.Generic.List<PlantSpecies>(map.Values);
-            foreach (var ps in list) { float c = Mathf.Max(1, ps.count); for (int k = 0; k < ps.avgEff.Length; k++) ps.avgEff[k] /= c; ps.frac = total > 0 ? (float)ps.count / total : 0f; }
+            foreach (var ps in list)
+            {
+                float c = Mathf.Max(1, ps.count); for (int k = 0; k < ps.avgEff.Length; k++) ps.avgEff[k] /= c;
+                ps.frac = total > 0 ? (float)ps.count / total : 0f;
+                // Dominant depth: the ARGMAX-biomass band for this genus (not the first band encountered).
+                var bb = bandBio[ps.name]; int dom = 0; float domV = bb[0];
+                for (int band = 1; band < bands; band++) if (bb[band] > domV) { domV = bb[band]; dom = band; }
+                ps.band = dom;
+                ps.cell = bandCell[ps.name][dom];   // warp to the richest cell at the dominant band (stays in-water + on-theme)
+            }
             list.Sort((a, b2) => b2.frac.CompareTo(a.frac));
             return list;
         }
