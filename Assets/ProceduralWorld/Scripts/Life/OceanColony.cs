@@ -108,7 +108,7 @@ namespace ProceduralWorld.Life
         // Mirror-flip-robust: a single-axis jump (e.g. asymmetry 0.49→0.51) barely moves the 7-D cosine.
         // Archetype is set ONCE (the founding form) and never updated: divergence is measured cumulatively
         // from the species origin, so each new split founds a fresh cluster around the diverging body.
-        public float speciesThreshold = 0.985f;   // cosine cutoff; raise toward 0.999 = fewer/slower splits, lower toward 0.97 = more/faster; useful band ~0.97-0.997
+        public float speciesThreshold = 0.9995f;  // cosine cutoff; raise toward 1.0 = slower splits, lower toward 0.997 = faster; useful band 0.997-0.9999
         float[][] codeArch = new float[27][];     // founding archetype body vector per bauplan code; null = code vacant
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
@@ -1931,10 +1931,10 @@ namespace ProceduralWorld.Life
                 float inheritPct = ct > 0 ? (ci * 100f / ct) : 0f;
                 Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}/27  species-threshold {speciesThreshold:F3}");
                 _churnInherited = 0; _churnTotal = 0;
-                // [SPECIES]: distinct 3-arg (genus+epithet+formword) names among living creatures -- the true bauplan radiation count
-                var nameSet = new HashSet<string>();
-                for (int i = 0; i < pop.Count; i++) nameSet.Add(Narrative.Name(pop[i].eff, pop[i].carnivory, pop[i].plan));
-                Debug.Log($"[SPECIES] {nameSet.Count} distinct living species (3-key) | census genera {(CensusCached != null ? CensusCached.Count : 0)}");
+                // [SPECIES]: plan-code diversity + genus count (the RADIATION tab row count); Census() called
+                // directly here so this fires even when AnalyticsWanted=false (screen closed).
+                int genusCt = Census().Count;
+                Debug.Log($"[SPECIES] plans {planOcc}/27 | genera (RADIATION rows) {genusCt} | inherit {inheritPct:F0}%");
             }
 
             // --- emit events for the feed ---
