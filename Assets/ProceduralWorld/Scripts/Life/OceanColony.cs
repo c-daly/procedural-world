@@ -1220,6 +1220,7 @@ namespace ProceduralWorld.Life
             // morpho floats (14 fields matching Ent)
             public float  energy, mass, area, carnivory, density, mouth, bulk;
             public float  fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
+            public float  bornTime;   // Time.time at birth; used to compute age-at-capture (FIX 2)
             public float[] eff;   // length F_Count; pooled -- do NOT replace or Clone, only copy into
             public string  name;
         }
@@ -1248,6 +1249,7 @@ namespace ProceduralWorld.Life
             dst.compactness = c.compactness;
             dst.swimProxy  = c.swimProxy;
             dst.agility    = c.agility;
+            dst.bornTime   = c.bornTime;   // FIX 2: capture birth time so age can be computed at display time
             if (dst.eff != null && c.eff != null)
                 System.Array.Copy(c.eff, dst.eff, F_Count);
             // rebuild name only on identity change (avoid per-sample Narrative.Name call)
@@ -1553,7 +1555,51 @@ namespace ProceduralWorld.Life
                 foreach (var sp in CensusCached) genera.Add(sp.genus);
                 if (knownGenera != null)
                 {
-                    foreach (var g2 in genera)      if (!knownGenera.Contains(g2)) EmitLog(LogKind.Emerge,  1, $"{g2} has emerged");
+                    foreach (var g2 in genera)
+                    {
+                        if (!knownGenera.Contains(g2))
+                        {
+                            EmitLog(LogKind.Emerge, 1, $"{g2} has emerged");
+                            // FIX 3: snap a representative of the newly-emerged genus into FirstOfGenus.
+                            // Find any live creature whose genus matches (genus name prefix before the space in Narrative.Name).
+                            // We compare against CensusCached species whose genus matches g2.
+                            EnsureNotables();
+                            Ent rep = null;
+                            if (CensusCached != null)
+                            {
+                                // Collect the plan codes for species of this genus so we can match quickly.
+                                var genusPlans = new HashSet<int>();
+                                foreach (var sp in CensusCached)
+                                    if (sp.genus == g2) genusPlans.Add(sp.plan);
+                                if (genusPlans.Count > 0)
+                                {
+                                    for (int pi = 0; pi < pop.Count; pi++)
+                                    {
+                                        if (genusPlans.Contains(pop[pi].plan)) { rep = pop[pi]; break; }
+                                    }
+                                }
+                            }
+                            // Fallback: match by name prefix if plan lookup found nothing.
+                            if (rep == null)
+                            {
+                                for (int pi = 0; pi < pop.Count; pi++)
+                                {
+                                    string nm = Narrative.Name(pop[pi].eff, pop[pi].carnivory, pop[pi].plan);
+                                    if (nm != null && nm.StartsWith(g2)) { rep = pop[pi]; break; }
+                                }
+                            }
+                            if (rep != null)
+                            {
+                                int fogIdx = (int)Notable.FirstOfGenus;
+                                _notables[fogIdx].score      = 1f;
+                                _notables[fogIdx].recordedAt = Time.time;
+                                SnapInto(ref _notables[fogIdx].snap, rep);
+                                _notables[fogIdx].why = BuildNotableWhy(Notable.FirstOfGenus, rep, 1f);
+                                NotableEpoch++;
+                                EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
+                            }
+                        }
+                    }
                     foreach (var g2 in knownGenera) if (!genera.Contains(g2))      EmitLog(LogKind.Extinct, 3, $"{g2} has died out");
                 }
                 knownGenera = genera;

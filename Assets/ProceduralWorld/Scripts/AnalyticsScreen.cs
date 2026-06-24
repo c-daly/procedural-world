@@ -95,6 +95,10 @@ namespace ProceduralWorld
         // --- CachedText instances (pre-allocated; populated in RebuildCachedText on epoch edge) ---
         readonly CachedText cachedTraitsNow = new CachedText();
         readonly CachedText cachedMorphMap  = new CachedText();   // 6-row morph->function map
+        // Header + tab bar: rebuilt on epoch (header) or tab change (tab bar). Zero per-frame $"..." (FIX 1).
+        readonly CachedText cachedHeader = new CachedText();
+        readonly CachedText cachedTabBar = new CachedText();
+        int lastTabForTabBar = -1;   // detects tab change -> triggers tab bar rebuild
 
         // --- Graph hover bubbles (H1): one CachedText per graphId; stamp = (graphId<<16)|sampleAgo ---
         // Rebuilds only when the integer sample column changes -- no per-mouse-move alloc.
@@ -168,6 +172,36 @@ namespace ProceduralWorld
             PushAllSeries();
             RenderActiveTab();
             RebuildCachedText();
+            RebuildHeaderCache(epoch);   // header dynamic bits update per epoch
+        }
+
+        // Rebuild the OnGUI header CachedText (day + creature count). Called on epoch edge.
+        void RebuildHeaderCache(int epoch)
+        {
+            if (!cachedHeader.Dirty(epoch)) return;
+            float days = atmo != null ? atmo.WorldDays : 0f;
+            int pop = colony != null ? colony.Snap.pop : 0;
+            var sb = cachedHeader.Begin(epoch);
+            sb.Append("<b>ANALYTICS</b>   day "); sb.Append(days.ToString("F1"));
+            sb.Append("   creatures "); sb.Append(pop);
+            sb.Append("   <color=#67727f>[F3 close · Tab/Shift+Tab cycle]</color>");
+            cachedHeader.End();
+        }
+
+        // Rebuild the tab bar CachedText when tab selection changes.
+        void RebuildTabBarCache(int currentTab)
+        {
+            if (lastTabForTabBar == currentTab) return;
+            lastTabForTabBar = currentTab;
+            // Use epoch=-1 as a sentinel that is always "dirty"; stamp with tab index instead.
+            var sb = cachedTabBar.Begin(currentTab);
+            for (int t = 0; t < tabNames.Length; t++)
+            {
+                if (t > 0) sb.Append("    ");
+                if (t == currentTab) { sb.Append("<b><color=#9fe0ff>"); sb.Append(tabNames[t]); sb.Append("</color></b>"); }
+                else { sb.Append("<color=#67727f>"); sb.Append(tabNames[t]); sb.Append("</color>"); }
+            }
+            cachedTabBar.End();
         }
 
         void ToggleShow()
@@ -477,13 +511,13 @@ namespace ProceduralWorld
             GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture); GUI.color = prev;
 
             float pad = 24f, x = pad, y = pad, w = Screen.width - pad * 2f;
-            float days = atmo != null ? atmo.WorldDays : 0f;
-            GUI.Label(new Rect(x, y, w, head.fontSize + 6f), $"<b>ANALYTICS</b>   day {days:F1}   creatures {(colony != null ? colony.Snap.pop : 0)}   <color=#67727f>[F3 close · Tab/Shift+Tab cycle]</color>", head);
+            // Header and tab bar are CachedText -- zero per-frame $"..." (FIX 1).
+            // Header rebuilds on epoch edge (RebuildHeaderCache in LateUpdate).
+            // Tab bar rebuilds only when tab changes (RebuildTabBarCache called here, no-op if unchanged).
+            RebuildTabBarCache(tab);
+            GUI.Label(new Rect(x, y, w, head.fontSize + 6f), cachedHeader.Content, head);
             y += head.fontSize + 14f;
-
-            var tb = new System.Text.StringBuilder();
-            for (int t = 0; t < tabNames.Length; t++) { if (t > 0) tb.Append("    "); tb.Append(t == tab ? $"<b><color=#9fe0ff>{tabNames[t]}</color></b>" : $"<color=#67727f>{tabNames[t]}</color>"); }
-            GUI.Label(new Rect(x, y, w, body.fontSize + 6f), tb.ToString(), body); y += body.fontSize + 16f;
+            GUI.Label(new Rect(x, y, w, body.fontSize + 6f), cachedTabBar.Content, body); y += body.fontSize + 16f;
 
             if (colony == null) return;
             // One mouse capture per frame -- shared by all tabs that need hover (H2, H1).
@@ -781,7 +815,7 @@ namespace ProceduralWorld
                     case Life.OceanColony.OutDim.Mass:       sb.Append(sn.mass.ToString("F2")); sb.Append(" mass"); break;
                     case Life.OceanColony.OutDim.Bulk:       sb.Append(sn.bulk.ToString("F2")); sb.Append(" bulk"); break;
                     case Life.OceanColony.OutDim.Mouth:      sb.Append(sn.mouth.ToString("F2")); sb.Append(" mouth"); break;
-                    case Life.OceanColony.OutDim.Lifespan:   sb.Append(sn.mass.ToString("F1")); sb.Append("s (proxy)"); break;   // age not in EntSnap; mass as proxy label
+                    case Life.OceanColony.OutDim.Lifespan:   sb.Append((Time.time - sn.bornTime).ToString("F1")); sb.Append("s"); break;   // FIX 2: age from bornTime captured in EntSnap
                     case Life.OceanColony.OutDim.Generation: sb.Append("gen "); sb.Append(sn.gen.ToString()); break;
                     case Life.OceanColony.OutDim.Carnivory:  sb.Append(sn.carnivory.ToString("F2")); sb.Append(" carn"); break;
                 }
