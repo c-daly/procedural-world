@@ -160,6 +160,14 @@ namespace ProceduralWorld.Life
             // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
             public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
             public int plan = -1;   // Leg C cosine cluster index (unbounded); -1 = not yet assigned
+            // Perf cache: pre-move plankton cell shared by PASS 1b/1c (hoisted; same value, computed once).
+            public int cellPre;
+            // Perf cache: eff[]-immutable invariants. eff never mutates during a creature's life (reproduction
+            // allocates a NEW child array via MutateEff; the parent's eff is never written), so InvestSum/TrophyOf
+            // are constant per creature. Set once in ResetEnt (the single live-creature chokepoint). == the
+            // function-of-c.eff values everywhere they replace.
+            public float invSum;
+            public int troph;
         }
         readonly List<Ent> pop = new List<Ent>();
         // audit #15: pools to cut per-birth GC. Dead Ent records and eff[] arrays are returned here on
@@ -294,6 +302,11 @@ namespace ProceduralWorld.Life
             e.mass        = m.mass;
             e.parts       = g.PartCount();
             e.eff         = eff;
+            // Perf cache: eff[]-immutable invariants computed once here (the single live-creature path:
+            // seeding, reproduction, and pooled reuse all flow through Add -> ResetEnt). eff never mutates
+            // after this, so these stay valid for the creature's whole life. Values == InvestSum(eff)/TrophyOf(eff).
+            e.invSum      = TraitSchema.InvestSum(eff);
+            e.troph       = TraitSchema.TrophyOf(eff);
             e.gen         = gen;
             e.area        = m.area;
             e.carnivory   = carnivory;
@@ -854,6 +867,11 @@ namespace ProceduralWorld.Life
 
         int _planktonRow;
         public int fieldTickEvery = 3;   // the field grid updates in 1/fieldTickEvery row-slices per FixedUpdate (amortized -> no periodic ~10ms spike)
+        // PASS-2 creature-slice machinery (mirrors the plankton-row slice above): process ~1/K of the
+        // population per FixedUpdate with a K-scaled timestep, so the heavy move+feed+death pass amortizes.
+        // K=1 (default) == today exactly: every creature processed every tick, cDt==dt, pWin==chance.
+        int _creatureRow;
+        public int creatureTickEvery = 1;   // K; default 1 == today exactly (byte-identical anchor)
         void FarTick(float dt)
         {
             if (plankton == null) return;   // resilient to editor domain-reloads that null non-serialized fields without re-running Start
@@ -885,7 +903,7 @@ namespace ProceduralWorld.Life
                 for (int i = 0; i < pop.Count; i++)
                 {
                     var c = pop[i];
-                    int cell = plankton.CellOf(c.pos.x, c.pos.z);
+                    int cell = c.cellPre = plankton.CellOf(c.pos.x, c.pos.z);   // perf: store pre-move cell for PASS 1c reuse (same position, computed once)
                     preyMass[cell] += c.mass;
                     predPressure[cell] += c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory^2 (only committed carnivores hunt); huntBase floor now LIGHT-GATED so the innate hunt fails in the dark -> only smell/electro predators threaten prey in the deep -> the dark is a prey REFUGE. + A4 agility (huntAgility=0 -> identity)
                 }
@@ -902,7 +920,7 @@ namespace ProceduralWorld.Life
                 for (int i = 0; i < pop.Count; i++)
                 {
                     var c = pop[i];
-                    int cell = plankton.CellOf(c.pos.x, c.pos.z);   // same cell index as PASS 1b and PASS 2 feed sites
+                    int cell = c.cellPre;   // perf: reuse the pre-move cell computed in PASS 1b (same position; identical index as PASS 1b)
                     float herb = 1f - c.carnivory * c.carnivory;
                     float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // same formula as PASS 2 feedArea
                     float w = feedArea * herb;
@@ -912,10 +930,18 @@ namespace ProceduralWorld.Life
             }
 
             // PASS 2 -- move (toward food) + feed + birth/death
+            // AMORTIZED: process only the creatures in this tick's phase (~1/cK of the population) and run
+            // their per-creature physics with a cK-scaled timestep (cDt), so the heavy pass spreads across cK
+            // FixedUpdates. Stride-by-id (not a contiguous cursor) is swap-remove/Add-while-iterating safe.
+            // cK=1 (default): cPhase=0, (c.id % 1)==0 for all -> nobody skipped, cDt==dt -> byte-identical to today.
+            int cK = Mathf.Max(1, creatureTickEvery);
+            int cPhase = _creatureRow % cK;
+            float cDt = dt * cK;
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
-                if (!avatars.ContainsKey(c.id)) Move(c, dt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
+                if (cK > 1 && (c.id % cK) != cPhase) continue;   // amortize: not this creature's tick -> it does nothing (NOT removed)
+                if (!avatars.ContainsKey(c.id)) Move(c, cDt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
@@ -935,17 +961,17 @@ namespace ProceduralWorld.Life
                     float grazeable = Mathf.Max(0f, dens - planktonRefuge);   // can't graze below the refuge -> plankton always recovers -> no crash
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                plankton.ToughAt(c.pos.x, c.pos.z, pband), plankton.ToxicAt(c.pos.x, c.pos.z, pband));
-                    float stockGain = grazeRate * grazeable * palat * photo * fe * feedArea * herb * dt;
+                    float stockGain = grazeRate * grazeable * palat * photo * fe * feedArea * herb * cDt;
                     // FLUX path: split grazeable stock ~1/N; lone grazer -> share~1 (founder floor via max(claim,w))
                     int pcell = plankton.CellOf(c.pos.x, c.pos.z);
                     float pw = photo * feedArea * herb;
                     float pshare = pw / Mathf.Max(grazeClaim != null ? grazeClaim[pcell] : pw, pw);
-                    float fluxGain = grazeRate * productivityScale * grazeable * pshare * palat * fe * dt;
+                    float fluxGain = grazeRate * productivityScale * grazeable * pshare * palat * fe * cDt;
                     float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += photoIntake;
                     c.intakeThisTick += photoIntake;
-                    float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * dt;
-                    float fluxDep  = grazeImpact * grazeable * pshare * palat * dt;
+                    float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * cDt;
+                    float fluxDep  = grazeImpact * grazeable * pshare * palat * cDt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
                 // CHEMOSYNTHETIC base -- graze the standing vent bacteria mat (a depletable producer the vent
@@ -957,10 +983,10 @@ namespace ProceduralWorld.Life
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                ventMat.ToughAt(v), ventMat.ToxicAt(v));
                     float share = (c.prox * c.area * chemo) / sumProx[v];   // the mat's yield is SPLIT among its grazers -> smooth density-dependence, no boom-bust
-                    float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * dt;
+                    float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * cDt;
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
-                    ventMat.Deplete(v, ventGrazeImpact * B * share * palat * dt);
+                    ventMat.Deplete(v, ventGrazeImpact * B * share * palat * cDt);
                 }
                 // DETRITAL base -- graze marine snow. It rains everywhere but is the deep's resource: the
                 // gate makes detritivory pay off below the photic zone, where there's no sunlight to compete.
@@ -970,17 +996,17 @@ namespace ProceduralWorld.Life
                     float snow = marineSnow.ConcentrationAt(c.pos.x, c.pos.z);
                     float dark = Mathf.Clamp01((seaY - c.pos.y) / lightDepth);   // 0 surface .. 1 in the dark
                     float gate = 0.25f + 0.75f * dark;
-                    float stockGain = snowGrazeRate * snow * gate * detr * fe * feedArea * herb * dt;
+                    float stockGain = snowGrazeRate * snow * gate * detr * fe * feedArea * herb * cDt;
                     // FLUX path: split snow stock ~1/N by claim; lone grazer -> sshare~1 (founder floor via max(claim,sw))
                     int scell = plankton.CellOf(c.pos.x, c.pos.z);
                     float sw = detr * feedArea * herb;
                     float sshare = sw / Mathf.Max(snowClaim != null ? snowClaim[scell] : sw, sw);
-                    float fluxGain = snowGrazeRate * productivityScale * snow * gate * sshare * fe * dt;
+                    float fluxGain = snowGrazeRate * productivityScale * snow * gate * sshare * fe * cDt;
                     float snowIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += snowIntake;
                     c.intakeThisTick += snowIntake;
-                    float stockDep = snowImpact * snow * gate * detr * feedArea * herb * dt;
-                    float fluxDep  = snowImpact * snow * gate * sshare * dt;
+                    float stockDep = snowImpact * snow * gate * detr * feedArea * herb * cDt;
+                    float fluxDep  = snowImpact * snow * gate * sshare * cDt;
                     marineSnow.Deplete(c.pos.x, c.pos.z, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
 
@@ -989,13 +1015,13 @@ namespace ProceduralWorld.Life
                 {
                     float avail = preyMass[cCell];   // cCell/cAcuity cached post-Move (audit #13)
                     float huntStr = cAcuity + huntAgility * c.agility;   // A4: agile predators hunt better (huntAgility=0 → huntStr==cAcuity, identity)
-                    float bite = huntStr * predGain * (avail / (avail + 4f)) * dt;    // saturating in local prey density
+                    float bite = huntStr * predGain * (avail / (avail + 4f)) * cDt;    // saturating in local prey density
                     c.energy += bite;
                     c.intakeThisTick += bite;
                     preyMass[cCell] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
-                float invest = InvestSum(c.eff);
+                float invest = c.invSum;   // perf: == InvestSum(c.eff); eff is immutable post-birth, cached in ResetEnt
                 float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
@@ -1003,7 +1029,7 @@ namespace ProceduralWorld.Life
                 // A2 niche-gated drag-tax: propulsive fins cost upkeep only for niches that actively use them.
                 // swimCostK=0 → dragTax=1 → byte-identical to pre-Task-12 burn. (fix C3: sessile guilds gate≈0.)
                 float dragTax = 1f + swimCostK * SessileGate(c) * c.propArea * c.genome.swimFreq / Mathf.Max(c.mass, 0.2f);
-                float burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * dt;
+                float burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * cDt;
                 c.burnThisTick = burn;
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
@@ -1019,8 +1045,8 @@ namespace ProceduralWorld.Life
                 float crush = (pressure - tol) - densAdj - crushMargin;    // sank below tolerance
                 float decomp = (tol - pressure) - densAdj - crushMargin;   // rose above the adapted band
                 float damage = Mathf.Max(0f, crush) + Mathf.Max(0f, decomp);
-                if (damage > 0f) c.integrity -= crushRate * damage * dt;
-                else if (c.integrity < 1f) c.integrity += crushHeal * dt;
+                if (damage > 0f) c.integrity -= crushRate * damage * cDt;
+                else if (c.integrity < 1f) c.integrity += crushHeal * cDt;
                 if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
@@ -1035,7 +1061,7 @@ namespace ProceduralWorld.Life
                     // escapeAgility=0 → (1+0*agility)=1 → factor collapses → byte-identical to pre-Task-12 defense.
                     float defense = (1f + sizeDefense * c.bulk) * (1f + escapeAgility * c.agility);   // size defense × agility escape (escapeAgility=0 → identity)
                     float othersSat = Mathf.Max(0f, others) / (Mathf.Max(0f, others) + predHalf);   // saturate hunting pressure (type-II): mortality stops growing without bound as predators pile up, matching the saturating bite intake -> no over-predation crash
-                    float risk = othersSat * predLethality * dt / defense;
+                    float risk = othersSat * predLethality * cDt / defense;
                     float alert = lateralEvade * c.eff[F_Lateral] + senseEvade * cPerc;   // DETECT the predator: lateral line feels the strike (short range) + sight/smell see/smell it coming (long range, cPerc -- same Perception that lets hunters find prey). Senses pay off for prey too.
                     risk *= 1f - Mathf.Clamp01(alert);
                     if (risk > 0f && rng.NextDouble() < risk) { if (avatars.ContainsKey(c.id)) HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
@@ -1047,7 +1073,7 @@ namespace ProceduralWorld.Life
                 if (senesceRate > 0f)
                 {
                     float ageOver = (Time.time - c.bornTime) - matureAge;
-                    if (ageOver > 0f && rng.NextDouble() < senesceRate * ageOver * dt)
+                    if (ageOver > 0f && rng.NextDouble() < senesceRate * ageOver * cDt)
                     { SinkCorpse(c, 1f); RecordDeath(c, 3); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
@@ -1057,7 +1083,7 @@ namespace ProceduralWorld.Life
                 // so every living creature contributes (not just those with energy to reproduce).
                 // raw_i accumulation runs at strength=0 but feeds only meanRawFit (→ formFit=1 at strength=0 → no effect).
                 {
-                    int troph13 = TrophyOf(c);
+                    int troph13 = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt
                     int carnBand13 = c.carnivory > 0.5f ? 1 : 0;
                     int nicheRow13 = troph13 * 2 + carnBand13;
                     float misfit13 = MorphoDistance(c, nicheRow13);
@@ -1077,10 +1103,17 @@ namespace ProceduralWorld.Life
                         formFit13 = Mathf.Lerp(1f, formFit13, formSelectionStrength);   // == 1 at strength=0 → IDENTITY
                         bool floorOK13 = nichePop != null && nichePop[troph13] > nicheRecoveryFloor;
                         float chance = flat * (floorOK13 ? formFit13 : 1f);   // density brake RE-ARMED: always apply flat=1-pop/carryingCap (decoupled from kBlend, which still governs only the per-cell flux INTAKE split). A global pop governor the per-cell flux gate lacks -> pop plateaus below maxCount instead of slamming it.
-                        if (rng.NextDouble() < chance) Reproduce(c);
+                        // AMORTIZED birth gate: `chance` is a per-TICK probability, but a sliced creature is evaluated
+                        // only 1/cK as often. Convert to the window-equivalent probability over cK ticks so the birth
+                        // rate is unchanged. cK<=1 -> pWin == chance EXACTLY (no Pow) -> byte-identical at default.
+                        float pWin = (cK <= 1) ? chance : 1f - Mathf.Pow(1f - chance, cK);
+                        if (rng.NextDouble() < pWin) Reproduce(c);
                     }
                 }
             }
+            // AMORTIZED: advance to the next phase so successive FixedUpdates sweep all cK id-classes in turn.
+            // cK=1 -> (0+1)%1 == 0 -> _creatureRow stays 0 -> no observable state change vs today.
+            _creatureRow = (cPhase + 1) % cK;
         }
 
         // The ocean current as a world-space drift velocity at a position -- carries the near-field bodies (passive drift).
@@ -1105,7 +1138,7 @@ namespace ProceduralWorld.Life
         readonly System.Random navRng = new System.Random(99173);
         Vector3 FoodHeading(Ent c)
         {
-            int troph = TrophyOf(c);
+            int troph = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt
             if (troph == 1 && c.ventIdx >= 0 && food != null)
             {
                 Vector3 d = food.Vents[c.ventIdx] - c.pos; d.y = 0f;
@@ -1137,7 +1170,7 @@ namespace ProceduralWorld.Life
         void SinkCorpse(Ent c, float eaten)
         {
             if (marineSnow == null) return;
-            float loop = (TrophyOf(c) == 2) ? 0.05f : 1f;   // a detritivore's own corpse barely re-seeds snow -> the guild is bounded by EXTERNAL input (plankton senescence + surface/vent corpses), never self-amplifying
+            float loop = (c.troph == 2) ? 0.05f : 1f;   // perf: c.troph == TrophyOf(c). a detritivore's own corpse barely re-seeds snow -> the guild is bounded by EXTERNAL input (plankton senescence + surface/vent corpses), never self-amplifying
             marineSnow.Produce(c.pos.x, c.pos.z, c.mass * snowFromDeath * eaten * loop);
         }
 
@@ -1155,7 +1188,7 @@ namespace ProceduralWorld.Life
             // Vent rifter (trophy=1, chemo):        sessile — pinned to a vent — gate ≈ 0.
             // Detritus cruiser (trophy=2, detritus): slow drifter — gate ≈ 0.25 (modest tax).
             // Photic filterer (trophy=0, low carnivory): broad-sheet filter, not a chaser — gate ≈ 0.
-            int troph = TrophyOf(c);
+            int troph = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt
             float carnPelagic = c.carnivory;   // 0 = pure herbivore, 1 = pure carnivore
             float sessility;
             if (troph == 1)       sessility = 0.95f;   // vent rifter: essentially sessile (holds station)
@@ -1168,7 +1201,7 @@ namespace ProceduralWorld.Life
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
         void Move(Ent c, float dt)
         {
-            int troph = TrophyOf(c);
+            int troph = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt
             Vector3 target;
             if (troph == 1 && c.ventIdx >= 0 && food != null)
             {
