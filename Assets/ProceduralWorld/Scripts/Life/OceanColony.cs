@@ -1073,7 +1073,7 @@ namespace ProceduralWorld.Life
             Vector3 p = c.pos;
             // A1 probe-reach: opt-in speed coupling to foraging radius (reachFromSpeed=0 → +0 → identity, fix M2).
             float probe = 35f + 60f * Mathf.Clamp01(Perception(c)) + reachFromSpeed * (c.speed - 1f);
-            bool hunt = c.carnivory > 0.5f;
+            bool hunt = c.carnivory > 0.12f;
             int mode = hunt ? 1 : (troph == 2 ? 2 : 0);   // 0 plankton, 1 prey, 2 snow -- branch, no per-call delegate allocation
             int sband = plankton.BandOf(seaY - p.y);
             float best = Sense3(mode, p.x, p.z, sband); Vector3 dir = Vector3.zero;
