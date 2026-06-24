@@ -49,8 +49,16 @@ namespace ProceduralWorld
         int lastBorn, lastDied, lastStarve, lastPred, lastPress;
 
         // --- Traits tab ---
+        // sMass/sMouth/sBulk are body trends owned by MORPHOLOGY (kept here only for back-compat pushes; the
+        // duplicate body graph was dropped from TRAITS). TRAITS now surfaces the FULL sensory + survival kit.
         Graph.Series sCarn, sMass, sMouth, sBulk, sJaws, sSenses, sInvest;
-        Texture2D txCarn, txBody, txEff; Color32[] pxCarn, pxBody, pxEff;
+        // Dark senses (work without light): smell(F_Smell) / lateral(F_Lateral) / electro(F_Electro) / baro(F_Baro).
+        Graph.Series sSmell, sLateral, sElectro, sBaro;
+        // Vision + trophy: eye(F_Sense, light-gated) / photo(F_Photo) / chemo(F_Chemo).
+        Graph.Series sEye, sPhoto, sChemo;
+        // Survival kit: detox(F_Detox) / pressure tolerance(F_Press).
+        Graph.Series sDetox, sPressTrait;
+        Texture2D txCarn, txTrophy, txDark, txEnv; Color32[] pxCarn, pxTrophy, pxDark, pxEnv;
 
         // --- Morphology tab ---
         Graph.Series sMorphMass, sMorphBulk, sMorphMouth;   // body trends
@@ -146,8 +154,13 @@ namespace ProceduralWorld
             // Traits series + textures
             sCarn = new Graph.Series(1f); sMass = new Graph.Series(3f); sMouth = new Graph.Series(1f); sBulk = new Graph.Series(3f);
             sJaws = new Graph.Series(1f); sSenses = new Graph.Series(1f); sInvest = new Graph.Series(3f);
-            txCarn = Graph.NewTex(); txBody = Graph.NewTex(); txEff = Graph.NewTex();
-            pxCarn = new Color32[Graph.GW * Graph.GH]; pxBody = new Color32[Graph.GW * Graph.GH]; pxEff = new Color32[Graph.GW * Graph.GH];
+            // dark senses + vision/trophy + survival kit (eff is 0..1-ish per slot -> initMax 1f)
+            sSmell = new Graph.Series(1f); sLateral = new Graph.Series(1f); sElectro = new Graph.Series(1f); sBaro = new Graph.Series(1f);
+            sEye = new Graph.Series(1f); sPhoto = new Graph.Series(1f); sChemo = new Graph.Series(1f);
+            sDetox = new Graph.Series(1f); sPressTrait = new Graph.Series(1f);
+            txCarn = Graph.NewTex(); txTrophy = Graph.NewTex(); txDark = Graph.NewTex(); txEnv = Graph.NewTex();
+            pxCarn = new Color32[Graph.GW * Graph.GH]; pxTrophy = new Color32[Graph.GW * Graph.GH];
+            pxDark = new Color32[Graph.GW * Graph.GH]; pxEnv = new Color32[Graph.GW * Graph.GH];
 
             // Morphology series + textures
             sMorphMass = new Graph.Series(3f); sMorphBulk = new Graph.Series(3f); sMorphMouth = new Graph.Series(1f);
@@ -258,11 +271,19 @@ namespace ProceduralWorld
             float avgBulk  = g.AvgBulk;
             float avgInvest = g.AvgInvest;
             float avgCarn  = g.AvgCarnivory;
-            float avgJaws  = snap.avgEff != null && snap.avgEff.Length > F_Crack  ? snap.avgEff[F_Crack]  : 0f;
-            float avgSense = snap.avgEff != null && snap.avgEff.Length > F_Sense  ? snap.avgEff[F_Sense]  : 0f;
+            // avgEff is the FULL F_Count overall mean vector -- the only source of per-trait means (it has no
+            // per-guild variant). Eff() guards the array + length so a short/null buffer can't throw.
+            var eff = snap.avgEff;
+            float Eff(int idx) => eff != null && eff.Length > idx ? eff[idx] : 0f;
+            float avgJaws  = Eff(F_Crack);
+            float avgSense = Eff(F_Sense);
             sCarn.Push(avgCarn); sInvest.Push(avgInvest);
             sMass.Push(avgMass); sMouth.Push(avgMouth); sBulk.Push(avgBulk);
             sJaws.Push(avgJaws); sSenses.Push(avgSense);
+            // Dark senses + vision/trophy + survival kit (all from the full avgEff vector).
+            sSmell.Push(Eff(F_Smell)); sLateral.Push(Eff(F_Lateral)); sElectro.Push(Eff(F_Electro)); sBaro.Push(Eff(F_Baro));
+            sEye.Push(Eff(F_Sense)); sPhoto.Push(Eff(F_Photo)); sChemo.Push(Eff(F_Chemo));
+            sDetox.Push(Eff(F_Detox)); sPressTrait.Push(Eff(F_Press));
 
             // Morphology series -- body/form/density from the SELECTED guild (activeGuild toggle: overall/drift/rift/snow).
             int gi = Mathf.Clamp(activeGuild, 0, snap.guild.Length - 1);
@@ -334,10 +355,30 @@ namespace ProceduralWorld
 
         void RenderTraitsTextures()
         {
-            Graph.Render(txCarn, pxCarn, (sCarn, new Color(1f, 0.5f, 0.4f), 1f), (sInvest, new Color(0.7f, 0.7f, 0.7f), Mathf.Max(sInvest.vmax, 1f)));
-            float bMax = Mathf.Max(sMass.vmax, sBulk.vmax, sMouth.vmax, 1f);
-            Graph.Render(txBody, pxBody, (sMass, new Color(0.6f, 0.8f, 1f), bMax), (sBulk, new Color(1f, 0.8f, 0.4f), bMax), (sMouth, new Color(0.5f, 1f, 0.6f), bMax));
-            Graph.Render(txEff, pxEff, (sJaws, new Color(1f, 0.6f, 0.5f), 1f), (sSenses, new Color(0.7f, 0.9f, 1f), 1f));
+            // carnivory + investment + jaws (the "appetite + cost" row)
+            float carnMax = Mathf.Max(sInvest.vmax, 1f);
+            Graph.Render(txCarn, pxCarn,
+                (sCarn,   new Color(1f,   0.5f, 0.4f), 1f),
+                (sJaws,   new Color(1f,   0.7f, 0.5f), 1f),
+                (sInvest, new Color(0.7f, 0.7f, 0.7f), carnMax));
+            // vision + trophy: eye (light-gated vision) / photo / chemo
+            float trMax = Mathf.Max(sEye.vmax, sPhoto.vmax, sChemo.vmax, 1f);
+            Graph.Render(txTrophy, pxTrophy,
+                (sEye,   new Color(0.7f, 0.9f, 1f),  trMax),
+                (sPhoto, new Color(1f,   0.95f,0.5f),trMax),
+                (sChemo, new Color(0.6f, 1f,   0.7f),trMax));
+            // DARK SENSES: smell / lateral line / electroreception / baroreception
+            float dkMax = Mathf.Max(sSmell.vmax, sLateral.vmax, sElectro.vmax, sBaro.vmax, 1f);
+            Graph.Render(txDark, pxDark,
+                (sSmell,   new Color(0.8f, 0.6f, 1f),  dkMax),
+                (sLateral, new Color(0.5f, 0.85f,0.9f),dkMax),
+                (sElectro, new Color(1f,   0.85f,0.4f),dkMax),
+                (sBaro,    new Color(0.6f, 0.7f, 0.85f),dkMax));
+            // survival kit: detox / pressure tolerance
+            float enMax = Mathf.Max(sDetox.vmax, sPressTrait.vmax, 1f);
+            Graph.Render(txEnv, pxEnv,
+                (sDetox,      new Color(0.7f, 1f,   0.6f), enMax),
+                (sPressTrait, new Color(0.55f,0.7f, 1f),  enMax));
         }
 
         void RenderMorphologyTextures()
@@ -400,15 +441,24 @@ namespace ProceduralWorld
             int ne = colony.NotableEpoch;
             if (ne != lastNotableEpoch) { lastNotableEpoch = ne; RebuildNotableRows(ne); }
 
-            // Traits now: read from Snap means
+            // Traits now: read from Snap means + the full avgEff vector (now includes the dark senses).
             if (cachedTraitsNow.Dirty(epoch))
             {
+                var eff = snap.avgEff;
+                float Eff(int idx) => eff != null && eff.Length > idx ? eff[idx] : 0f;
                 var sb = cachedTraitsNow.Begin(epoch);
-                sb.Append("now:\ncarnivory "); sb.Append(g.AvgCarnivory.ToString("F2"));
-                sb.Append("\nmass ");   sb.Append(g.AvgMass.ToString("F2"));
-                sb.Append("  bulk ");  sb.Append(g.AvgBulk.ToString("F2"));
-                sb.Append("  mouth "); sb.Append(g.AvgMouth.ToString("F2"));
-                sb.Append("\ninvestment "); sb.Append(g.AvgInvest.ToString("F2"));
+                sb.Append("<b>now</b>   carnivory "); sb.Append(g.AvgCarnivory.ToString("F2"));
+                sb.Append("   investment "); sb.Append(g.AvgInvest.ToString("F2"));
+                sb.Append("   jaws "); sb.Append(Eff(F_Crack).ToString("F2"));
+                sb.Append("\nvision/trophy:  eye "); sb.Append(Eff(F_Sense).ToString("F2"));
+                sb.Append("   photo "); sb.Append(Eff(F_Photo).ToString("F2"));
+                sb.Append("   chemo "); sb.Append(Eff(F_Chemo).ToString("F2"));
+                sb.Append("\ndark senses:  smell "); sb.Append(Eff(F_Smell).ToString("F2"));
+                sb.Append("   lateral "); sb.Append(Eff(F_Lateral).ToString("F2"));
+                sb.Append("   electro "); sb.Append(Eff(F_Electro).ToString("F2"));
+                sb.Append("   baro "); sb.Append(Eff(F_Baro).ToString("F2"));
+                sb.Append("\nsurvival:  detox "); sb.Append(Eff(F_Detox).ToString("F2"));
+                sb.Append("   pressure "); sb.Append(Eff(F_Press).ToString("F2"));
                 cachedTraitsNow.End();
             }
 
@@ -819,14 +869,20 @@ namespace ProceduralWorld
             GUI.color = prevC;
         }
 
+        // TRAITS tab: the FULL sensory + survival kit. 2 cols × 2 chart rows fill the upper space; the extended
+        // "now" block (carnivory + body + the dark senses) spans the bottom strip. Duplicate body graph dropped
+        // (that lives in MORPHOLOGY). graphIds kept distinct (20-23) for the hover-bubble cache.
         void DrawTraits(float x, float y, float w)
         {
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 2), txCarn, "<color=#ff8066>carnivory</color> / <color=#b3b3b3>investment</color>",          20, (sCarn, "carn"), (sInvest, "invest"));
-            DrawGraphHover(GraphRect(x, y, w, 1, 2, 0, 2), txBody, "body — <color=#99ccff>mass</color> / <color=#ffcc66>bulk</color> / <color=#80ff99>mouth</color>", 21, (sMass, "mass"), (sBulk, "bulk"), (sMouth, "mouth"));
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 1, 2), txEff,  "<color=#ff9980>jaws</color> / <color=#b3e0ff>senses</color> (avg invest)",       22, (sJaws, "jaws"), (sSenses, "senses"));
-            // now: block reads from cachedTraitsNow (zero per-frame $"...", H3)
-            float nowX = RightColX(x, w);
-            GUI.Label(new Rect(nowX, gridTop + ChartRowHeight(2) + RowGap, ColW(w), Screen.height - (gridTop + ChartRowHeight(2) + RowGap) - BottomPad), cachedTraitsNow.Content, body);
+            // 3 grid rows: row0/row1 are charts; row2 is the now-block strip.
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 3), txCarn,   "<color=#ff8066>carnivory</color> / <color=#ffb380>jaws</color> / <color=#b3b3b3>investment</color>", 20, (sCarn, "carn"), (sJaws, "jaws"), (sInvest, "invest"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 2, 0, 3), txTrophy, "vision/trophy — <color=#b3e6ff>eye</color> / <color=#fff080>photo</color> / <color=#99ffb3>chemo</color>", 21, (sEye, "eye"), (sPhoto, "photo"), (sChemo, "chemo"));
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 1, 3), txDark,   "dark senses — <color=#cc99ff>smell</color> / <color=#80d9e6>lateral</color> / <color=#ffd966>electro</color> / <color=#99b3d9>baro</color>", 22, (sSmell, "smell"), (sLateral, "lateral"), (sElectro, "electro"), (sBaro, "baro"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 2, 1, 3), txEnv,    "survival — <color=#b3ff99>detox</color> / <color=#8cb3ff>pressure</color>", 23, (sDetox, "detox"), (sPressTrait, "press"));
+
+            // now: block reads from cachedTraitsNow (zero per-frame $"...", H3). Full-width bottom strip.
+            float nowY = gridTop + (ChartRowHeight(3) + RowGap) * 2f;
+            GUI.Label(new Rect(x, nowY, w, Screen.height - nowY - BottomPad), cachedTraitsNow.Content, body);
         }
 
         // RADIATION tab: rows drawn from CachedText (rebuilt on epoch edge, NOT per-frame).
