@@ -35,12 +35,14 @@ namespace ProceduralWorld.Life
         public float planktonRefuge = 0.1f;   // a low-density refuge grazers can't reach -> a patch never strips to zero -> no drifter boom-bust, so the surface supports a large STABLE guild
         public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
         public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
+        public float fecalToSnow = 0.15f;   // BIOLOGICAL PUMP: fraction of a grazer's ASSIMILATED intake egested as fecal detritus -> marine snow at its own column (sinks to the deep detritivores). Photo + chemo grazers only -- detritivores excluded (no same-trophic self-loop). Strictly lossy: a sub-1 fraction of already-eaten matter, added AFTER energy is banked so it is NEVER debited from the grazer -> D/R economics unchanged. Auto-scales with TOTAL consumption, so a healthy drifter colony genuinely feeds the snow guild.
         public float snowGrazeRate = 2f, snowImpact = 0.05f;   // detritivory: snow -> energy (kept below grazing -> snow is a scarcity subsidy, not richer than sunlight), and how fast it's grazed down
         public float detritusDepth = 130f;                      // the layer detritivores sink to (below the photic zone)
         public int detrPerSite = 2;                             // detritivore founders per site
         public float mouthRef = 0.4f, mouthCapMax = 3f;   // mouth gape that yields ~1x feeding; saturation ceiling
         public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f, predHalf = 1.5f;   // predation: meat->energy, hunting->mortality. predHalf = half-saturation of the predation-MORTALITY term (type-II response): bounds runaway local predator pressure so over-predation can't crash prey then predator (boom-bust guardrail; behavior-neutral while carnivory~0)
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
+        [Range(0f, 1f)] public float densityBrake = 1f;   // ARTIFICIAL density brake strength. 1 = full (reproduction -> 0 as a guild fills its carryingCap share); 0 = REMOVED -> reproduction is purely energy/food-gated and the colony self-limits at the NATURAL food carrying capacity (no artificial governor; maxCount stays only as a hard perf safety ceiling).
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
         public float sizeDefense = 2.5f;   // how strongly mass protects against predation -- size is a BIG help, not an absolute shield
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
@@ -970,6 +972,7 @@ namespace ProceduralWorld.Life
                     float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += photoIntake;
                     c.intakeThisTick += photoIntake;
+                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, photoIntake * fecalToSnow);   // fecal pump: egest a lossy share of assimilated plankton as snow into this column -> sinks to the deep detritivores
                     float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * cDt;
                     float fluxDep  = grazeImpact * grazeable * pshare * palat * cDt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
@@ -986,6 +989,7 @@ namespace ProceduralWorld.Life
                     float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * cDt;
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
+                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, chemoIntake * fecalToSnow);   // fecal pump: rifters egest near their vent column too
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * cDt);
                 }
                 // DETRITAL base -- graze marine snow. It rains everywhere but is the deep's resource: the
@@ -1096,7 +1100,7 @@ namespace ProceduralWorld.Life
                         float guildCap = (nicheCapFrac != null && troph13 < nicheCapFrac.Length)
                             ? Mathf.Max(1f, carryingCap * nicheCapFrac[troph13]) : carryingCap;
                         float guildPop = (nichePop != null && troph13 < nichePop.Length) ? nichePop[troph13] : pop.Count;
-                        float flat = Mathf.Clamp01(1f - guildPop / guildCap);
+                        float flat = Mathf.Lerp(1f, Mathf.Clamp01(1f - guildPop / guildCap), densityBrake);   // densityBrake=0 -> flat=1 -> NO artificial brake (food/energy-gated only); =1 -> full per-guild brake
                         // formFit: mean-normalized Gaussian niche fitness, clamped and lerped by strength.
                         // At strength=0: Lerp(1, *, 0) = 1 → chance is EXACTLY Lerp(flat,1,kBlend) → byte-identical to Task-4 gate.
                         float formFit13 = Mathf.Clamp(raw_i13 / Mathf.Max(meanRawFit, 1e-4f), 0.5f, 1.5f);
