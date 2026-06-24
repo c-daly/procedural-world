@@ -1416,6 +1416,7 @@ namespace ProceduralWorld.Life
             public int   count;
             public float sumMass, sumBulk, sumMouth, sumArea, sumParts, sumEnergy, sumCarnivory;
             public float sumFineness, sumPropArea, sumAsymmetry, sumSwimProxy;
+            public float sumDensity;  // real evolved Ent.density (not the mass/area proxy) -> Density property
             public float sumInvest;   // InvestSum(eff)
 
             // Ratio-of-averages (M6): computed once after the scan pass, not per entity.
@@ -1430,6 +1431,7 @@ namespace ProceduralWorld.Life
             public float AvgPropArea  => count > 0 ? sumPropArea  / count : 0f;
             public float AvgAsymmetry => count > 0 ? sumAsymmetry / count : 0f;
             public float AvgSwimProxy => count > 0 ? sumSwimProxy / count : 0f;
+            public float Density      => count > 0 ? sumDensity   / count : 0f;   // real aggregated Ent.density (not mass/area proxy)
             public float AvgInvest    => count > 0 ? sumInvest    / count : 0f;
             // SegSurf: ratio-of-averages of parts/area (M6: one division at end, not per entity)
             public float SegSurf      => sumArea > 0f ? sumParts / sumArea : 0f;
@@ -1442,7 +1444,7 @@ namespace ProceduralWorld.Life
         {
             public int pop, drifters, rifters, detritivores;
             // per-0.5s delta counters (births/deaths on the single 0.5s clock)
-            public int bornDelta, diedDelta, starvedDelta, predDiedDelta, crushDiedDelta;
+            public int bornDelta, diedDelta, starvedDelta, predDiedDelta, crushDiedDelta, ageDiedDelta;
             public float[] avgEff;        // length F_Count; reused buffer (allocated once)
             public MorphAgg[] guild;      // length 4: [0]=overall [1]=drift [2]=rift [3]=detritivore
         }
@@ -1465,7 +1467,7 @@ namespace ProceduralWorld.Life
         public float[] CapRatios { get; private set; } = { -1f, -1f, -1f };
 
         // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
-        int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap;
+        int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap, _lastAgeSnap;
 
         // --- DrainNotableDeaths: flip alive=false on recorded Notables for queued dead ids (design §11 C4) ---
         // Called at the TOP of ScanPopulation (before re-evaluating records). O(deaths×9) once/sample.
@@ -1570,6 +1572,7 @@ namespace ProceduralWorld.Life
                 all.sumPropArea  += c.propArea;
                 all.sumAsymmetry += c.asymmetry;
                 all.sumSwimProxy += c.swimProxy;
+                all.sumDensity   += c.density;
                 all.sumInvest    += invest;
 
                 // avgEff sum (all guilds)
@@ -1590,6 +1593,7 @@ namespace ProceduralWorld.Life
                 guild.sumPropArea  += c.propArea;
                 guild.sumAsymmetry += c.asymmetry;
                 guild.sumSwimProxy += c.swimProxy;
+                guild.sumDensity   += c.density;
                 guild.sumInvest    += invest;
 
                 popCount++;
@@ -1627,11 +1631,13 @@ namespace ProceduralWorld.Life
             _snap.starvedDelta   = Mathf.Max(0, starvedTotal   - _lastStarvedSnap);
             _snap.predDiedDelta  = Mathf.Max(0, predDiedTotal  - _lastPredSnap);
             _snap.crushDiedDelta = Mathf.Max(0, crushDiedTotal - _lastCrushSnap);
+            _snap.ageDiedDelta   = Mathf.Max(0, ageDiedTotal   - _lastAgeSnap);
             _lastBornSnap      = bornTotal;
             _lastDiedSnap      = diedTotal;
             _lastStarvedSnap   = starvedTotal;
             _lastPredSnap      = predDiedTotal;
             _lastCrushSnap     = crushDiedTotal;
+            _lastAgeSnap       = ageDiedTotal;
 
             // cache Census and PlantCensus (screen reads, never re-runs during the frame)
             CensusCached      = Census();
@@ -1767,6 +1773,8 @@ namespace ProceduralWorld.Life
             public string trait;     // e.g. "bulk"
             public string function;  // e.g. "predation defense"
             public float  funcVal;   // computed value using live field + Snap mean
+            public string morph;     // coefficient-embedded label, e.g. "bulk 0.38 -> 1+2.5*bulk" (live dials baked into the formula)
+            public float  morphVal;  // the input trait value fed into the function (the aggregated mean)
             public string pressure;  // opposing-pressure label (from Snap deltas)
             public float  lo, hi;    // reference range for display normalisation
         }
@@ -1782,7 +1790,7 @@ namespace ProceduralWorld.Life
             float avgMouth   = g.AvgMouth;
             float avgBulk    = g.AvgBulk;
             float avgArea    = g.AvgArea;
-            float avgDensity = g.count > 0 ? (g.sumMass / Mathf.Max(g.sumArea, 1e-3f)) : neutralDensity;   // proxy: mass/area ~ density distribution
+            float avgDensity = g.count > 0 ? g.Density : neutralDensity;   // REAL aggregated Ent.density (matches FarTick buoyancy physics; was a mass/area proxy)
             float avgMass    = g.AvgMass;
             float avgSwimP   = g.AvgSwimProxy;
 
@@ -1798,6 +1806,8 @@ namespace ProceduralWorld.Life
                 trait    = "mouth",
                 function = "feeding efficiency",
                 funcVal  = feedVal,
+                morph    = $"mouth {avgMouth:F2} -> clamp(mouth/{mouthRef:F2},0,{mouthCapMax:F1})*(1+{effBenefit:F2}*feedEff)",
+                morphVal = avgMouth,
                 pressure = starvRate > 0.02f ? $"starvation pressure {starvRate * 100f:F1}%/step" : "stable",
                 lo = 0f, hi = mouthCapMax
             };
@@ -1808,6 +1818,8 @@ namespace ProceduralWorld.Life
                 trait    = "bulk",
                 function = "predation defense",
                 funcVal  = defVal,
+                morph    = $"bulk {avgBulk:F2} -> 1+{sizeDefense:F1}*bulk",
+                morphVal = avgBulk,
                 pressure = predRate > 0.01f ? $"predation pressure {predRate * 100f:F1}%/step" : "low predation",
                 lo = 1f, hi = 1f + sizeDefense * 5f
             };
@@ -1818,6 +1830,8 @@ namespace ProceduralWorld.Life
                 trait    = "area",
                 function = "lift / drag",
                 funcVal  = liftVal,
+                morph    = $"area {avgArea:F2} -> area*propArea({g.AvgPropArea:F2})",
+                morphVal = avgArea,
                 pressure = bornRate > 0.05f ? $"reproductive pressure {bornRate * 100f:F1}%/step" : "neutral",
                 lo = 0f, hi = Mathf.Max(liftVal * 2f, 0.5f)
             };
@@ -1828,6 +1842,8 @@ namespace ProceduralWorld.Life
                 trait    = "density",
                 function = "buoyancy",
                 funcVal  = buoyVal,
+                morph    = $"density {avgDensity:F2} -> ({neutralDensity:F1}-density)*{buoyancyForce:F1}",
+                morphVal = avgDensity,
                 pressure = crushRate2 > 0.005f ? $"crush pressure {crushRate2 * 100f:F1}%/step" : "stable",
                 lo = -buoyancyForce * 3f, hi = buoyancyForce * 3f
             };
@@ -1838,6 +1854,8 @@ namespace ProceduralWorld.Life
                 trait    = "mass",
                 function = "metabolic burn",
                 funcVal  = burnVal,
+                morph    = $"mass {avgMass:F2} -> {metabolicRate:F2}*mass",
+                morphVal = avgMass,
                 pressure = starvRate > 0.02f ? $"starvation pressure {starvRate * 100f:F1}%/step" : "stable",
                 lo = 0f, hi = metabolicRate * 10f
             };
@@ -1848,6 +1866,8 @@ namespace ProceduralWorld.Life
                 trait    = "loco",
                 function = "cruise speed (modeled)",
                 funcVal  = cruiseVal,
+                morph    = $"swimProxy {avgSwimP:F2} -> {driftSpeed:F1}*(1+{effBenefit:F2}*swimProxy)",
+                morphVal = avgSwimP,
                 pressure = starvRate > 0.02f ? $"foraging range pressure {starvRate * 100f:F1}%/step" : "stable",
                 lo = 0f, hi = speedCeil
             };
@@ -2010,6 +2030,7 @@ namespace ProceduralWorld.Life
                 string m = $"+{bornSince} born, −{diedSince} died";
                 if (predDiedSince > 0) m += $"  ·  {predDiedSince} to hunters";
                 if (crushDiedSince > 0) m += $"  ·  {crushDiedSince} lost to pressure";
+                if (ageDiedSince > 0) m += $"  ·  {ageDiedSince} to old age";
                 Emit(m, predDiedSince > 0 ? 2 : 0);
             }
             bornSince = diedSince = predDiedSince = crushDiedSince = ageDiedSince = 0;
@@ -2169,6 +2190,7 @@ namespace ProceduralWorld.Life
         public float PlanktonLight     => plankton != null ? plankton.AverageLight()    : 0f;
         public float PlanktonStructure => plankton != null ? plankton.AverageStructure(): 0f;
         public float PlanktonGrowth    => plankton != null ? plankton.AverageGrowth()   : 0f;
+        public float PlanktonDisperse  => plankton != null ? plankton.AverageDisperse() : 0f;
         public int BornTotal => bornTotal;
         public int DiedTotal => diedTotal;
         public int StarvedTotal => starvedTotal;
