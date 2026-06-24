@@ -99,9 +99,8 @@ namespace ProceduralWorld
         // Supply-vs-demand readout text (CachedText, rebuilt on epoch edge).
         readonly CachedText cachedEconReadout = new CachedText();
 
-        // --- Log tab ---
+        // --- Log tab (row pitch is the shared legible RowHeight; old fixed LogRowH removed) ---
         Vector2 logScroll;
-        const float LogRowH = 22f;
 
         // --- OUTLIERS & NOTABLE tab (tab 5) ---
         // Outlier rows: rebuilt on AnalyticsEpoch (live-population extremes change each scan).
@@ -325,9 +324,8 @@ namespace ProceduralWorld
         // Gate Graph.Render to the ACTIVE tab only (audit #12).
         // PushAllSeries() ran unconditionally above -- vmax is always current for every series.
         // Only the active tab's textures are rebuilt; off-screen tabs are <=0.5s stale on switch -- acceptable.
-        // NOTE: RADIATION (tab 4) has no graph textures; its census rows read colony.CensusCached per-draw.
-        // NOTE: PLANTS (tab 3) and OUTLIERS (tab 5) are "coming soon" -- no textures yet.
-        // Phase 3.2 will add per-row CachedText gating for RADIATION rows (currently plain per-draw reads).
+        // NOTE: RADIATION (tab 4) + OUTLIERS (tab 5) have no graph textures; their rows are CachedText drawn
+        // per-frame from cached colony data. PLANTS (tab 3) renders txPlantTraits; its tables are CachedText.
         void RenderActiveTab()
         {
             switch (tab)
@@ -1036,9 +1034,12 @@ namespace ProceduralWorld
 
                 if (entry.linkId >= 0)
                 {
-                    // Clickable row: warp to linked entity (WarpToId returns false if entity is dead)
+                    // Clickable row: warp to linked entity. Match RADIATION/OUTLIERS -- close on a successful warp;
+                    // WarpToId returns false if the entity is dead (no-op, stay open).
                     if (GUI.Button(rowRect, entry.disp, small))
-                        colony.WarpToId(entry.linkId);
+                    {
+                        if (colony.WarpToId(entry.linkId)) { GUI.EndScrollView(); ToggleShow(); return; }
+                    }
                 }
                 else
                 {
@@ -1495,19 +1496,29 @@ namespace ProceduralWorld
             var sb = cachedEconReadout.Begin(epoch);
             var snap = colony.Snap;
 
-            // Producer summary
-            sb.Append("<b>producers</b>\n");
-            sb.Append("plankton biomass "); sb.Append(colony.PlanktonDensity.ToString("F3")); sb.AppendLine();
-            sb.Append("snow density ");     sb.Append(colony.SnowDensity.ToString("F3")); sb.AppendLine();
-            sb.Append("vent biomass ");     sb.Append(colony.VentBiomass.ToString("F3")); sb.AppendLine();
+            // Producer biomass (the SUPPLY side). Sum the three sources so the readout tells a carrying-capacity
+            // STORY rather than three disconnected numbers: total biomass B feeds the consumer pop N.
+            float plk = colony.PlanktonDensity, snow = colony.SnowDensity, vent = colony.VentBiomass;
+            float totalBio = plk + snow + vent;
+            sb.Append("<b>producer biomass (supply)</b>\n");
+            sb.Append("plankton "); sb.Append(plk.ToString("F3"));
+            sb.Append("  snow ");   sb.Append(snow.ToString("F3"));
+            sb.Append("  vent ");   sb.Append(vent.ToString("F3")); sb.AppendLine();
+            sb.Append("<b>total biomass </b>"); sb.Append(totalBio.ToString("F3")); sb.AppendLine();
             sb.AppendLine();
 
-            // Supply-vs-demand
+            // Supply-vs-demand STORY: consumers per unit producer biomass = the carrying-capacity pressure.
+            // High ratio -> many mouths chasing little biomass (overgrazed / above K); low -> biomass to spare.
             sb.AppendLine("<b>supply vs demand</b>");
-            sb.Append("consumers pop: "); sb.Append(snap.pop); sb.AppendLine();
-            sb.Append("drifters: "); sb.Append(snap.drifters);
-            sb.Append("  rifters: "); sb.Append(snap.rifters);
-            sb.Append("  snow-eaters: "); sb.Append(snap.detritivores); sb.AppendLine();
+            sb.Append("consumers pop "); sb.Append(snap.pop);
+            sb.Append("  vs biomass "); sb.Append(totalBio.ToString("F3")); sb.AppendLine();
+            sb.Append("  <color=#9fe0ff>load = pop / biomass = ");
+            if (totalBio > 1e-4f) { sb.Append((snap.pop / totalBio).ToString("F1")); sb.Append(" mouths / unit biomass"); }
+            else sb.Append("—");
+            sb.AppendLine("</color>");
+            sb.Append("<color=#67727f>guilds: drift "); sb.Append(snap.drifters);
+            sb.Append("  rift "); sb.Append(snap.rifters);
+            sb.Append("  snow "); sb.Append(snap.detritivores); sb.AppendLine("</color>");
             sb.AppendLine();
 
             // [CAP] intake/metabolism ratios (~1.0 at equilibrium)
