@@ -103,6 +103,13 @@ namespace ProceduralWorld.Life
         public float binMinWidthParts = 10f;    // Frame axis: if tertile span < this, widen to this
         public float binMinWidthBuild = 1.5f;   // Build axis
         public float binMinWidthGait  = 3.0f;   // Gait axis
+        // Leg C cosine speciation: species = cosine cluster around a founding archetype body vector.
+        // A child stays in its parent's species while cosine(child, archetype) >= speciesThreshold.
+        // Mirror-flip-robust: a single-axis jump (e.g. asymmetry 0.49→0.51) barely moves the 7-D cosine.
+        // Archetype is set ONCE (the founding form) and never updated: divergence is measured cumulatively
+        // from the species origin, so each new split founds a fresh cluster around the diverging body.
+        public float speciesThreshold = 0.985f;   // cosine cutoff; raise toward 0.999 = fewer/slower splits, lower toward 0.97 = more/faster; useful band ~0.97-0.997
+        float[][] codeArch = new float[27][];     // founding archetype body vector per bauplan code; null = code vacant
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
 
@@ -318,7 +325,18 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
-            e.plan = Narrative.PlanCode(m, e.parts, prevPlan, binQ);   // Leg C: hysteresis anchored to parent plan; founders pass -1 (default)
+            // Leg C cosine speciation: child stays in parent's species while cosine(body, archetype) >= threshold.
+            // Founders (prevPlan < 0) always get a fresh PlanCode assignment; no parent archetype to compare.
+            var cv = BodyVecM(m, e.parts);
+            if (prevPlan >= 0 && codeArch[prevPlan] != null && Cosine(cv, codeArch[prevPlan]) >= speciesThreshold)
+            {
+                e.plan = prevPlan;   // SAME species: cosine close enough to the founding archetype
+            }
+            else
+            {
+                e.plan = Narrative.PlanCode(m, e.parts, prevPlan, binQ);   // SPECIATE: diverged from parent archetype, or founder path
+                if (codeArch[e.plan] == null) codeArch[e.plan] = cv;       // first creature of this code founds the archetype (set once, never updated)
+            }
             // [CHURN] tracking: count births where child kept the parent's bauplan (logBins gate applied in Log())
             if (prevPlan >= 0) { _churnTotal++; if (e.plan == prevPlan) _churnInherited++; }
             pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
@@ -344,6 +362,35 @@ namespace ProceduralWorld.Life
         // Streamline multiplier: slender bodies (high fineness) cruise faster; stubby ones pay drag.
         // Maps fineness [1.5, 8] → [0.7, 1.3]. Used by ResetEnt to set e.agility at birth.
         float StreamlineOf(Morpho m) => Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, m.fineness));
+
+        // Leg C cosine speciation helpers ---
+        // 7-D body-plan vector built from cached Ent form fields.
+        // Each axis is scaled so all components are ~O(1) and none dominates the cosine.
+        // Scales: parts/8, bulk/(area+eps)/1 (already ~0..3), swimProxy/2, asymmetry/0.5,
+        //         fineness/6, propArea/0.4, compactness/1.
+        // BodyVec from Morpho (used at birth before Ent fields are written):
+        static float[] BodyVecM(Morpho m, int parts)
+        {
+            return new float[] {
+                parts                                  / 8f,
+                m.bulk / Mathf.Max(m.area, 1e-3f)     / 1f,
+                m.swimProxy                            / 2f,
+                m.asymmetry                            / 0.5f,
+                m.fineness                             / 6f,
+                m.propArea                             / 0.4f,
+                m.compactness                          / 1f,
+            };
+        }
+
+        // Cosine similarity of two equal-length vectors (returns 1 for identical direction).
+        // Returns 1 if either vector is zero-length (degenerate founders never speciate away from themselves).
+        static float Cosine(float[] a, float[] b)
+        {
+            float dot = 0f, na = 0f, nb = 0f;
+            for (int i = 0; i < a.Length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+            float denom = Mathf.Sqrt(na * nb);
+            return denom < 1e-9f ? 1f : dot / denom;
+        }
 
         // Leg B (Task 13): inline morpho-distance from Ent to a T_niche row (allocation-free hot path).
         // FormVec = { fineness, bulk/area, propArea, asymmetry }; equal weights (design §6 default).
@@ -1874,12 +1921,20 @@ namespace ProceduralWorld.Life
             if (logBins && binQ.valid) {
                 var planSeen = new HashSet<int>(); for (int i=0;i<pop.Count;i++) planSeen.Add(pop[i].plan);
                 int planOcc = planSeen.Count;
-                Debug.Log($"[BINS] occupied {planOcc}/27  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
+                // Prune codeArch for extinct codes so they re-found fresh archetypes if recolonized
+                for (int k = 0; k < 27; k++) if (codeArch[k] != null && !planSeen.Contains(k)) codeArch[k] = null;
+                // Count codes that have a living archetype (founded + occupied)
+                int archCount = 0; for (int k = 0; k < 27; k++) if (codeArch[k] != null) archCount++;
+                Debug.Log($"[BINS] occupied {planOcc}/27  archetypes {archCount}  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
                 // [CHURN] diagnostic: how many births this window kept the parent's bauplan vs spawned a new one
                 int ct = _churnTotal, ci = _churnInherited;
                 float inheritPct = ct > 0 ? (ci * 100f / ct) : 0f;
-                Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}/27");
+                Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}/27  species-threshold {speciesThreshold:F3}");
                 _churnInherited = 0; _churnTotal = 0;
+                // [SPECIES]: distinct 3-arg (genus+epithet+formword) names among living creatures -- the true bauplan radiation count
+                var nameSet = new HashSet<string>();
+                for (int i = 0; i < pop.Count; i++) nameSet.Add(Narrative.Name(pop[i].eff, pop[i].carnivory, pop[i].plan));
+                Debug.Log($"[SPECIES] {nameSet.Count} distinct living species (3-key) | census genera {(CensusCached != null ? CensusCached.Count : 0)}");
             }
 
             // --- emit events for the feed ---
