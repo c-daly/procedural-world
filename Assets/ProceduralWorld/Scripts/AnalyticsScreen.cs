@@ -79,6 +79,9 @@ namespace ProceduralWorld
         // DetailTip: single CachedText for the currently-hovered row; keyed on species name string.
         readonly CachedText radDetailTip = new CachedText();
         string hoverNameBuilt = null;   // the species key whose detail tip is currently built
+        // RADIATION per-column scroll offsets (both columns virtualized like DrawLog so rows past the screen
+        // bottom are reachable). Separate plant detail tip mirrors the animal-row hover (BuildPlantDetailTip).
+        Vector2 radAnimalScroll, radPlantScroll;
 
         // --- Plants tab (tab 3) ---
         Graph.Series sPlantLight, sPlantTough, sPlantToxic, sPlantStruct, sPlantGrowth, sPlantDisperse;
@@ -587,15 +590,25 @@ namespace ProceduralWorld
             // Gen + density
             sb.Append("gen "); sb.Append(s.avgGen.ToString("F1"));
             sb.Append("  density "); sb.Append(s.avgDensity.ToString("F2")); sb.AppendLine();
-            // Full eff[14] via TraitSchema.Names, senses broken out
-            if (s.avgEff != null)
+            // Senses grouped by how they work (not the flat Names[] loop): dark senses (work without light) vs
+            // vision (light-gated / chemical). Survival + appetite kit on its own line.
+            var eff = s.avgEff;
+            if (eff != null)
             {
-                sb.AppendLine("<color=#67727f>— traits —</color>");
-                for (int i = 0; i < F_Count && i < s.avgEff.Length; i++)
-                {
-                    sb.Append(Names[i]); sb.Append(" "); sb.Append(s.avgEff[i].ToString("F2"));
-                    if (i % 2 == 1) sb.AppendLine(); else sb.Append("  ");
-                }
+                float E(int idx) => idx < eff.Length ? eff[idx] : 0f;
+                sb.AppendLine("<color=#67727f>— dark senses (smell/lateral/electro/baro) —</color>");
+                sb.Append("smell "); sb.Append(E(F_Smell).ToString("F2"));
+                sb.Append("  lateral "); sb.Append(E(F_Lateral).ToString("F2"));
+                sb.Append("  electro "); sb.Append(E(F_Electro).ToString("F2"));
+                sb.Append("  baro "); sb.Append(E(F_Baro).ToString("F2")); sb.AppendLine();
+                sb.AppendLine("<color=#67727f>— vision (eye/photo/chemo) —</color>");
+                sb.Append("eye "); sb.Append(E(F_Sense).ToString("F2"));
+                sb.Append("  photo "); sb.Append(E(F_Photo).ToString("F2"));
+                sb.Append("  chemo "); sb.Append(E(F_Chemo).ToString("F2")); sb.AppendLine();
+                sb.AppendLine("<color=#67727f>— kit —</color>");
+                sb.Append("jaws "); sb.Append(E(F_Crack).ToString("F2"));
+                sb.Append("  detox "); sb.Append(E(F_Detox).ToString("F2"));
+                sb.Append("  pressure "); sb.Append(E(F_Press).ToString("F2"));
             }
             radDetailTip.End();
         }
@@ -897,56 +910,82 @@ namespace ProceduralWorld
         {
             float colW = ColW(w), rh = RowHeight;
             float rightX = RightColX(x, w);
-            GUI.Label(new Rect(x, y, colW, rh), "<b>ANIMALS</b>  <color=#67727f>(click to fly)</color>", body);
-            GUI.Label(new Rect(rightX, y, colW, rh), "<b><color=#9be7a0>PLANTS</color></b>  <color=#67727f>(click to fly)</color>", body);
-            float ay = y + body.fontSize + SectionGap, py = ay;
+            float headH = body.fontSize + 6f;
+            GUI.Label(new Rect(x, y, colW, headH), "<b>ANIMALS</b>  <color=#67727f>(scroll · click to fly · hover for detail)</color>", body);
+            GUI.Label(new Rect(rightX, y, colW, headH), "<b><color=#9be7a0>PLANTS</color></b>  <color=#67727f>(scroll · click to fly · hover for detail)</color>", body);
+            float listTop = y + headH + SectionGap;
+            float viewH   = Screen.height - listTop - BottomPad;   // both columns fill the available height
 
             var cen  = colony.CensusCached;
             var pCen = colony.PlantCensusCached;
 
-            // Track which species the mouse is over this frame (animal column only).
+            // Hover targets resolved inside the scroll views (tips drawn after, in screen space, <=1 CalcSize each).
             Life.OceanColony.Species hoveredSpecies = null;
+            Life.OceanColony.PlantSpecies hoveredPlant = null;
 
-            if (cen != null)
+            // --- Animals column: scroll-virtualized (same first/last culling as DrawLog) ---
+            if (cen != null && cen.Count > 0)
             {
-                foreach (var s in cen)
+                int n = cen.Count;
+                var viewRect = new Rect(x, listTop, colW, viewH);
+                var contentRect = new Rect(0, 0, colW - 16f, Mathf.Max(n * rh, viewH));
+                radAnimalScroll = GUI.BeginScrollView(viewRect, radAnimalScroll, contentRect);
+                int first = Mathf.Max(0, Mathf.FloorToInt(radAnimalScroll.y / rh));
+                int last  = Mathf.Min(n, first + Mathf.CeilToInt(viewH / rh) + 1);
+                for (int i = first; i < last; i++)
                 {
-                    if (ay > Screen.height - 40f) break;
+                    var s = cen[i];
                     string key = s.genus + " " + s.species;
-                    var rowRect = new Rect(x, ay, colW, rh);
-
-                    // Check hover BEFORE button so we don't miss it on click frames.
-                    if (rowRect.Contains(mouse)) hoveredSpecies = s;
-
+                    var rowRect = new Rect(0f, i * rh, contentRect.width, rh);
+                    // Hover test in content space: shift the screen mouse by view origin - scroll offset.
+                    var localMouse = new Vector2(mouse.x - x + radAnimalScroll.x, mouse.y - listTop + radAnimalScroll.y);
+                    if (rowRect.Contains(localMouse)) hoveredSpecies = s;
                     GUIContent rowContent = radAnimalRows.TryGetValue(key, out var ct) ? ct.Content : new GUIContent(key);
                     if (GUI.Button(rowRect, rowContent, small) && colony != null)
                     {
+                        GUI.EndScrollView();
                         colony.WarpToSpecies(s.genus, s.plan); ToggleShow(); return;
                     }
-                    ay += rh;
                 }
+                GUI.EndScrollView();
             }
 
-            if (pCen != null)
+            // --- Plants column: scroll-virtualized + plant-row hover (mirrors the animal column) ---
+            if (pCen != null && pCen.Count > 0)
             {
-                foreach (var p in pCen)
+                int n = pCen.Count;
+                var viewRect = new Rect(rightX, listTop, colW, viewH);
+                var contentRect = new Rect(0, 0, colW - 16f, Mathf.Max(n * rh, viewH));
+                radPlantScroll = GUI.BeginScrollView(viewRect, radPlantScroll, contentRect);
+                int first = Mathf.Max(0, Mathf.FloorToInt(radPlantScroll.y / rh));
+                int last  = Mathf.Min(n, first + Mathf.CeilToInt(viewH / rh) + 1);
+                for (int i = first; i < last; i++)
                 {
-                    if (py > Screen.height - 40f) break;
-                    var rowRect = new Rect(rightX, py, colW, rh);
+                    var p = pCen[i];
+                    var rowRect = new Rect(0f, i * rh, contentRect.width, rh);
+                    var localMouse = new Vector2(mouse.x - rightX + radPlantScroll.x, mouse.y - listTop + radPlantScroll.y);
+                    if (rowRect.Contains(localMouse)) hoveredPlant = p;
                     GUIContent rowContent = radPlantRows.TryGetValue(p.name, out var ct) ? ct.Content : new GUIContent(p.name);
                     if (GUI.Button(rowRect, rowContent, small) && colony != null)
                     {
+                        GUI.EndScrollView();
                         colony.WarpToPlant(p.name); ToggleShow(); return;
                     }
-                    py += rh;
                 }
+                GUI.EndScrollView();
             }
 
-            // DetailTip: drawn ONCE after the loop (≤1 CalcSize/frame).
+            // DetailTips: drawn ONCE after the scroll views, in SCREEN space, so they sit beside the cursor and
+            // never under the scroll clip. At most one of each builds a CachedText this frame (<=1 CalcSize each).
             if (hoveredSpecies != null)
             {
                 BuildAnimalDetailTip(hoveredSpecies, lastEpoch);
                 DrawTip(mouse, radDetailTip.Content, small);
+            }
+            else if (hoveredPlant != null)
+            {
+                BuildPlantDetailTip(hoveredPlant, lastEpoch);
+                DrawTip(mouse, plantDetailTip.Content, small);
             }
         }
 
