@@ -1303,6 +1303,18 @@ namespace ProceduralWorld.Life
         public List<Species> CensusCached { get; private set; }
         public List<PlantSpecies> PlantCensusCached { get; private set; }
 
+        // PLANTS analytics accessors (Task 5.2, design §3, §5).
+        // PlantBands: filled in ScanPopulation (one PerBand() call per 0.5s scan; sparse O(cells/512)).
+        // PlantBandCount/VentBiomass: O(1) property reads.
+        public PlanktonField.BandStats[] PlantBands { get; private set; }
+        public int PlantBandCount => plankton != null ? plankton.Bands : 0;
+        public float VentBiomass => ventMat != null ? ventMat.AvgBiomass() : 0f;
+
+        // CapRatios: per-guild intake/metabolism ratios (drift/rift/snow) from the [CAP] log computation
+        // (design §6 tab6, Area-1 validation). Computed in ScanPopulation from the same data the [CAP] log
+        // prints. Returns {-1,-1,-1} sentinel before the first scan (screen shows "—" for each -1).
+        public float[] CapRatios { get; private set; } = { -1f, -1f, -1f };
+
         // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
         int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap;
 
@@ -1351,6 +1363,9 @@ namespace ProceduralWorld.Life
 
             // counts
             int popCount = 0, driftCount = 0, riftCount = 0, detrCount = 0;
+
+            // [CAP] intake/burn accumulators (Task 5.4 CapRatios, same math as the Log() [CAP] line)
+            float dIntake = 0f, dBurn = 0f, rIntake = 0f, rBurn = 0f, snIntake = 0f, snBurn = 0f;
 
             // Outlier tracking: best Ent per OutDim (index matches OutDim enum)
             // 0=Speed, 1=Mass, 2=Bulk, 3=Mouth, 4=Lifespan, 5=Generation, 6=Carnivory
@@ -1429,10 +1444,16 @@ namespace ProceduralWorld.Life
                 guild.sumInvest    += invest;
 
                 popCount++;
-                if (troph == 0) driftCount++;
-                else if (troph == 1) riftCount++;
-                else detrCount++;
+                if (troph == 0) { driftCount++; dIntake += c.intakeThisTick; dBurn += c.burnThisTick; }
+                else if (troph == 1) { riftCount++; rIntake += c.intakeThisTick; rBurn += c.burnThisTick; }
+                else { detrCount++; snIntake += c.intakeThisTick; snBurn += c.burnThisTick; }
             }
+
+            // CapRatios: per-guild intake/metabolism ratios (area-1 validation, ~1.0 at equilibrium)
+            if (CapRatios == null || CapRatios.Length != 3) CapRatios = new float[3];
+            CapRatios[0] = driftCount > 0 ? dIntake / Mathf.Max(dBurn, 1e-4f) : -1f;
+            CapRatios[1] = riftCount  > 0 ? rIntake / Mathf.Max(rBurn,  1e-4f) : -1f;
+            CapRatios[2] = detrCount  > 0 ? snIntake / Mathf.Max(snBurn, 1e-4f) : -1f;
 
             // --- Snap Outliers into pooled slots (SnapInto copies in place, no Clone) ---
             for (int k = 0; k < 7; k++)
@@ -1466,6 +1487,9 @@ namespace ProceduralWorld.Life
             // cache Census and PlantCensus (screen reads, never re-runs during the frame)
             CensusCached      = Census();
             PlantCensusCached = PlantCensus();
+
+            // PLANTS analytics: sparse per-band aggregates (Task 5.2; PlanktonField.PerBand is O(cells/512))
+            if (plankton != null) PlantBands = plankton.PerBand();
 
             // build the morph->function map from live FarTick fields (M2; no hardcoded coefficients)
             BuildMorphFunction();
@@ -1970,9 +1994,12 @@ namespace ProceduralWorld.Life
         }
 
         // Fly the player to where a clicked plant strain lives (a representative cell-band of that genus).
+        // C2: reads PlantCensusCached (filled in ScanPopulation) -- no re-census on click.
         public bool WarpToPlant(string name)
         {
-            foreach (var ps in PlantCensus())
+            var cache = PlantCensusCached;
+            if (cache == null) return false;
+            foreach (var ps in cache)
                 if (ps.name == name)
                 {
                     Vector2 xz = plankton.CellCenter(ps.cell);
