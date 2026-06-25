@@ -11,8 +11,9 @@ namespace ProceduralWorld
     public class AnalyticsScreen : MonoBehaviour
     {
         bool show;
+        public bool Showing => show;   // read by the Minimap so it hides itself while the analytics view is open
         int tab;
-        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG" };
+        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG", "MOBILITY" };
 
         Life.OceanColony colony; Atmosphere atmo; FirstPersonController fpc; bool cursorWasLocked;
         int lastEpoch = -1;
@@ -668,6 +669,7 @@ namespace ProceduralWorld
                 case 5: DrawOutliers(x, y, w); break;
                 case 6: DrawEconomy(x, y, w); break;
                 case 7: DrawLog(x, y, w); break;
+                case 8: DrawMobility(x, y, w); break;
             }
         }
 
@@ -1486,6 +1488,102 @@ namespace ProceduralWorld
                 GUI.color = prevC;
                 GUI.Label(new Rect(x + barW + 4f, rowY, 60f, bh), b2.biomass.ToString("F2"), small);
             }
+        }
+
+        // --- MOBILITY tab (tab 8) ---
+        // Text/table only — no chart textures; no case needed in RenderActiveTab.
+        // Reads colony.Trophy (TrophyStats snapshot populated each [TROPHY] census window).
+        void DrawMobility(float x, float y, float w)
+        {
+            if (colony == null) { GUI.Label(new Rect(x, y, w, RowHeight), "<color=#67727f>no colony</color>", small); return; }
+            EnsureStyles();
+
+            var t = colony.Trophy;
+            if (t.trans == null)
+            {
+                GUI.Label(new Rect(x, y, w, RowHeight * 2f), "<color=#67727f>warming up — waiting for first [TROPHY] census window…</color>", small);
+                return;
+            }
+
+            float rh = RowHeight;
+            float cy = y;   // cursor y
+
+            // ── SECTION: header ──────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, head.fontSize + 6f), "<b>TROPHIC MOBILITY</b>", head);
+            cy += head.fontSize + 10f;
+            GUI.Label(new Rect(x, cy, w, rh), "<color=#67727f>Are lineages switching food types?  (snapshot from last 8-second census window)</color>", small);
+            cy += rh + 4f;
+
+            // ── SECTION: who eats what ────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh), "<b>WHO EATS WHAT</b>  <color=#67727f>(realized diet)</color>  vs  <b>BORN AS</b>  <color=#67727f>(genetic tribe)</color>", small);
+            cy += rh;
+
+            // Column header
+            string col1 = "                          realized    born-as";
+            GUI.Label(new Rect(x, cy, w, rh), "<color=#67727f>" + col1 + "</color>", small);
+            cy += rh;
+
+            // drifters (photo)
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#ffe87a>drifters</color>  (photo-trophy)       <b>{t.dietPhoto,5}</b>       {t.traitPhoto,5}", small);
+            cy += rh;
+
+            // rifters (chemo / vent)
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#ffb366>rifters</color>   (chemo-trophy)       <b>{t.dietChemo,5}</b>       {t.traitChemo,5}", small);
+            cy += rh;
+
+            // snow (detritus)
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#c8d4e8>snow</color>      (detritus-trophy)    <b>{t.dietSnow,5}</b>       {t.traitSnow,5}", small);
+            cy += rh;
+
+            // in-transit count
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#9fe0ff>in transit</color>  (eating off-trait):  <b>{t.inTransit}</b>", small);
+            cy += rh + 6f;
+
+            // ── SECTION: diet mix fractions ──────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh), "<b>POPULATION DIET MIX</b>  <color=#67727f>(fraction of total intake by source)</color>", small);
+            cy += rh;
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#ffe87a>photo</color> {t.mixPhoto:P0}  " +
+                $"<color=#80cce6>deep-microbe</color> {t.mixDeep:P0}  " +
+                $"<color=#ffb366>vent</color> {t.mixChemo:P0}  " +
+                $"<color=#c8d4e8>snow</color> {t.mixSnow:P0}  " +
+                $"<color=#ff8080>hunting</color> {t.mixHunt:P0}", small);
+            cy += rh;
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  guild purity  <b>{t.purity:F2}</b>  <color=#67727f>(1.0 = pure specialists; lower = broader generalists)</color>", small);
+            cy += rh + 6f;
+
+            // ── SECTION: transition matrix ───────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh), "<b>TRANSITIONS THIS WINDOW</b>  <color=#67727f>(parent trophy → child trophy; off-diagonal = lineage crossing food types)</color>", small);
+            cy += rh;
+            GUI.Label(new Rect(x, cy, w, rh), "<color=#67727f>                  → photo     → chemo    → detritus</color>", small);
+            cy += rh;
+
+            int t00 = t.trans[0], t01 = t.trans[1], t02 = t.trans[2];
+            int t10 = t.trans[3], t11 = t.trans[4], t12 = t.trans[5];
+            int t20 = t.trans[6], t21 = t.trans[7], t22 = t.trans[8];
+
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#ffe87a>photo  →</color>   {t00,6}      {t01,6}      {t02,6}", small);
+            cy += rh;
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#ffb366>chemo  →</color>   {t10,6}      {t11,6}      {t12,6}", small);
+            cy += rh;
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#c8d4e8>detritus→</color>  {t20,6}      {t21,6}      {t22,6}", small);
+            cy += rh + 4f;
+
+            // ── HEADLINE: crossings ──────────────────────────────────────────
+            string pctStr = t.births > 0
+                ? $"{(t.switches * 100f / t.births):F0}%"
+                : "—";
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  crossings:  <b><color=#9fe0ff>{t.switches}</color></b>  of  {t.births}  births  <b>({pctStr})</b>" +
+                "  <color=#67727f>← headline: is there mobility?</color>", small);
         }
 
         // Rebuild ECONOMY readout CachedText (supply-vs-demand + CapRatios). Called on epoch edge.

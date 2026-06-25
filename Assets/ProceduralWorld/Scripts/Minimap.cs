@@ -10,12 +10,14 @@ public class Minimap : MonoBehaviour
     public float zoom = 0.38f;   // fraction of the world visible across the minimap
 
     Transform player; WorldSampler sampler; Texture2D map, arrow; float worldSize; GUIStyle nLabel; OceanFood food; Camera _cam;
+    AnalyticsScreen analytics;   // when its analytics view (F3) is open, the minimap hides
     Vector2[] _ventUV = System.Array.Empty<Vector2>();   // precomputed v/worldSize for each vent (static after spawn)
 
     void Start()
     {
         var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform;
         food = FindFirstObjectByType<OceanFood>();
+        analytics = FindFirstObjectByType<AnalyticsScreen>();
         var world = FindFirstObjectByType<InfiniteWorld>();
         if (world != null) { sampler = world.Sampler; worldSize = sampler.Settings.worldSize; Build(); }
         arrow = Arrow();
@@ -25,6 +27,7 @@ public class Minimap : MonoBehaviour
     {
         if (food == null) food = FindFirstObjectByType<OceanFood>();
         if (player == null) { var fpc = FindFirstObjectByType<FirstPersonController>(); if (fpc != null) player = fpc.transform; }
+        if (analytics == null) analytics = FindFirstObjectByType<AnalyticsScreen>();
         _cam = Camera.main;   // cached here; OnGUI reads _cam (no Camera.main call in the draw path)
 
         // precompute vent UV (v/worldSize) when the count changes — vents are static after spawn so this runs once
@@ -63,6 +66,7 @@ public class Minimap : MonoBehaviour
 
     void OnGUI()
     {
+        if (analytics != null && analytics.Showing) return;   // analytics view (F3) open -> hide the minimap
         if (map == null || player == null) return;
         if (Event.current.type != EventType.Repaint) return;
 
