@@ -887,9 +887,13 @@ namespace ProceduralWorld.Life
         // K=1 (default) == today exactly: every creature processed every tick, cDt==dt, pWin==chance.
         int _creatureRow;
         public int creatureTickEvery = 1;   // K; default 1 == today exactly (byte-identical anchor)
+        // Stage-2 deep-metabolism dials, forwarded to the (non-serialized) PlanktonField each tick so they're live-tunable.
+        // All default 0 = deep production OFF = byte-identical. Ramp these to make non-photo microbes emerge in the deep.
+        public float plkChemGain = 0f, plkHeteroGain = 0f, plkMetMaintCost = 0f;
         void FarTick(float dt)
         {
             if (plankton == null) return;   // resilient to editor domain-reloads that null non-serialized fields without re-running Start
+            plankton.chemGain = plkChemGain; plankton.heteroGain = plkHeteroGain; plankton.metMaintCost = plkMetMaintCost;   // live-forward the deep dials
             if (atmo != null) plankton.SetSun(atmo.CurrentSeason, Daylight(atmo.timeOfDay));
             int rows = plankton.Rows, fte = Mathf.Max(1, fieldTickEvery), slice = Mathf.Max(1, rows / fte);
             int z1 = Mathf.Min(rows, _planktonRow + slice);
@@ -2160,7 +2164,7 @@ namespace ProceduralWorld.Life
             // [CAP] per-guild mean intake/metabolism ratio (equilibrium watch; ~1.0 = at K)
             Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
             var pc = PlantCensus();
-            if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2}"); Debug.Log(psb.ToString()); }
+            if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2} chemo {plankton.AverageChemo():F2} hetero {plankton.AverageHetero():F2}"); Debug.Log(psb.ToString()); }
             Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
             if (dc > 0 && rc > 0)
             {
