@@ -879,7 +879,7 @@ MonoBehaviour:
   sites: 10
   driftPerSite: 3
   riftPerSite: 2
-  maxCount: 4500
+  maxCount: 8000
   seed: 20260621
   startEnergy: 6
   reproEnergy: 13
@@ -889,7 +889,8 @@ MonoBehaviour:
   energyCap: 16
   disperseBase: 0.12
   disperseCostPerM: 0.002
-  productivityScale: 15
+  larvalScatter: 0
+  productivityScale: 3
   kBlend: 1
   grazeClaim: []
   snowClaim: []
@@ -897,10 +898,12 @@ MonoBehaviour:
   grazeRate: 15
   grazeImpact: 0.004
   planktonGrowth: 0.4
+  deepGraze: 0.6
   planktonRefuge: 0.1
   plantBands: 3
   snowFromDeath: 0.3
-  snowGrazeRate: 0.5
+  fecalToSnow: 0.15
+  snowGrazeRate: 0.8
   snowImpact: 0.05
   detritusDepth: 130
   detrPerSite: 2
@@ -914,6 +917,7 @@ MonoBehaviour:
   - 0.6
   - 0.12
   - 0.3
+  densityBrake: 0
   carnUpkeep: 0.4
   sizeDefense: 2.5
   crushMargin: 0.15
@@ -936,6 +940,7 @@ MonoBehaviour:
   effBenefit: 0.7
   effUpkeep: 0.12
   effMut: 0.04
+  assimRate: 0.05
   pressDepth: 180
   pressPenalty: 1.5
   driftSpeed: 1.5
@@ -967,6 +972,7 @@ MonoBehaviour:
   binHysteresis: 0.1
   binSampleCap: 512
   logBins: 1
+  logTrophy: 1
   binMarginParts: 2.5
   binMarginBuild: 0.4
   binMarginGait: 0.6
@@ -978,6 +984,10 @@ MonoBehaviour:
   maxAvatars: 55
   pickRadius: 55
   fieldTickEvery: 3
+  creatureTickEvery: 4
+  plkChemGain: 0.5
+  plkHeteroGain: 0
+  plkMetMaintCost: 0.4
   birthRateInterval: 1
   birthSpikeFactor: 3
   birthSpikeFloor: 200
