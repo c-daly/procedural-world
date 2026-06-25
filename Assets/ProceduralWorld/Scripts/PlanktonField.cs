@@ -15,7 +15,10 @@ namespace ProceduralWorld
     // The whole field is throttled by OceanColony.fieldTickEvery (Tick is NOT called every FixedUpdate).
     public class PlanktonField
     {
-        public const int P_Light = 0, P_Structure = 1, P_Tough = 2, P_Toxic = 3, P_Growth = 4, P_Disperse = 5, P_Count = 6;
+        // Metabolism alleles APPENDED at the tail (P_Chemo, P_Hetero) so the existing indices are untouched and
+        // every P_Count-symbolic loop (mutation rng.Next(P_Count), disperse kk<P_Count, StrainEffCopy, PerBand)
+        // auto-covers the new alleles with no extra code. The deep terms stay inert until chemGain/heteroGain>0.
+        public const int P_Light = 0, P_Structure = 1, P_Tough = 2, P_Toxic = 3, P_Growth = 4, P_Disperse = 5, P_Chemo = 6, P_Hetero = 7, P_Count = 8;
 
         readonly int n, b;
         readonly float worldSize, cell, seaY;
@@ -34,7 +37,18 @@ namespace ProceduralWorld
         public float seasonAmp = 0.6f, dielFloor = 0.85f;
         public float mut = 0.04f, disperseSpread = 0.06f;
 
+        // --- evolvable deep-production dials (ALL default behavior-neutral: deep production OFF) ---
+        // chemGain/heteroGain/metMaintCost = 0 -> the chemo/hetero income terms and the maintenance penalty
+        // vanish, so growth collapses to today's photic-only formula (byte-identical). chemFloor/chemMaxFrac
+        // shape the per-band chemo RESOURCE (a depth constant, never biomass-derived). snowRef normalizes the
+        // organic read. fieldDepth extends the band column below the photic zone for the deep bands.
+        public float chemGain = 0f, heteroGain = 0f, metMaintCost = 0f;   // deep production OFF by default
+        public float chemFloor = 0.04f, chemMaxFrac = 0.30f, snowRef = 2f, fieldDepth = 320f;
+        public int photicBands = 3, deepBands = 2;
+
         float seasonFac, diel = 1f;
+        readonly float[] chemFracArr;        // per-band chemo resource fraction (constant; precomputed in ctor)
+        float[] snowColumn;                  // READ-ONLY marine-snow per-column reference (set via SetSnowColumn); never depleted here
 
         public int Bands => b;
         public int Cells => n * n;
@@ -44,7 +58,10 @@ namespace ProceduralWorld
 
         public PlanktonField(float worldSize, int n, int seed, float capScale, float equatorZ, float poleDistance, int bands, float seaY, WorldSampler sampler)
         {
-            this.worldSize = worldSize; this.n = Mathf.Max(8, n); this.b = Mathf.Max(1, bands);
+            this.worldSize = worldSize; this.n = Mathf.Max(8, n);
+            // Band count is now photicBands + deepBands (the `bands` param is kept in the signature for ABI but the
+            // two-segment geometry below owns the count). photicBands=3 reproduces today's 3-band 13/40/67m centers.
+            this.b = Mathf.Max(1, photicBands + deepBands);
             this.seaY = seaY; cell = worldSize / this.n;
             rng = new System.Random(seed);
             int cells = this.n * this.n, cb = cells * this.b;
@@ -52,12 +69,30 @@ namespace ProceduralWorld
             eff = new float[cb * P_Count];
             baseCap = new float[cells]; warmRow = new float[cells]; seasonW = new float[cells]; hemiSign = new float[cells];
             ocean = new bool[cells];
-            bandDepthArr = new float[this.b]; bandLightArr = new float[this.b];
+            bandDepthArr = new float[this.b]; bandLightArr = new float[this.b]; chemFracArr = new float[this.b];
+            float deepSpan = Mathf.Max(1e-3f, fieldDepth - photicDepth);
             for (int band = 0; band < this.b; band++)
             {
-                bandDepthArr[band] = (band + 0.5f) / this.b * photicDepth;       // bands span 0..photicDepth (80m); below that is the dark, plankton-free deep for the chemo/detritus guilds
-                bandLightArr[band] = Mathf.Exp(-bandDepthArr[band] / Mathf.Max(lightK, 1f));   // Beer-Lambert falloff
+                // TWO-SEGMENT depth map: photic bands keep today's exact (band+0.5)/photicBands*photicDepth centers;
+                // deep bands tile photicDepth..fieldDepth (centers ~140/260m at the 3+2 default).
+                if (band < photicBands)
+                    bandDepthArr[band] = (band + 0.5f) / photicBands * photicDepth;
+                else
+                    bandDepthArr[band] = photicDepth + (band - photicBands + 0.5f) / deepBands * deepSpan;
+                bandLightArr[band] = Mathf.Exp(-bandDepthArr[band] / Mathf.Max(lightK, 1f));   // Beer-Lambert falloff (UNCHANGED formula)
+                // chemo RESOURCE per band: ~chemFloor in the photic zone, ramping (smoothstep) to ~chemFloor+chemMaxFrac at the floor.
+                // A pure depth CONSTANT -- never biomass-derived -- so it cannot create a feedback bloom.
+                float ct = Mathf.Clamp01((bandDepthArr[band] - photicDepth) / deepSpan);
+                float ss = ct * ct * (3f - 2f * ct);   // smoothstep01
+                chemFracArr[band] = Mathf.Clamp01(chemFloor + chemMaxFrac * ss);
             }
+            // assert: the first deep band is DARK so deep income is chemo/hetero only, never meaningful photo.
+            // NOTE on the threshold: at the default geometry (band3 center 140m, lightK 28) bandLight = exp(-5) ~ 6.7e-3,
+            // i.e. <1% of the surface and ~7% of the shallowest band -- effectively dark, but NOT below a literal 1e-3.
+            // So the check is RELATIVE (deep < 10% of the shallowest band) to avoid a false warning at spec geometry,
+            // while still catching a misconfiguration that would let real photosynthesis leak into the deep.
+            if (photicBands < this.b && bandLightArr[photicBands] >= 0.1f * bandLightArr[0])
+                Debug.LogWarning($"[PlanktonField] deep band {photicBands} (depth {bandDepthArr[photicBands]:F0}m) is not dark: bandLight={bandLightArr[photicBands]:E2} vs surface {bandLightArr[0]:E2}. Check lightK/photicDepth/fieldDepth.");
             float ox = (float)rng.NextDouble() * 1000f, oz = (float)rng.NextDouble() * 1000f;
             const float halfPi = 1.5707963f; float pd = Mathf.Max(poleDistance, 1f);
             for (int z = 0; z < this.n; z++)
@@ -93,7 +128,16 @@ namespace ProceduralWorld
             eff[o + P_Tough] = 0.04f + 0.04f * (float)rng.NextDouble();
             eff[o + P_Toxic] = 0.04f + 0.04f * (float)rng.NextDouble();
             eff[o + P_Disperse] = 0.2f + 0.3f * (float)rng.NextDouble();
+            // World starts phototroph-dominated: seed the deep metabolism alleles LOW (P_Light stays high above).
+            // Deep strains must be SELECTED later once chemGain/heteroGain are turned on.
+            eff[o + P_Chemo] = eff[o + P_Hetero] = 0.02f + 0.04f * (float)rng.NextDouble();
         }
+
+        // Set the READ-ONLY marine-snow column reference (organic resource for the hetero allele). PlanktonField
+        // NEVER depletes this -- snow is owned by the consumer side; reading it avoids double-counting.
+        public void SetSnowColumn(float[] column) => snowColumn = column;
+        // Organic resource fraction at a column, normalized by snowRef and clamped to [0,1]. 0 when unwired.
+        float OrganicFrac(int ci) => snowColumn != null && ci < snowColumn.Length ? Mathf.Clamp01(snowColumn[ci] / Mathf.Max(1e-4f, snowRef)) : 0f;
 
         public void SetSun(float season, float dielDaylight)
         {
@@ -105,10 +149,48 @@ namespace ProceduralWorld
         public int CellOf(float x, float z) => CellOfXZ(x, z);
         public int BandOf(float depthMeters)
         {
-            float t = Mathf.Clamp01(depthMeters / photicDepth);   // same photic span as bandDepthArr -> band assignment + lookup stay consistent
-            return Mathf.Clamp(Mathf.FloorToInt(t * b), 0, b - 1);
+            // Piecewise inverse of the two-segment forward map (see ctor). Photic zone keeps today's assignment;
+            // below photicDepth maps into the deep bands. Final clamp guards the floor/edges.
+            int band;
+            if (depthMeters < photicDepth)
+                band = Mathf.FloorToInt(Mathf.Clamp01(depthMeters / photicDepth) * photicBands);
+            else
+            {
+                float deepSpan = Mathf.Max(1e-3f, fieldDepth - photicDepth);
+                band = photicBands + Mathf.Clamp(Mathf.FloorToInt((depthMeters - photicDepth) / deepSpan * deepBands), 0, deepBands - 1);
+            }
+            return Mathf.Clamp(band, 0, b - 1);
         }
         int Idx(float x, float z, int band) => CellOfXZ(x, z) * b + Mathf.Clamp(band, 0, b - 1);
+
+        // SINGLE SOURCE OF TRUTH for per-cell-band growth + cap, shared by TickRows (standing) and GrowthAt (flux)
+        // so the two paths can never desync. Generalizes the single light term into an ADDITIVE trait*resource
+        // income (photo + chemo + hetero).
+        //
+        // BYTE-IDENTITY (chemGain=heteroGain=metMaintCost=0):
+        //  * The photo income is kept VERBATIM as today: photoP = light*(1f+lightGain*eff[P_Light]). The chemo/hetero
+        //    terms are 0 (gains 0), so metab == photoP == today's `photo` exactly -- no `0.05f+` floor is introduced.
+        //  * metCost = 1 (metMaintCost 0), so Max(0.05f, costs*metCost) == today's Max(0.05f, costs).
+        //  * resB's chemo/organic contributions are GATED on chemGain>0/heteroGain>0, so at default resB ==
+        //    bandLightArr[band] => capB is bit-identical regardless of whether the snow column is wired.
+        void EvalGrowth(float env0, int band, int ci, int o, out float g, out float capB)
+        {
+            float light  = env0 * bandLightArr[band];
+            float photoP = light * (1f + lightGain * eff[o + P_Light]);       // VERBATIM today's photo term (the "1+" preserved)
+            float chemoP = chemFracArr[band] * chemGain   * eff[o + P_Chemo];  // 0 at default (chemGain=0)
+            float heteroP = OrganicFrac(ci)  * heteroGain * eff[o + P_Hetero]; // 0 at default (heteroGain=0)
+            float metab  = photoP + chemoP + heteroP;                          // == photoP at default
+            float mAlloc = eff[o + P_Light] + eff[o + P_Chemo] + eff[o + P_Hetero];
+            float metCost = 1f - metMaintCost * Mathf.Max(0f, mAlloc - 1f);    // == 1f at default (metMaintCost=0)
+            float costs  = 1f - defenseCost * (eff[o + P_Tough] + eff[o + P_Toxic]) - structureCost * eff[o + P_Structure];   // unchanged
+            g = baseGrowth * (1f + growthGain * eff[o + P_Growth]) * metab * Mathf.Max(0.05f, costs * metCost);
+            // resource ceiling: light always counts; the deep resources only widen the cap when their gain is ON,
+            // so the photic cap stays exactly today's baseCap*bandLight + 0.05*baseCap at default.
+            float resB = bandLightArr[band];
+            if (chemGain   > 0f) resB = Mathf.Max(resB, chemFracArr[band]);
+            if (heteroGain > 0f) resB = Mathf.Max(resB, OrganicFrac(ci));
+            capB = Mathf.Max(1e-3f, baseCap[ci] * resB + 0.05f * baseCap[ci]);
+        }
 
         public int Rows => n;
         public void Tick(float dt) => TickRows(0, n, dt);
@@ -127,11 +209,7 @@ namespace ProceduralWorld
                 for (int band = 0; band < b; band++)
                 {
                     int i = ci * b + band, o = i * P_Count;
-                    float light = env0 * bandLightArr[band];
-                    float photo = light * (1f + lightGain * eff[o + P_Light]);
-                    float costs = 1f - defenseCost * (eff[o + P_Tough] + eff[o + P_Toxic]) - structureCost * eff[o + P_Structure];
-                    float g = baseGrowth * (1f + growthGain * eff[o + P_Growth]) * photo * Mathf.Max(0.05f, costs);
-                    float capB = Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[band] + 0.05f * baseCap[ci]);
+                    EvalGrowth(env0, band, ci, o, out float g, out float capB);   // shared growth/cap (byte-identical at default deep gains)
                     float d = biomass[i];
                     float grow = g * d * (1f - d / capB) * dt + seedRate * capB * dt;
                     float senesce = mortality * d * (d / capB) * dt;
@@ -183,11 +261,7 @@ namespace ProceduralWorld
             float seasonMul = Mathf.Clamp(1f + seasonW[ci] * seasonAmp * seasonFac * hemiSign[ci], 0.1f, 1.6f);
             float env0 = warmRow[ci] * seasonMul * dielF;
             int i = ci * b + band, o = i * P_Count;
-            float light = env0 * bandLightArr[band];
-            float photo = light * (1f + lightGain * eff[o + P_Light]);
-            float costs = 1f - defenseCost * (eff[o + P_Tough] + eff[o + P_Toxic]) - structureCost * eff[o + P_Structure];
-            float g = baseGrowth * (1f + growthGain * eff[o + P_Growth]) * photo * Mathf.Max(0.05f, costs);
-            float capB = Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[band] + 0.05f * baseCap[ci]);
+            EvalGrowth(env0, band, ci, o, out float g, out float capB);   // SAME helper as TickRows -> flux + standing can't desync
             float d = biomass[i];
             return Mathf.Max(0f, g * d * (1f - d / capB));   // seedRate term omitted (recruitment, not grazeable flux)
         }
@@ -222,6 +296,10 @@ namespace ProceduralWorld
         public float AverageStructure() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Structure] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
         public float AverageGrowth()    { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Growth]    * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
         public float AverageDisperse()  { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Disperse]  * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
+
+        // Metabolism-spectrum averages (biomass-weighted), so the photo<->chemo<->hetero radiation is visible in analytics.
+        public float AverageChemo()  { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Chemo]  * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
+        public float AverageHetero() { float s = 0f, w = 0f; for (int i = 0; i < biomass.Length; i++) { s += eff[i * P_Count + P_Hetero] * biomass[i]; w += biomass[i]; } return w > 1e-3f ? s / w : 0f; }
 
         // --- analytics: per-band aggregates (design §5 PlanktonField, §11 H6) ---
         // BandStats carries a biomass-weighted summary for one depth band (ocean cells only, sparse sample).

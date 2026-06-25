@@ -32,6 +32,7 @@ namespace ProceduralWorld.Life
         [Header("Drifters (plankton grazers)")]
         public float photicTarget = 3f;             // metres below the surface the drifters graze
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
+        public float deepGraze = 0.6f;   // weight a F_Detritus microbe-grazer adds to plankton microbivory (eats co-located deep microbes via the photo branch); inert today because deep plankton biomass ~0 until the deep producers are switched on
         public float planktonRefuge = 0.1f;   // a low-density refuge grazers can't reach -> a patch never strips to zero -> no drifter boom-bust, so the surface supports a large STABLE guild
         public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
         public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
@@ -553,6 +554,18 @@ namespace ProceduralWorld.Life
             return _colPlk;
         }
 
+        // Per-column marine-snow standing -- the READ-ONLY organic resource fed to PlanktonField's hetero allele.
+        // Snow grid and plankton grid are both 256, index-aligned (identical GridMath.CellOf params) -> ci matches.
+        // PlanktonField only READS this (never Deplete) so it cannot double-count the snow the consumer side owns.
+        float[] _colSnowRead;
+        float[] ColumnSnow()
+        {
+            int cells = marineSnow.Cells;
+            if (_colSnowRead == null || _colSnowRead.Length != cells) _colSnowRead = new float[cells];
+            for (int ci = 0; ci < cells; ci++) _colSnowRead[ci] = marineSnow.ConcentrationAtCell(ci);
+            return _colSnowRead;
+        }
+
         void FixedUpdate()
         {
             float dt = Time.fixedDeltaTime;
@@ -882,7 +895,11 @@ namespace ProceduralWorld.Life
             int z1 = Mathf.Min(rows, _planktonRow + slice);
             plankton.TickRows(_planktonRow, z1, dt * fte);                 // each row ticked once per fieldTickEvery FixedUpdates -> same rate, no spike
             _planktonRow = (z1 >= rows) ? 0 : z1;
-            if (_planktonRow == 0 && marineSnow != null) marineSnow.Tick(dt * fte, ColumnSnowSource(), ColumnPlanktonStanding(), snowYield, lagTau, snowLagBlend);   // snow updates once per full grid sweep
+            if (_planktonRow == 0 && marineSnow != null)
+            {
+                marineSnow.Tick(dt * fte, ColumnSnowSource(), ColumnPlanktonStanding(), snowYield, lagTau, snowLagBlend);   // snow updates once per full grid sweep
+                plankton.SetSnowColumn(ColumnSnow());   // READ-ONLY organic resource for the hetero allele (inert until heteroGain>0)
+            }
             if (ventMat != null) ventMat.Tick(dt);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
@@ -926,7 +943,8 @@ namespace ProceduralWorld.Life
                     float herb = 1f - c.carnivory * c.carnivory;
                     float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // same formula as PASS 2 feedArea
                     float w = feedArea * herb;
-                    if (c.eff[F_Photo] > 0.01f)    grazeClaim[cell] += c.eff[F_Photo] * w;
+                    float micro = Microbivory(c);   // SAME expression as the feed pass -> claim + intake share can't drift
+                    if (micro > 0.01f)             grazeClaim[cell] += micro * w;
                     if (c.eff[F_Detritus] > 0.01f) snowClaim[cell]  += c.eff[F_Detritus] * w;
                 }
             }
@@ -952,28 +970,33 @@ namespace ProceduralWorld.Life
 
                 float fe = 1f + effBenefit * c.eff[F_Feed] + forageSense * cPerc;   // general feeding efficiency + FORAGE-BY-SENSE: sight/smell (cPerc) find + exploit richer food patches, so senses pay off for everyone who eats -- the base that bootstraps the whole sensory arms race
                 float herb = 1f - c.carnivory * c.carnivory;  // sub-linear: low carnivory barely cuts grazing; full carnivore still forfeits it
-                float photo = c.eff[F_Photo], chemo = c.eff[F_Chemo];
+                float chemo = c.eff[F_Chemo];
+                float micro = Microbivory(c);   // plankton-grazing weight: F_Photo + deepGraze*F_Detritus (deep guild eats co-located microbes via THIS branch); == feed/claim pass expression
                 float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // feeding scales with MOUTH gape, not skin -> no mouth, no food
 
-                // PHOTOSYNTHETIC base -- graze the sunlit plankton, gated by how phototrophic you are
-                if (photo > 0.01f)
+                // PLANKTON-GRAZING base -- graze the plankton band at your depth, gated by microbivory (photo + deep).
+                // Surface phototrophs graze the sunlit bloom (micro~F_Photo); a deep F_Detritus grazer eats emergent
+                // deep microbes through the SAME path (no new branch). Inert in the deep today (deep density ~0).
+                if (micro > 0.01f)
                 {
                     int pband = plankton.BandOf(seaY - c.pos.y);   // graze the plankton band nearest your depth
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z, pband);
                     float grazeable = Mathf.Max(0f, dens - planktonRefuge);   // can't graze below the refuge -> plankton always recovers -> no crash
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                plankton.ToughAt(c.pos.x, c.pos.z, pband), plankton.ToxicAt(c.pos.x, c.pos.z, pband));
-                    float stockGain = grazeRate * grazeable * palat * photo * fe * feedArea * herb * cDt;
+                    float stockGain = grazeRate * grazeable * palat * micro * fe * feedArea * herb * cDt;
                     // FLUX path: split grazeable stock ~1/N; lone grazer -> share~1 (founder floor via max(claim,w))
                     int pcell = plankton.CellOf(c.pos.x, c.pos.z);
-                    float pw = photo * feedArea * herb;
+                    float pw = micro * feedArea * herb;
                     float pshare = pw / Mathf.Max(grazeClaim != null ? grazeClaim[pcell] : pw, pw);
                     float fluxGain = grazeRate * productivityScale * grazeable * pshare * palat * fe * cDt;
                     float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += photoIntake;
                     c.intakeThisTick += photoIntake;
-                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, photoIntake * fecalToSnow);   // fecal pump: egest a lossy share of assimilated plankton as snow into this column -> sinks to the deep detritivores
-                    float stockDep = grazeImpact * grazeable * palat * photo * feedArea * herb * cDt;
+                    // fecal pump scaled by the PHOTIC share so a pure surface phototroph egests as before, but a deep
+                    // microbe-grazer (F_Detritus-driven micro) mints ~0 fresh snow -> no sun-independent snow runaway.
+                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, photoIntake * fecalToSnow * (c.eff[F_Photo] / Mathf.Max(1e-4f, micro)));   // fecal pump: egest a lossy share of assimilated plankton as snow into this column -> sinks to the deep detritivores
+                    float stockDep = grazeImpact * grazeable * palat * micro * feedArea * herb * cDt;
                     float fluxDep  = grazeImpact * grazeable * pshare * palat * cDt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
@@ -1166,6 +1189,13 @@ namespace ProceduralWorld.Life
         }
 
         float SnowAt(float x, float z) => marineSnow != null ? marineSnow.ConcentrationAt(x, z) : 0f;
+
+        // Microbivory weight: how strongly a creature grazes co-located PLANKTON (microbes) via the photo branch.
+        // A surface phototroph grazes by F_Photo as today; a deep F_Detritus microbe-grazer additionally eats the
+        // emergent deep microbes (deepGraze*F_Detritus). SINGLE definition so the claim pass and the feed pass can
+        // never drift. At default this is ~F_Photo for surface herbivores; deep contribution is inert until deep
+        // plankton biomass exists (deep producers off today -> deep density ~0 -> the extra term yields ~0).
+        float Microbivory(Ent c) => c.eff[F_Photo] + deepGraze * c.eff[F_Detritus];
 
         // A corpse sinks as marine snow. Surface/vent corpses are the legitimate biological pump into the deep
         // (external input -- doesn't scale with detritivore numbers). A detritivore's OWN corpse recycles only
@@ -2034,7 +2064,7 @@ namespace ProceduralWorld.Life
             double rESum = 0, rMSum = 0, rPrSum = 0, rPrsSum = 0;
             double rPhoSum = 0, rChmSum = 0, rDenSum = 0;
             double rIntakeSum = 0, rBurnSum = 0, rCarnSum = 0;
-            double snIntakeSum = 0, snBurnSum = 0;
+            double snIntakeSum = 0, snBurnSum = 0, snPlkSum = 0;   // snPlkSum: plankton density under S-guild creatures -> shows whether the deep guild is eating emergent deep microbes
             double popInvSum = 0, popCarnSum = 0, popSnsSum = 0;
             float popCarnMax = 0f;
             var occ = new HashSet<int>();
@@ -2087,6 +2117,7 @@ namespace ProceduralWorld.Life
                     sn.Add(c);
                     snIntakeSum += c.intakeThisTick;
                     snBurnSum   += c.burnThisTick;
+                    snPlkSum    += plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y));   // plankton at the S creature's band -> deep-microbe grazing visibility
                 }
             }
 
@@ -2120,11 +2151,12 @@ namespace ProceduralWorld.Life
             float dRatio  = dc > 0 ? (float)(dIntakeSum / Mathf.Max((float)dBurnSum, 1e-4f)) : 0f;
             float rRatio  = rc > 0 ? (float)(rIntakeSum / Mathf.Max((float)rBurnSum, 1e-4f)) : 0f;
             float snRatio = sn.Count > 0 ? (float)(snIntakeSum / Mathf.Max((float)snBurnSum, 1e-4f)) : 0f;
+            float snPlk   = sn.Count > 0 ? (float)(snPlkSum / sn.Count) : 0f;   // mean plankton density under S creatures
 
             float vb = ventMat != null ? ventMat.AvgBiomass() : 0f, vt = ventMat != null ? ventMat.AvgTough() : 0f, vx = ventMat != null ? ventMat.AvgToxic() : 0f;
             string ds = dc > 0 ? $"D {dc,3} e{dEnergy,4:F1} m{dMass:F2} p{dParts:F1}" : "D   0 (extinct)";
             string rs = rc > 0 ? $"R {rc,3} e{rEnergy,4:F1} m{rMass:F2} p{rParts:F1}" : "R   0 (extinct)";
-            Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
+            Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} Splk {snPlk:F2} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             // [CAP] per-guild mean intake/metabolism ratio (equilibrium watch; ~1.0 = at K)
             Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
             var pc = PlantCensus();
