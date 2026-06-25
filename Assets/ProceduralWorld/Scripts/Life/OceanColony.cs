@@ -23,6 +23,11 @@ namespace ProceduralWorld.Life
         public float startEnergy = 6f, reproEnergy = 13f;
         public float carryingCap = 3000f;   // density-dependent reproduction brake: reproduction chance falls to 0 as pop -> carryingCap, so births can't run to maxCount no matter how weak/escaped predation is (route-independent fix for the population explosion). maxCount stays the hard safety ceiling.
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
+        // larvalScatter: fraction of offspring that broadcast-scatter to a RANDOM vent column at a RANDOM depth (sampling
+        // ANY niche) instead of their trophy zone. Makes the spatially-isolated vent niche reachable for live-crossing
+        // (most scattered larvae die in the wrong zone; a seed-carrier that lands where a new food is abundant survives
+        // and its line assimilates onto it). 0 = byte-identical (off). Live regime ~0.02-0.06.
+        public float larvalScatter = 0f;
 
         [Header("Carrying capacity (shared-flux)")]
         public float productivityScale = 1f;          // fps/population knob: linearly scales emergent yields
@@ -55,7 +60,8 @@ namespace ProceduralWorld.Life
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
         public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
         public float ventGrazeRate = 60f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent yield high enough that a vent feeds a small COLONY (the share-split keeps total depletion constant regardless of grazer count, so no boom-bust)
-        public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f;   // efficiency payoff per point, upkeep per point, mutation
+        public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f, assimRate = 0f;   // efficiency payoff per point, upkeep per point, mutation
+        // assimRate: per-birth Baldwin pull of the child's trophy alleles toward the parent's realized diet (c.inSrc). 0 = byte-identical pure jitter. Live regime 0.05-0.15, hard ceiling 0.25.
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
         public float driftSpeed = 1.5f;             // far-field kinematic speed (m/s) until physics refines it
         public float currentSpeed = 1.5f;           // how fast the surface wind current carries a drifting near-field body
@@ -98,6 +104,7 @@ namespace ProceduralWorld.Life
         public float binHysteresis = 0.10f;     // deadband on a quantile crossing, RELATIVE to the cut spacing (anti-flicker, modeled on LOD 1.15x at line 238)
         public int   binSampleCap  = 512;       // cap the per-recompute sample (cheap sort), like PlantCensus's cells/512
         public bool  logBins       = true;      // [BINS] occupancy diagnostic each census tick (Phase-5 verify; gate off later)
+        public bool  logTrophy     = true;      // [TROPHY] realized-diet + trait-vs-diet gap + parent->child transition matrix (trophic-mobility watch)
         public static float binHysteresisStatic = 0.10f;   // static mirror so Narrative.PlanCode (pure static) can read it without an instance handle
         // Leg C sticky bins: absolute per-axis re-bin margins (child re-bins only if it crosses a cut by this amount)
         public float binMarginParts = 16f;      // Frame axis: min absolute distance past cut to re-bin
@@ -140,6 +147,27 @@ namespace ProceduralWorld.Life
         // Leg B state: running accumulators reset each Log() tick; refreshed means + niche optima
         float meanRawFit = 1f;          // population mean of raw_i (Gaussian fitness); initialized 1 so formFit=1 before first refresh
         int[] nichePop;                 // count per trophy guild (size 3: photo/chemo/detritus)
+        // OBSERVATION-ONLY (byte-neutral): parent->child trophy transition counts this 8s window. [row=parent c.troph,
+        // col=child ct]. Diagonal = inherited trophy; off-diagonal = a lineage switching food type (trophic mobility).
+        // Incremented once per birth in Reproduce (no new TrophyOf call); zeroed after the [TROPHY] emit each window.
+        readonly int[,] trophTrans = new int[3, 3];
+
+        // --- MOBILITY snapshot (read by AnalyticsScreen MOBILITY tab; pure copy, byte-neutral to sim) ---
+        public struct TrophyStats
+        {
+            public int dietPhoto, dietChemo, dietSnow;     // realized-diet guild counts (who actually eats what this window)
+            public int traitPhoto, traitChemo, traitSnow;  // trait/tribe guild counts (genetic trophy; "born as")
+            public int inTransit;                          // creatures whose realized diet-guild != their trait trophy
+            public float mixPhoto, mixDeep, mixChemo, mixSnow, mixHunt;  // population intake-fraction by source (sums to ~1)
+            // purity = 1 - meanMix where meanMix is the per-creature mean Herfindahl mixotrophy index
+            // (meanMix = 0 → pure specialists; higher → broader diets).  purity 1.0 = pure specialists; lower = generalists.
+            public float purity;
+            public int[] trans;   // length 9, row-major 3×3 parent-trophy -> child-trophy (0=photo,1=chemo,2=detritus); alloc once
+            public int switches;  // off-diagonal sum this window (= lineage crossings)
+            public int births;    // denominator = sum of all trans[] entries (total births recorded in trophTrans this window)
+        }
+        /// <summary>Latest [TROPHY] window snapshot; updated each census pass. Read by AnalyticsScreen MOBILITY tab.</summary>
+        public TrophyStats Trophy;
         // T_niche[troph*2 + carnBand, component]: morphospace optimum per (trophy, carn/herb) x 4-component FormVec
         // Exogenous anchors (fix H1): photic=broad/low-fineness, vent=compact/dense, detritus=slender/mid, hunter=streamlined
         float[,] T_niche;              // [6 niches, 4 components]: niche optima in FormVec space
@@ -153,12 +181,27 @@ namespace ProceduralWorld.Life
         // F_Sense doubles as VISION (light-gated). The dark modalities: F_Smell (chemo, dark-ok, long), F_Lateral
         // (mechano, short omni), F_Electro (very short, pinpoint). Perception() = the best your conditions allow.
 
+        // OBSERVATION-ONLY (byte-neutral): the food-source set for realized-diet instrumentation. EXTENSIBLE --
+        // adding a future niche (e.g. land) is +1 enum value + SrcCount bump + 1 accumulate line at its intake site;
+        // the census mix readout + diet-guild classification iterate by SrcCount and auto-cover it. Hunt is tracked
+        // for the diet mix but is NOT a trophy niche (the diet-guild argmax is over {Photo+DeepMicrobe, Chemo, Snow}).
+        enum Src { Photo = 0, Chemo = 1, Snow = 2, DeepMicrobe = 3, Hunt = 4 }
+        const int SrcCount = 5;
+        // Maps each realized-diet Src to the trophy trait it should assimilate toward. The single land-extension seam:
+        // a new niche = +1 Src enum value, +1 SrcCount, +1 intake-accumulate line at its feeding site, +1 entry here.
+        // DeepMicrobe -> F_Photo to MATCH the diet-guild census (photoDiet = inSrc[Photo]+inSrc[DeepMicrobe]);
+        // Snow -> F_Detritus; Hunt -> -1 (carnivory is a separate axis, excluded from trophy assimilation).
+        static readonly int[] SrcToTrophyTrait = { F_Photo, F_Chemo, F_Detritus, F_Photo, -1 };
+
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
         {
             public int id; public Vector3 pos; public float speed; public float energy; public float mass;
             public BodyGenome genome; public bool vent; public int ventIdx; public float prox; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
             public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
+            // OBSERVATION-ONLY (byte-neutral): per-source intake this tick, indexed by Src. Allocated lazily in
+            // ResetEnt and zeroed each tick alongside intakeThisTick. ~SrcCount*4B/Ent; never read by selection.
+            public float[] inSrc;
             public int births;   // analytics counter: how many offspring this individual has produced (never read by selection)
             // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
             public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
@@ -188,6 +231,7 @@ namespace ProceduralWorld.Life
         VentMat ventMat;                   // the chemosynthetic producer rifters graze, one mat per vent
         float[] sumProx;
         float logTimer;
+        float[] _dietPull;   // reusable scratch for the assimilation aggregate (no per-birth GC)
 
         [Header("Near-field (LOD)")]
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
@@ -337,6 +381,7 @@ namespace ProceduralWorld.Life
             e.speed = Mathf.Lerp(rawSpeed, Mathf.Clamp(rawSpeed, speedFloor, speedCeil), swimGain01); // clamp RAMPS in; at swimGain=0 e.speed == rawSpeed UNCLAMPED
             e.intakeThisTick = 0f;
             e.burnThisTick   = 0f;
+            if (e.inSrc == null) e.inSrc = new float[SrcCount]; else System.Array.Clear(e.inSrc, 0, e.inSrc.Length);   // OBSERVATION-ONLY: lazy-alloc + zero per-source intake (reused across pooling)
             e.births         = 0;   // G7: analytics counter reset on pooled reuse so reused Ent starts clean
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
         }
@@ -396,6 +441,14 @@ namespace ProceduralWorld.Life
             float[] e = effPool.Count > 0 ? effPool.Pop() : new float[F_Count];
             for (int i = 0; i < src.Length; i++) e[i] = Mathf.Max(0f, src[i] + Rand(effMut));
             return e;
+        }
+
+        // One trophy allele's Baldwin pull: relax ce[j] toward (realized diet share qj * lineage trophy scale baseMag).
+        // Exponential relaxation with assimRate in (0,1) is a contraction (no overshoot); ADD so the MutateEff jitter survives.
+        static void AssimSlot(float[] ce, int j, float qj, float baseMag, float assimRate)
+        {
+            float target = qj * baseMag;
+            ce[j] = Mathf.Max(0f, ce[j] + assimRate * (target - ce[j]));
         }
 
         // Surface daylight 0..1 from the time-of-day clock (noon=1, night=0). timeOfDay: 0 midnight, .25 sunrise, .5 noon.
@@ -971,6 +1024,7 @@ namespace ProceduralWorld.Life
                 float cPerc = Perception(c);
                 float cAcuity = c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + cPerc + electroKill * c.eff[F_Electro]);   // carnivory^2 + LIGHT-GATED huntBase floor (matches predPressure): the innate hunt fails in the dark, so the deep is a prey refuge; smell/electro still hunt there
                 c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
+                if (c.inSrc != null) System.Array.Clear(c.inSrc, 0, c.inSrc.Length);   // OBSERVATION-ONLY: reset per-source intake (realized-diet instrumentation; byte-neutral)
 
                 float fe = 1f + effBenefit * c.eff[F_Feed] + forageSense * cPerc;   // general feeding efficiency + FORAGE-BY-SENSE: sight/smell (cPerc) find + exploit richer food patches, so senses pay off for everyone who eats -- the base that bootstraps the whole sensory arms race
                 float herb = 1f - c.carnivory * c.carnivory;  // sub-linear: low carnivory barely cuts grazing; full carnivore still forfeits it
@@ -997,6 +1051,11 @@ namespace ProceduralWorld.Life
                     float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += photoIntake;
                     c.intakeThisTick += photoIntake;
+                    // OBSERVATION-ONLY (byte-neutral): split photoIntake into surface-plankton vs deep-microbe by the
+                    // same photic share the fecal pump uses (c.eff[F_Photo]/micro). micro is in scope (declared above).
+                    float surfShare = c.eff[F_Photo] / Mathf.Max(1e-4f, micro);
+                    c.inSrc[(int)Src.Photo]       += photoIntake * surfShare;
+                    c.inSrc[(int)Src.DeepMicrobe] += photoIntake * (1f - surfShare);
                     // fecal pump scaled by the PHOTIC share so a pure surface phototroph egests as before, but a deep
                     // microbe-grazer (F_Detritus-driven micro) mints ~0 fresh snow -> no sun-independent snow runaway.
                     if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, photoIntake * fecalToSnow * (c.eff[F_Photo] / Mathf.Max(1e-4f, micro)));   // fecal pump: egest a lossy share of assimilated plankton as snow into this column -> sinks to the deep detritivores
@@ -1016,6 +1075,7 @@ namespace ProceduralWorld.Life
                     float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * cDt;
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
+                    c.inSrc[(int)Src.Chemo] += chemoIntake;   // OBSERVATION-ONLY (byte-neutral)
                     if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, chemoIntake * fecalToSnow);   // fecal pump: rifters egest near their vent column too
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * cDt);
                 }
@@ -1036,6 +1096,7 @@ namespace ProceduralWorld.Life
                     float snowIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
                     c.energy += snowIntake;
                     c.intakeThisTick += snowIntake;
+                    c.inSrc[(int)Src.Snow] += snowIntake;   // OBSERVATION-ONLY (byte-neutral)
                     float stockDep = snowImpact * snow * gate * detr * feedArea * herb * cDt;
                     float fluxDep  = snowImpact * snow * gate * sshare * cDt;
                     marineSnow.Deplete(c.pos.x, c.pos.z, Mathf.Lerp(stockDep, fluxDep, kBlend));
@@ -1049,6 +1110,7 @@ namespace ProceduralWorld.Life
                     float bite = huntStr * predGain * (avail / (avail + 4f)) * cDt;    // saturating in local prey density
                     c.energy += bite;
                     c.intakeThisTick += bite;
+                    c.inSrc[(int)Src.Hunt] += bite;   // OBSERVATION-ONLY (byte-neutral)
                     preyMass[cCell] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
                 }
 
@@ -1306,15 +1368,52 @@ namespace ProceduralWorld.Life
             bornSince++; bornTotal++;
             var child = c.genome.Mutate(rng, mutationRate);
             float[] ce = MutateEff(c.eff);   // the child's efficiency profile, mutated
+            // Baldwin / genetic assimilation: bias the child's trophy alleles toward the PARENT'S realized diet
+            // (c.inSrc, what it actually ate locally), ON TOP of the random MutateEff jitter above. assimRate=0 -> no-op.
+            if (assimRate > 0f)
+            {
+                if (_dietPull == null) _dietPull = new float[F_Count];
+                System.Array.Clear(_dietPull, 0, _dietPull.Length);
+                float tot = 0f;
+                for (int k = 0; k < SrcCount; k++)
+                {
+                    int tt = SrcToTrophyTrait[k]; if (tt < 0) continue;        // Hunt excluded
+                    float v = (c.inSrc != null) ? c.inSrc[k] : 0f;
+                    _dietPull[tt] += v; tot += v;                              // co-mapped sources sum (Photo+DeepMicrobe -> F_Photo)
+                }
+                if (tot > 1e-4f)                                              // a parent that ate nothing gives no signal -> pure jitter
+                {
+                    float invTot = 1f / tot;
+                    float baseMag = Mathf.Max(c.eff[F_Photo], Mathf.Max(c.eff[F_Chemo], c.eff[F_Detritus]));
+                    AssimSlot(ce, F_Photo,    _dietPull[F_Photo]    * invTot, baseMag, assimRate);
+                    AssimSlot(ce, F_Chemo,    _dietPull[F_Chemo]    * invTot, baseMag, assimRate);
+                    AssimSlot(ce, F_Detritus, _dietPull[F_Detritus] * invTot, baseMag, assimRate);
+                }
+            }
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
             int ct = TraitSchema.TrophyOf(ce);   // the CHILD's evolved energy base decides where it belongs
+            trophTrans[c.troph, ct]++;   // OBSERVATION-ONLY (byte-neutral): parent->child trophy transition (both already computed; no new TrophyOf)
             if (ct == 1) bornChemoI++; else if (ct == 2) bornDetrI++; else bornPhotoI++;   // birth-rate watch, by child trophy
             bool chemo = ct == 1;   // a chemotroph belongs at a vent (deep); used for the vent-seeking flag
             float pressure = chemo
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.1f : 0f)   // crowded vent -> pioneer leaves to colonize another
                 : (1f - plankton.DensityAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y)) / plankton.CapAt(c.pos.x, c.pos.z, plankton.BandOf(seaY - c.pos.y))) * 0.2f;   // grazed-out water -> pioneer leaves
             int nvCount = (food != null) ? food.Vents.Count : 0;
-            if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
+            if (nvCount > 0 && larvalScatter > 0f && rng.NextDouble() < larvalScatter)
+            {
+                // LARVAL SCATTER (broadcast-spawn mixing): a wide-dispersing larva lands at a RANDOM vent column at a
+                // RANDOM depth, regardless of its trophy, sampling whatever niche lives there -- photic plankton up high,
+                // marine snow in the mid-water, vent chemo at the mouth. Most die in the wrong zone (the scatter cost),
+                // but a seed-carrier (random off-trait allele) that lands where a NEW food is locally abundant eats it,
+                // survives, and its line assimilates onto it (Baldwin). This is what makes the spatially isolated vent
+                // niche reachable -- directed dispersal alone quarantines each guild at its own depth.
+                Vector3 vsite = food.Vents[rng.Next(nvCount)];
+                float sdy = Mathf.Lerp(seaY - photicTarget, vsite.y + 4f, (float)rng.NextDouble());
+                float scatterE = c.energy - Vector3.Distance(c.pos, new Vector3(vsite.x, sdy, vsite.z)) * disperseCostPerM;
+                if (scatterE > 0.5f) Add(child, new Vector3(vsite.x + Rand(12f), sdy, vsite.z + Rand(12f)), scatterE, chemo, ce, c.gen + 1, cv, c.plan);
+                // else: the larva starved crossing open water (the scatter cost)
+            }
+            else if (nvCount > 0 && rng.NextDouble() < disperseBase + pressure)
             {
                 Vector3 dest = NearbyVent(c.pos);
                 float arriveE = c.energy - Vector3.Distance(c.pos, dest) * disperseCostPerM;   // burned crossing the food-less deep
@@ -2072,6 +2171,14 @@ namespace ProceduralWorld.Life
             double popInvSum = 0, popCarnSum = 0, popSnsSum = 0;
             float popCarnMax = 0f;
             var occ = new HashSet<int>();
+            // OBSERVATION-ONLY (byte-neutral) [TROPHY] accumulators: realized-diet guild counts, trait-trophy guild
+            // counts, trait-vs-diet gap, per-source intake sums (mix fractions), and a mean mixotrophy index over
+            // creatures that ate this tick. All read-only over the pop; never feed selection.
+            int dietPhoto = 0, dietChemo = 0, dietSnow = 0;   // realized-diet guild (argmax over {Photo+DeepMicrobe, Chemo, Snow})
+            int traitPhoto = 0, traitChemo = 0, traitSnow = 0;   // trait-trophy guild (by c.troph) -- the "original tribe"
+            int dietGap = 0;   // creatures whose realized diet-guild != their trait trophy ("in transit")
+            var srcSum = new double[SrcCount];   // per-source intake summed across pop -> mix fractions
+            double mixSum = 0; int mixCount = 0;   // mean mixotrophy index over creatures with intake this tick
 
             for (int i = 0; i < pop.Count; i++)
             {
@@ -2082,6 +2189,40 @@ namespace ProceduralWorld.Life
                 popCarnSum += c.carnivory;
                 popSnsSum  += c.eff[F_Sense];
                 if (c.carnivory > popCarnMax) popCarnMax = c.carnivory;
+
+                // OBSERVATION-ONLY (byte-neutral) [TROPHY]: classify realized diet + accumulate the mix.
+                {
+                    // trait-trophy guild ("original tribe") by cached c.troph
+                    if (c.troph == 1) traitChemo++; else if (c.troph == 2) traitSnow++; else traitPhoto++;
+
+                    float[] s = c.inSrc;
+                    float tot = 0f;
+                    if (s != null) for (int k = 0; k < SrcCount; k++) { srcSum[k] += s[k]; tot += s[k]; }
+
+                    // realized diet-guild = argmax over the THREE trophy niches: photo-diet (Photo+DeepMicrobe,
+                    // since deep-microbe grazing is eaten via the photo branch), vent (Chemo), snow (Snow).
+                    // Hunt is excluded from the guild argmax (it's predation, not a trophy niche). Fall back to
+                    // the trait trophy when the creature ate nothing this tick (amortized ticking -> many ~0).
+                    int dietGuild;
+                    if (s != null && tot > 1e-4f)
+                    {
+                        float photoDiet = s[(int)Src.Photo] + s[(int)Src.DeepMicrobe];
+                        float ventDiet  = s[(int)Src.Chemo];
+                        float snowDiet  = s[(int)Src.Snow];
+                        if (ventDiet >= photoDiet && ventDiet >= snowDiet) dietGuild = 1;
+                        else if (snowDiet >= photoDiet && snowDiet >= ventDiet) dietGuild = 2;
+                        else dietGuild = 0;
+
+                        // mixotrophy index = 1 - sum(p_i^2) over ALL sources (0 = pure specialist; higher = broader)
+                        float herf = 0f;
+                        for (int k = 0; k < SrcCount; k++) { float p = s[k] / tot; herf += p * p; }
+                        mixSum += (1f - herf); mixCount++;
+                    }
+                    else dietGuild = c.troph;   // ate nothing this tick -> classify by trait trophy
+
+                    if (dietGuild == 1) dietChemo++; else if (dietGuild == 2) dietSnow++; else dietPhoto++;
+                    if (dietGuild != c.troph) dietGap++;   // lineage "in transit": realized diet != trait trophy
+                }
 
                 if (t == 0)
                 {
@@ -2163,6 +2304,40 @@ namespace ProceduralWorld.Life
             Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} Splk {snPlk:F2} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             // [CAP] per-guild mean intake/metabolism ratio (equilibrium watch; ~1.0 = at K)
             Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
+            // [TROPHY] OBSERVATION-ONLY: realized diet vs trait tribe, in-transit gap, diet mix, mixotrophy index, and
+            // the parent->child trophy transition matrix (off-diagonal = trophic mobility -- the headline signal).
+            if (logTrophy)
+            {
+                double srcTot = 0; for (int k = 0; k < SrcCount; k++) srcTot += srcSum[k];
+                double sd = srcTot > 1e-4 ? srcTot : 1.0;   // guard div0 for the mix fractions
+                float fPho = (float)(srcSum[(int)Src.Photo]       / sd);
+                float fDeep= (float)(srcSum[(int)Src.DeepMicrobe] / sd);
+                float fChm = (float)(srcSum[(int)Src.Chemo]       / sd);
+                float fSno = (float)(srcSum[(int)Src.Snow]        / sd);
+                float fHnt = (float)(srcSum[(int)Src.Hunt]        / sd);
+                float meanMix = mixCount > 0 ? (float)(mixSum / mixCount) : 0f;
+                int t00 = trophTrans[0,0], t01 = trophTrans[0,1], t02 = trophTrans[0,2];
+                int t10 = trophTrans[1,0], t11 = trophTrans[1,1], t12 = trophTrans[1,2];
+                int t20 = trophTrans[2,0], t21 = trophTrans[2,1], t22 = trophTrans[2,2];
+                int births = t00+t01+t02+t10+t11+t12+t20+t21+t22;
+                int offDiag = t01+t02+t10+t12+t20+t21;
+                float offPct = births > 0 ? offDiag * 100f / births : 0f;
+                // --- MOBILITY snapshot copy (OBSERVATION-ONLY, byte-neutral): populate Trophy BEFORE the log and BEFORE Array.Clear ---
+                if (Trophy.trans == null) Trophy.trans = new int[9];   // alloc once; reused every window
+                Trophy.dietPhoto = dietPhoto; Trophy.dietChemo = dietChemo; Trophy.dietSnow = dietSnow;
+                Trophy.traitPhoto = traitPhoto; Trophy.traitChemo = traitChemo; Trophy.traitSnow = traitSnow;
+                Trophy.inTransit = dietGap;
+                Trophy.mixPhoto = fPho; Trophy.mixDeep = fDeep; Trophy.mixChemo = fChm; Trophy.mixSnow = fSno; Trophy.mixHunt = fHnt;
+                Trophy.purity = 1f - meanMix;   // 1.0 = pure specialists; lower = broader diets (meanMix is Herfindahl mixotrophy index)
+                Trophy.trans[0] = t00; Trophy.trans[1] = t01; Trophy.trans[2] = t02;
+                Trophy.trans[3] = t10; Trophy.trans[4] = t11; Trophy.trans[5] = t12;
+                Trophy.trans[6] = t20; Trophy.trans[7] = t21; Trophy.trans[8] = t22;
+                Trophy.switches = offDiag;
+                Trophy.births = births;   // denominator = sum of all trophTrans entries this window
+                // --- end snapshot ---
+                Debug.Log($"[TROPHY] diet D{dietPhoto} R{dietChemo} S{dietSnow} (trait D{traitPhoto} R{traitChemo} S{traitSnow}) inTransit {dietGap} | mix photo{fPho:F2} deep{fDeep:F2} vent{fChm:F2} snow{fSno:F2} hunt{fHnt:F2} | mixIdx {meanMix:F2} | trans P->[p{t00} c{t01} d{t02}] C->[p{t10} c{t11} d{t12}] D->[p{t20} c{t21} d{t22}] | switches {offDiag} ({offPct:F0}% of births)");
+                System.Array.Clear(trophTrans, 0, trophTrans.Length);   // per-8s-window: reset the transition matrix
+            }
             var pc = PlantCensus();
             if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2} chemo {plankton.AverageChemo():F2} hetero {plankton.AverageHetero():F2}"); Debug.Log(psb.ToString()); }
             Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
