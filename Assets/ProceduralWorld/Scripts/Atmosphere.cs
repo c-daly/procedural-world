@@ -38,6 +38,7 @@ namespace ProceduralWorld
         Material skybox;
         float targetCloud, targetRain, weatherTimer, weatherRng = 0.123f;
         float worldTimeDays;
+        float startTimeOfDay = 0.30f;   // the scene-configured initial day-phase, captured in Awake before FixedUpdate advances it; AnchorClock() restores it
         public float WorldDays => worldTimeDays;   // for HUD / stats
         public Vector2 Wind => windWorld;
         Vector2 windWorld;
@@ -51,6 +52,10 @@ namespace ProceduralWorld
         public float diurnalSwing = 0.12f;   // day/night felt-temperature swing
         public float weatherChill = 0.09f;   // cooling from rain (cloud cools a fraction of this)
         int activeFires;
+
+        // Capture the configured start phase before the first FixedUpdate advances the clock (Awake runs
+        // before any FixedUpdate), so AnchorClock() can restore the canonical seed-relative phase.
+        void Awake() => startTimeOfDay = timeOfDay;
 
         void Start()
         {
@@ -211,6 +216,18 @@ namespace ProceduralWorld
             if (autoAdvance) timeOfDay = Mathf.Repeat(timeOfDay + dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f), 1f);
             worldTimeDays += dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f);
             CurrentSeason = Mathf.Repeat(worldTimeDays / Mathf.Max(yearLengthDays, 0.01f), 1f);
+        }
+
+        /// <summary>Determinism: re-anchor the day/season clock to its canonical configured start. The
+        /// simulation calls this the instant its colony seeds, so the sun forcing it reads
+        /// (timeOfDay/CurrentSeason via plankton.SetSun) is SEED-RELATIVE — independent of the wall-clock-
+        /// variable number of ticks the async field build took before seeding. Visual-only (sun/sky) state
+        /// is untouched; it re-derives from the clock next Update().</summary>
+        public void AnchorClock()
+        {
+            timeOfDay = startTimeOfDay;
+            worldTimeDays = 0f;
+            CurrentSeason = 0f;
         }
 
         /// <summary>Testing: jump the weather clock to a given day so a chosen front is overhead.</summary>

@@ -379,6 +379,12 @@ namespace ProceduralWorld.Life
 
         void SeedColony()
         {
+            // Determinism: anchor the day/season clock to its canonical start the instant the colony comes
+            // alive, so the sun forcing the sim reads (atmo.timeOfDay/CurrentSeason -> plankton.SetSun) is
+            // SEED-RELATIVE -- independent of the wall-clock-variable number of ticks the async currents/vents
+            // build took before this gate fired. Without this, the photo tribe is born into a slightly
+            // different sun phase each run (the chemo tribe, sun-independent, stays byte-identical).
+            if (atmo != null) atmo.AnchorClock();
             int nv = (food != null) ? food.Vents.Count : 0;
             sumProx = new float[Mathf.Max(1, nv)];
             ventMat = new VentMat(Mathf.Max(1, nv), matCap, seed + 11) { growth = matGrowth };
