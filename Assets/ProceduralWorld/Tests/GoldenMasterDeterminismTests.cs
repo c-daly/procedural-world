@@ -31,10 +31,19 @@ namespace ProceduralWorld.Life.Tests
         {
             Time.fixedDeltaTime = 0.02f;                 // pin the physics clock the sim rides on
             Application.logMessageReceived += OnLog;
-            yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
+
+            // Load SampleScene ONLY if it isn't already running. Running this PlayMode test while
+            // SampleScene is the open editor scene already puts its OceanColony into play; an additional
+            // LoadSceneAsync then leaves TWO colonies logging in parallel, which doubles every captured
+            // [LIFE] line (the golden collapses to half its epochs). Reuse the single already-present
+            // colony, or load one when none exists (headless/CI), so capture always sees exactly one.
+            if (Object.FindFirstObjectByType<OceanColony>() == null)
+                yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
 
             var colony = Object.FindFirstObjectByType<OceanColony>();
             Assert.IsNotNull(colony, "SampleScene must contain an OceanColony.");
+            Assert.AreEqual(1, Object.FindObjectsByType<OceanColony>(FindObjectsSortMode.None).Length,
+                "Exactly one OceanColony must run during capture; a second doubles the [LIFE] census.");
             Assert.AreEqual(20260621, colony.seed, "Golden master is pinned to seed 20260621.");
             colony.maxAvatars = 0;  // isolate the deterministic data tier — no near-field physics bodies during capture
 
