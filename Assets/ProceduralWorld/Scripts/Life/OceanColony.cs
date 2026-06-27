@@ -14,7 +14,7 @@ namespace ProceduralWorld.Life
     // where it overwrites the cached speed with the real thing. See 2026-06-21-lod-life-design.md.
     //
     // Two tribes, two niches, survival is the only score -- exactly as before, just off the rigidbodies.
-    public class OceanColony : MonoBehaviour, IAvatarHost, IWarpHost, IInspectorHost
+    public class OceanColony : MonoBehaviour, IAvatarHost, IWarpHost, IInspectorHost, IColonyView
     {
         [Header("Population")]
         public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 5000, seed = 20260621;
@@ -308,6 +308,7 @@ namespace ProceduralWorld.Life
         [Header("Inspector")]
         public float pickRadius = 55f;          // hold Left Alt + point near a creature to inspect it
         ColonyInspector _inspector;
+        ColonyAnalytics _analytics;
 
         void Start()
         {
@@ -374,6 +375,7 @@ namespace ProceduralWorld.Life
             _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
             _warper = new Warper(this);   // observer-mobility: teleport-to-target (finds the FPC itself)
             _inspector = new ColonyInspector(this);   // on-screen creature inspector (finds the FPC itself)
+            _analytics = new ColonyAnalytics(this);   // observation unit (reads colony state via IColonyView)
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
@@ -821,30 +823,10 @@ namespace ProceduralWorld.Life
                 return;
             }
             FarTick(dt);
-            SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
+            _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             SampleAnalytics(dt);   // analytics epoch clock (M5); gated by AnalyticsWanted, phase 2 fills real scan
             logTimer += dt;
             if (logTimer >= 8f) { logTimer = 0f; RecomputeBinQuantiles(); Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
-        }
-
-        // Birth-rate watch: each interval, report births/sec (overall + by child energy base) and WARN on a sudden
-        // spike (>= birthSpikeFactor x the previous interval, above birthSpikeFloor). Cheap: plain counters, one log/s.
-        void SampleBirthRate(float dt)
-        {
-            birthRateTimer += dt;
-            if (birthRateTimer < birthRateInterval) return;
-            float secs = birthRateTimer; birthRateTimer = 0f;
-            float rate = (bornPhotoI + bornChemoI + bornDetrI) / secs;
-            float ph = bornPhotoI / secs, ve = bornChemoI / secs, sn = bornDetrI / secs;
-            BirthRatePhotic = ph; BirthRateVent = ve; BirthRateSnow = sn;   // expose for analytics chart (OBSERVATION-ONLY)
-            if (birthRateLog) Debug.Log($"[BIRTHS] {rate:F0}/s  photic {ph:F0} vent {ve:F0} snow {sn:F0}  | pop {pop.Count}");
-            if (prevBirthRate >= 1f && rate >= birthSpikeFloor && rate >= prevBirthRate * birthSpikeFactor)
-            {
-                string g = (bornDetrI >= bornPhotoI && bornDetrI >= bornChemoI) ? "snow-eaters" : (bornChemoI >= bornPhotoI ? "rifters" : "drifters");
-                Debug.LogWarning($"[BIRTHSPIKE] {rate:F0}/s (x{rate / Mathf.Max(prevBirthRate, 1f):F1} jump) driven by {g} | photic {ph:F0}/s vent {ve:F0}/s snow {sn:F0}/s | pop {pop.Count}");
-            }
-            prevBirthRate = rate;
-            bornPhotoI = bornChemoI = bornDetrI = 0;
         }
 
         // Near-field LOD: entities within nearRadius of the camera get a visible body that follows their
@@ -1267,6 +1249,13 @@ namespace ProceduralWorld.Life
         string IInspectorHost.FullNameOf(Ent e) => FullNameOf(e);
         string IInspectorHost.SeesBy(Ent e) => SeesBy(e);
 
+        // --- IColonyView: the read-only window ColonyAnalytics reads colony state through ---
+        int IColonyView.PopCount => pop.Count;
+        float IColonyView.BirthRateInterval => birthRateInterval;
+        float IColonyView.BirthSpikeFactor => birthSpikeFactor;
+        float IColonyView.BirthSpikeFloor => birthSpikeFloor;
+        bool IColonyView.BirthRateLog => birthRateLog;
+
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
         // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.
@@ -1444,7 +1433,7 @@ namespace ProceduralWorld.Life
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
             int ct = TraitSchema.TrophyOf(ce);   // the CHILD's evolved energy base decides where it belongs
             trophTrans[c.troph, ct]++;   // OBSERVATION-ONLY (byte-neutral): parent->child trophy transition (both already computed; no new TrophyOf)
-            if (ct == 1) bornChemoI++; else if (ct == 2) bornDetrI++; else bornPhotoI++;   // birth-rate watch, by child trophy
+            _analytics.RecordBirth(ct);   // birth-rate watch, by child trophy
             bool chemo = ct == 1;   // a chemotroph belongs at a vent (deep); used for the vent-seeking flag
             float pressure = chemo
                 ? (c.ventIdx >= 0 && c.ventIdx < sumProx.Length ? sumProx[c.ventIdx] * 0.1f : 0f)   // crowded vent -> pioneer leaves to colonize another
@@ -1487,7 +1476,6 @@ namespace ProceduralWorld.Life
         int prevD = -1, prevR = -1, prevPop = -1;
         int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal, ageDiedTotal, lysisDiedTotal;
         // birth-rate watch (per-interval births by child trophy + sudden-spike alarm)
-        int bornPhotoI, bornChemoI, bornDetrI; float birthRateTimer, prevBirthRate;
         public float birthRateInterval = 1f;   // sample births/sec this often
         public float birthSpikeFactor = 3f;    // WARN when the rate jumps >= this x the previous interval...
         public float birthSpikeFloor = 200f;   // ...and is above this absolute births/s (ignore low-rate noise)
@@ -1792,9 +1780,9 @@ namespace ProceduralWorld.Life
         // BirthRate by child guild (births/sec, sampled each birthRateInterval ~1s). Exposed so the analytics
         // screen can push a birth-composition trend chart without touching the sim counters. -1f sentinel until
         // the first SampleBirthRate fires. OBSERVATION-ONLY: never read by selection.
-        public float BirthRatePhotic { get; private set; } = -1f;
-        public float BirthRateVent   { get; private set; } = -1f;
-        public float BirthRateSnow   { get; private set; } = -1f;
+        public float BirthRatePhotic => _analytics.BirthRatePhotic;
+        public float BirthRateVent   => _analytics.BirthRateVent;
+        public float BirthRateSnow   => _analytics.BirthRateSnow;
 
         // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
         int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap, _lastAgeSnap, _lastLysisSnap;
