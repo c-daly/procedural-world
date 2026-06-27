@@ -1,0 +1,72 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
+
+namespace ProceduralWorld.Life.Tests
+{
+    public class GoldenMasterDeterminismTests
+    {
+        const int CaptureLines = 6;            // ~6 Log() epochs past seeding; fixed-tick-counted, so deterministic
+        const string GoldenPath = "Assets/ProceduralWorld/Tests/Golden/life-census.seed20260621.golden.txt";
+
+        readonly List<string> _life = new();
+        void OnLog(string msg, string stack, LogType t)
+        {
+            if (!msg.StartsWith("[LIFE]")) return;
+            int cut = msg.IndexOf(" | fps ");           // strip the only nondeterministic tail
+            // Census-only: the periodic Log() line is the single "[LIFE] ... | fps ..." line. One-shot
+            // "[LIFE] seeded"/notice lines have no " | fps " and are skipped, so capture is independent of
+            // the fieldReady/seeding race (otherwise the "seeded" line would flakily land as line 1).
+            if (cut < 0) return;
+            _life.Add(msg.Substring(0, cut));
+        }
+
+        [UnityTest]
+        public IEnumerator Life_census_is_byte_identical_at_seed_20260621()
+        {
+            Time.fixedDeltaTime = 0.02f;                 // pin the physics clock the sim rides on
+            Application.logMessageReceived += OnLog;
+            yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
+
+            var colony = Object.FindFirstObjectByType<OceanColony>();
+            Assert.IsNotNull(colony, "SampleScene must contain an OceanColony.");
+            Assert.AreEqual(20260621, colony.seed, "Golden master is pinned to seed 20260621.");
+
+            // Gate on CurrentsReady so the async OceanField (Start line 352) is active from a deterministic
+            // tick before we trust any captured [LIFE] line.
+            while (!colony.CurrentsReady) yield return new WaitForFixedUpdate();
+            _life.Clear();                               // discard anything emitted pre-currents
+            while (_life.Count < CaptureLines) yield return new WaitForFixedUpdate();
+
+            Application.logMessageReceived -= OnLog;
+            string actual = string.Join("\n", _life.GetRange(0, CaptureLines));
+
+            string goldenFull = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), GoldenPath);
+            if (!System.IO.File.Exists(goldenFull))      // first run: capture the oracle, then commit it
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(goldenFull));
+                System.IO.File.WriteAllText(goldenFull, actual);
+                Assert.Inconclusive("Golden captured. Inspect, confirm D~355, and commit it.");
+                yield break;
+            }
+            string golden = System.IO.File.ReadAllText(goldenFull).Replace("\r\n", "\n");
+            if (golden != actual)                        // dump actual next to golden for a human diff
+                System.IO.File.WriteAllText(goldenFull + ".actual", actual);
+            Assert.AreEqual(Sha(golden), Sha(actual),
+                "Stripped [LIFE] census diverged from the golden master. See " + GoldenPath + ".actual");
+        }
+
+        static string Sha(string s)
+        {
+            using var sha = SHA256.Create();
+            // BitConverter.ToString(...).Replace("-","") == Convert.ToHexString, but available under
+            // Unity's .NET Standard 2.1 API surface (Convert.ToHexString needs .NET 5+).
+            return System.BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(s))).Replace("-", "");
+        }
+    }
+}
