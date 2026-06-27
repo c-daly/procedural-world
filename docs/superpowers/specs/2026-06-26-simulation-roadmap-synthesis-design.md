@@ -171,12 +171,14 @@ operations and their order don't change — only their home does).
 | `OceanColony` (MonoBehaviour) | **thin composition root** — hold config, wire the units, drive `FixedUpdate → sim.Step → analytics.Sample → avatars.Sync` | orchestration only |
 
 **A0 lands the foundations + the safe (inert) end of that extraction:**
-1. **Foundations first** (kill duplication before moving anything): centralize `TraitSchema` (public
-   `F_*`/`Names`/`F_Count` + static-ctor length assert; mirror `Names.Length==P_Count` on the plant
-   side **before** plant traits land); extract shared helpers (`TrophyOf`, `InvestSum`, `Palatability`,
-   `GridMath.CellOf`); fuse the 5–6 `BodyGenome` metric walks into one `Measure()→Morpho` (keep
-   `PartCount` separate); dead-code sweep (`CreatureSwim`/`SwimEval`, legacy `Plankton`, vestigial
-   dials/fields).
+1. **Foundations** — **✅ already landed on this branch (verified against live source 2026-06-26; the
+   2026-06-23 audit was stale).** `TraitSchema` is the public single-source-of-truth *with* the
+   static-ctor assert and hosts `TrophyOf`/`InvestSum`; `Palatability` (`OceanColony.cs:596`) and
+   `GridMath.CellOf` (own file) exist with all sites delegating; the `Measure()→Morpho` walk is fused
+   *and extended*; the dead-code sweep (`CreatureSwim`/`SwimEval`, legacy `Plankton`, vestigial
+   dials/`Ent.shade`/`home`/`TraitNames`/`speedSeed`) is done (commits `0638958`, `2880c5d`). Only
+   residue: stale comments in `BodyGraph.cs` L291–305 + an un-asserted `worldSize`/`n=256`
+   field-alignment invariant. **So A0's real work is the extractions (below) + the legibility items.**
 2. **Extract the determinism-inert units** (they touch no sim RNG/draw-order, so the `[LIFE]` diff is
    unaffected and risk is low): `ColonyAvatars`, then `ColonyInspector`/UI.
 3. **Extract `ColonyAnalytics`/`Census`** behind a **read-only view** of colony state — the single
