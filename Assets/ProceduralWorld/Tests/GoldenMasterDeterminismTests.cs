@@ -52,7 +52,7 @@ namespace ProceduralWorld.Life.Tests
             {
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(goldenFull));
                 System.IO.File.WriteAllText(goldenFull, actual);
-                Assert.Inconclusive("Golden captured. Inspect, confirm D~355, and commit it.");
+                Assert.Inconclusive("Golden captured. Inspect (first epoch ~D=39 R=105 at seed 20260621; the oracle is run-to-run reproducibility + this committed golden, NOT a fixed D) and commit it.");
                 yield break;
             }
             string golden = System.IO.File.ReadAllText(goldenFull).Replace("\r\n", "\n");

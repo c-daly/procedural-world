@@ -91,7 +91,7 @@ namespace ProceduralWorld.Life.Tests
             {
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(goldenFull));
                 System.IO.File.WriteAllText(goldenFull, actual);
-                Assert.Inconclusive("Golden captured. Inspect, confirm D~355, and commit it.");
+                Assert.Inconclusive("Golden captured. Inspect (first epoch ~D=39 R=105 at seed 20260621; the oracle is run-to-run reproducibility + this committed golden, NOT a fixed D) and commit it.");
                 yield break;
             }
             string golden = System.IO.File.ReadAllText(goldenFull).Replace("\r\n", "\n");
@@ -110,7 +110,7 @@ namespace ProceduralWorld.Life.Tests
 }
 ```
 
-- [ ] **Step 5: Capture & commit the golden.** Open **Test Runner → PlayMode**, run once (writes the `.txt`, asserts Inconclusive). Inspect it; confirm the `D {n}` token is near `D≈355`. Re-run: it must now pass green.
+- [ ] **Step 5: Capture & commit the golden.** Open **Test Runner → PlayMode**, run once (writes the `.txt`, asserts Inconclusive). Inspect it; the first epoch should read ≈ `D=39 R=105` at seed 20260621 (the docs' old `D≈355` is stale — the sim's balance evolved; the real oracle is run-to-run reproducibility + the committed golden, not a fixed `D`). Re-run: it must now pass green. **Determinism prerequisite (now satisfied on `dev`):** the test relies on the data tier being reproducible — that holds only with the currents seed-gate (`21215c6`) + the `navRng`/`_geneRng` resets (`eaa7bbd`) + the test's own `maxAvatars=0`.
 
 ```bash
 git add Assets/ProceduralWorld/ProceduralWorld.Life.asmdef \

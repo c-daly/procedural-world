@@ -84,7 +84,7 @@ These reshaped the analysis's original (transfer-centric) ordering into the plan
   (recursive `PartGene` tree, continuous reversible alleles).
 - A 3-tribe trophic balance running at an accepted **"natural lean."**
 - **Research-grade determinism**: seeded `System.Random`, strict draw-order discipline; baseline
-  D≈355 at seed 20260621 (verification by seed-locked hard-diff, fps token stripped).
+  the first census reads D=39 R=105 at seed 20260621 (the older `D≈355` figure is **stale** — the sim's balance evolved since 2026-06-23). Verification = run-to-run reproducibility of the stripped `[LIFE]` sequence (fps token onward stripped). **Caveat (measured 2026-06-27):** that reproducibility was *broken* — an async-currents thread race + two unreset RNG streams (`navRng`, `_geneRng`) — and is now restored for the data tier (`maxAvatars=0`) by commits `21215c6` + `eaa7bbd`; the near-field physics tier stays non-deterministic by design.
 - Several **correct foundations to preserve** (do not regress): conserved predation (`predConserve=1`,
   only a one-tick-lag leak), emergent *local* per-cell/per-vent density dependence (the hardcoded
   `carryingCap` governor is OFF), Holling type-II saturation, vent chemosynthesis as a
