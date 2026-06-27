@@ -36,6 +36,7 @@ namespace ProceduralWorld.Life.Tests
             var colony = Object.FindFirstObjectByType<OceanColony>();
             Assert.IsNotNull(colony, "SampleScene must contain an OceanColony.");
             Assert.AreEqual(20260621, colony.seed, "Golden master is pinned to seed 20260621.");
+            colony.maxAvatars = 0;  // isolate the deterministic data tier — no near-field physics bodies during capture
 
             // Gate on CurrentsReady so the async OceanField (Start line 352) is active from a deterministic
             // tick before we trust any captured [LIFE] line.

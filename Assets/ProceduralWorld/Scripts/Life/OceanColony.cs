@@ -831,7 +831,8 @@ namespace ProceduralWorld.Life
             if (!seeded)
             {
                 seedWait += dt;
-                if ((food != null && food.Vents.Count > 0) || seedWait > 3f) { SeedColony(); seeded = true; }
+                bool ventsReady = (food != null && food.Vents.Count > 0) || seedWait > 3f;
+                if (fieldReady && ventsReady) { SeedColony(); seeded = true; }   // determinism: currents must be live before tick 1 so the seed pins the run
                 return;
             }
             FarTick(dt);
