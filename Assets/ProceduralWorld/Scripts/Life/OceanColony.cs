@@ -14,7 +14,7 @@ namespace ProceduralWorld.Life
     // where it overwrites the cached speed with the real thing. See 2026-06-21-lod-life-design.md.
     //
     // Two tribes, two niches, survival is the only score -- exactly as before, just off the rigidbodies.
-    public class OceanColony : MonoBehaviour
+    public class OceanColony : MonoBehaviour, IAvatarHost
     {
         [Header("Population")]
         public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 5000, seed = 20260621;
@@ -301,11 +301,8 @@ namespace ProceduralWorld.Life
         [Header("Near-field (LOD)")]
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
         public int maxAvatars = 150;          // safety cap on instantiated near-field bodies
-        readonly Dictionary<int, Swimmer> avatars = new();
-        readonly HashSet<int> nearIds = new();
-        readonly List<int> toCull = new();
+        ColonyAvatars _avatars;
         Transform viewer;
-        ParticleSystem haze;
 
         [Header("Inspector")]
         public float pickRadius = 55f;          // hold Left Alt + point near a creature to inspect it
@@ -373,7 +370,7 @@ namespace ProceduralWorld.Life
                 plantSpecies.Add(new PlantSpeciesState(pg, peff, pfv) { name = "Phyton-seed" });
                 Debug.Log($"[PLANTSCAFFOLD] species {plantSpecies.Count} | P_Count {PlanktonField.P_Count} | formVec.len {pfv.Length} | assert OK");
             }
-            BuildHaze();
+            _avatars = new ColonyAvatars(transform, this);   // owns the near-field bodies + haze (builds the haze)
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
@@ -848,44 +845,7 @@ namespace ProceduralWorld.Life
         {
             if (!seeded) return;
             if (viewer == null) { var cam = Camera.main; if (cam == null) return; viewer = cam.transform; }
-            Vector3 center = viewer.position;
-            float addR2 = nearRadius * nearRadius, keepR2 = (nearRadius * 1.15f) * (nearRadius * 1.15f);   // hysteresis: add within nearRadius, keep until 1.15x -> no rebuild churn at the view edge
-
-            nearIds.Clear();
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var e = pop[i];
-                float d2 = (e.pos - center).sqrMagnitude;
-                if (d2 >= keepR2) continue;
-                nearIds.Add(e.id);
-                if (avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1.5f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) { var prb = sw.drags[k].rb; if (prb == null) continue; prb.position -= new Vector3(0f, over, 0f); var pv = prb.linearVelocity; if (pv.y > 0f) { pv.y = 0f; prb.linearVelocity = pv; } } e.pos.y = seaY - 1.5f; } sw.desiredHeading = FoodHeading(e); sw.waterVel = CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
-                else if (d2 < addR2 && avatars.Count < maxAvatars) avatars[e.id] = MakeAvatar(e);
-            }
-
-            // Always reap avatars whose entity is no longer in range OR has died (orphans). The old
-            // `avatars.Count > nearIds.Count` gate skipped this in dense areas, leaving dead-entity bodies
-            // un-culled and -- crucially -- UNCLAMPED, so they drifted free and floated up through the surface.
-            toCull.Clear();
-            foreach (var kv in avatars) if (!nearIds.Contains(kv.Key)) toCull.Add(kv.Key);
-            for (int i = 0; i < toCull.Count; i++)
-            {
-                var id = toCull[i]; var sw = avatars[id];
-                if (sw != null) { var smr = sw.GetComponentInChildren<SkinnedMeshRenderer>(); if (smr != null) { CreatureSkin.Return(smr.sharedMesh); skinnedCount--; } Destroy(sw.gameObject); }
-                avatars.Remove(id);
-            }
-
-            // plankton haze around the player -- thicker where the bloom is richer
-            if (haze != null && plankton != null)
-            {
-                haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
-                int hband = plankton.BandOf(seaY - center.y);
-                var em = haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z, hband) * 700f;
-                float tg = plankton.ToughAt(center.x, center.z, hband), tx = plankton.ToxicAt(center.x, center.z, hband);
-                Color hc = new Color(0.42f, 0.85f, 0.5f, 0.5f);                  // soft green
-                hc = Color.Lerp(hc, new Color(0.60f, 0.66f, 0.72f, 0.55f), tg);  // grey = tough
-                hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
-                var hm = haze.main; hm.startColor = hc;
-            }
+            _avatars.Sync(pop, viewer.position, nearRadius, maxAvatars, plankton);
             UpdateInspector();
         }
 
@@ -910,24 +870,8 @@ namespace ProceduralWorld.Life
                 else if (picked != null && !StillPickable(picked)) picked = null;   // selection died or swam out of range
             }
 
-            // glow the selected creature's body; clear the previously-highlighted one
-            int curId = (inspecting && picked != null) ? picked.id : -1;
-            if (curId != highlightedId) { ApplyHighlight(highlightedId, 0f); highlightedId = curId; }
-            if (curId != -1) ApplyHighlight(curId, 1f);   // (re)apply each frame in case the avatar was rebuilt
-        }
-
-        void ApplyHighlight(int id, float v)
-        {
-            if (id < 0) return;
-            if (!avatars.TryGetValue(id, out var sw) || sw == null) return;
-            var mpb = new MaterialPropertyBlock();
-            foreach (var r in sw.GetComponentsInChildren<Renderer>())
-            {
-                r.GetPropertyBlock(mpb);
-                mpb.SetFloat(ID_Highlight, v);
-                r.SetPropertyBlock(mpb);
-                mpb.Clear();
-            }
+            // glow the selected creature's body (clears the previously-highlighted one)
+            _avatars.SetHighlight((inspecting && picked != null) ? picked.id : -1);
         }
 
         bool StillPickable(Ent e)
@@ -946,7 +890,7 @@ namespace ProceduralWorld.Life
             for (int i = 0; i < pop.Count; i++)
             {
                 var e = pop[i];
-                if (!avatars.ContainsKey(e.id)) continue;          // only pick VISIBLE creatures (those with a body), not data-only records
+                if (!_avatars.Has(e.id)) continue;          // only pick VISIBLE creatures (those with a body), not data-only records
                 if ((e.pos - center).sqrMagnitude >= r2) continue;
                 Vector3 sp = cam.WorldToScreenPoint(e.pos);
                 if (sp.z <= 0f) continue;
@@ -998,133 +942,6 @@ namespace ProceduralWorld.Life
             GUI.Label(new Rect(gx, gy, sz.x, sz.y), content, inspStyle);
         }
 
-
-        // a swimmer's true position is the centroid of its articulated parts (the root holds no rigidbody)
-        Vector3 SwimCenter(Swimmer sw)
-        {
-            Vector3 c = Vector3.zero; int n = 0;
-            for (int i = 0; i < sw.drags.Count; i++) if (sw.drags[i].rb != null) { c += sw.drags[i].rb.position; n++; }
-            return n > 0 ? c / n : sw.transform.position;
-        }
-
-        // --- hunt-kill flash: a brief red pop at a NEAR-FIELD predation kill so kills read as events ---
-        HuntFlash[] flashPool; int flashNext; const int FlashPoolN = 24;
-        void HuntFlashAt(Vector3 pos)
-        {
-            if (flashPool == null)   // lazy build a small round-robin pool of unlit-red spheres
-            {
-                flashPool = new HuntFlash[FlashPoolN];
-                var sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Universal Render Pipeline/Lit");
-                var mat = new Material(sh) { color = new Color(1f, 0.18f, 0.12f) };
-                for (int i = 0; i < FlashPoolN; i++)
-                {
-                    var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                    go.name = "HuntFlash";
-                    var cl = go.GetComponent<Collider>(); if (cl != null) Destroy(cl);   // visual only, no physics
-                    go.GetComponent<Renderer>().sharedMaterial = mat;
-                    go.transform.SetParent(transform, false);
-                    go.SetActive(false);
-                    flashPool[i] = go.AddComponent<HuntFlash>();
-                }
-            }
-            flashPool[flashNext].Pop(pos);
-            flashNext = (flashNext + 1) % FlashPoolN;
-        }
-
-        Swimmer MakeAvatar(Ent e)
-        {
-            var go = SwimmerBuilder.Develop(e.genome, e.pos, 1f, out var sw);   // size is intrinsic to the (now larger) parts -> no extra mass-scaling; mass stays visible
-            go.name = e.vent ? "Rifter~" : (TrophyOf(e) == 2 ? "Snow~" : "Drifter~");
-            go.transform.SetParent(transform, true);
-            Color col = e.vent ? new Color(1f, 0.5f, 0.2f) : (TrophyOf(e) == 2 ? new Color(0.82f, 0.85f, 0.92f) : new Color(0.45f, 0.85f, 0.55f));
-            // HUNTER TINT: blend the guild colour toward predator-red by carnivory, so hunters are visible at a glance
-            // (herbivore -> its guild colour; committed carnivore -> red). carnivory*1.5 so even mid-carnivores read clearly.
-            col = Color.Lerp(col, new Color(0.95f, 0.13f, 0.1f), Mathf.Clamp01(e.carnivory * 1.5f));
-            if (skinnedCount < MaxSkins && CreatureSkin.Build(sw.builds, go.transform, CreatureMat(), out _))
-            {
-                skinnedCount++;
-                foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.enabled = false;   // smooth skinned body replaces the phase-1 ellipsoids (cap bounds the cost; the rest stay ellipsoids)
-            }
-            Tint(go, col);
-            return sw;
-        }
-
-        static Material _creatureMat;
-        static Material CreatureMat()
-        {
-            if (_creatureMat == null)
-            {
-                var sh = Shader.Find("ProceduralWorld/CreatureLit") ?? Shader.Find("Universal Render Pipeline/Lit");
-                _creatureMat = new Material(sh) { enableInstancing = true };
-            }
-            return _creatureMat;
-        }
-
-        static readonly int ID_GuildColor = Shader.PropertyToID("_GuildColor");
-        static readonly int ID_Thickness  = Shader.PropertyToID("_Thickness");
-        static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
-        int highlightedId = -1;
-        int skinnedCount; const int MaxSkins = 18;   // cap concurrent skinned-loft bodies; the rest stay phase-1 ellipsoids
-
-        void Tint(GameObject go, Color c)
-        {
-            var mpb = new MaterialPropertyBlock();
-            foreach (var r in go.GetComponentsInChildren<Renderer>())   // MeshRenderer (phase 1) AND SkinnedMeshRenderer (phase 2)
-            {
-                r.GetPropertyBlock(mpb);
-                mpb.SetColor(ID_GuildColor, c);
-                mpb.SetFloat(ID_Thickness, ThicknessOf(r));
-                r.SetPropertyBlock(mpb);
-                mpb.Clear();
-            }
-        }
-
-        // Thin Surface plates read as translucent fins (~0); chunky Segments opaque (~1).
-        // A skinned body is uniform per-creature (one renderer) -> default solid.
-        static float ThicknessOf(Renderer r)
-        {
-            if (r is SkinnedMeshRenderer) return 1f;
-            Vector3 s = r.transform.localScale;
-            float footprint = Mathf.Max(0.001f, 0.5f * (Mathf.Abs(s.x) + Mathf.Abs(s.z)));
-            return Mathf.Clamp01(Mathf.InverseLerp(0.12f, 0.6f, Mathf.Abs(s.y) / footprint));
-        }
-
-        // The plankton made visible: a drifting green haze of motes in the surface layer around the
-        // player, emitted thicker where the bloom is richer. This is the food the grazers swim through.
-        void BuildHaze()
-        {
-            var go = new GameObject("PlanktonHaze");
-            go.transform.SetParent(transform, false);
-            haze = go.AddComponent<ParticleSystem>();
-            var main = haze.main;
-            main.loop = true; main.startLifetime = 4.5f; main.startSpeed = 0.25f;
-            main.startSize = new ParticleSystem.MinMaxCurve(0.35f, 1.3f);
-            main.startColor = new Color(0.42f, 0.85f, 0.5f, 0.5f);   // green plankton motes
-            main.maxParticles = 1400;
-            main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.gravityModifier = 0f;
-            var sh = haze.shape; sh.shapeType = ParticleSystemShapeType.Box; sh.scale = new Vector3(150f, 16f, 150f);
-            var em = haze.emission; em.rateOverTime = 0f;
-            var rend = haze.GetComponent<ParticleSystemRenderer>();
-            rend.renderMode = ParticleSystemRenderMode.Billboard;
-            rend.material = HazeSprite();
-            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-        }
-
-        static Material _hazeMat;
-        static Material HazeSprite()
-        {
-            if (_hazeMat != null) return _hazeMat;
-            const int S = 16; var tex = new Texture2D(S, S, TextureFormat.RGBA32, false);
-            var px = new Color32[S * S]; Vector2 ctr = new Vector2(S * 0.5f, S * 0.5f);
-            for (int y = 0; y < S; y++) for (int x = 0; x < S; x++)
-            {
-                float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), ctr) / (S * 0.5f);
-                px[y * S + x] = new Color(1f, 1f, 1f, Mathf.SmoothStep(1f, 0f, Mathf.Clamp01(d)));
-            }
-            tex.SetPixels32(px); tex.Apply();
-            return _hazeMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = tex };
-        }
 
         int _planktonRow;
         public int fieldTickEvery = 3;   // the field grid updates in 1/fieldTickEvery row-slices per FixedUpdate (amortized -> no periodic ~10ms spike)
@@ -1247,7 +1064,7 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (cK > 1 && (c.id % cK) != cPhase) continue;   // amortize: not this creature's tick -> it does nothing (NOT removed)
-                if (!avatars.ContainsKey(c.id)) Move(c, cDt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
+                if (!_avatars.Has(c.id)) Move(c, cDt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
@@ -1414,7 +1231,7 @@ namespace ProceduralWorld.Life
                     float risk = othersSat * predLethality * (1f + predConserve * predKillBoost) * cDt / defense;   // predKillBoost ramps lethality UP so crowds become LETHAL; predKillBoost=0 (default) -> x1 -> byte-identical kill rate
                     float alert = lateralEvade * c.eff[F_Lateral] + senseEvade * cPerc;   // DETECT the predator: lateral line feels the strike (short range) + sight/smell see/smell it coming (long range, cPerc -- same Perception that lets hunters find prey). Senses pay off for prey too.
                     risk *= 1f - Mathf.Clamp01(alert);
-                    if (risk > 0f && rng.NextDouble() < risk) { if (avatars.ContainsKey(c.id)) HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                    if (risk > 0f && rng.NextDouble() < risk) { if (_avatars.Has(c.id)) _avatars.HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 // LYSIS: animal-virus kill-the-winner. virulenceA=0 outer gate -> rng never drawn -> byte-identical.
@@ -1495,6 +1312,11 @@ namespace ProceduralWorld.Life
             float t = Mathf.Clamp01((seaY - pos.y) / Mathf.Max(deepBlend, 1f));   // 0 at the surface -> 1 in the deep
             return Vector3.Lerp(surf, deep, t);
         }
+
+        // --- IAvatarHost: the near-field bodies read navigation + sea level through this seam ---
+        Vector3 IAvatarHost.FoodHeading(Ent e) => FoodHeading(e);
+        Vector3 IAvatarHost.CurrentVel(Vector3 pos) => CurrentVel(pos);
+        float IAvatarHost.SeaY => seaY;
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
