@@ -14,7 +14,7 @@ namespace ProceduralWorld.Life
     // where it overwrites the cached speed with the real thing. See 2026-06-21-lod-life-design.md.
     //
     // Two tribes, two niches, survival is the only score -- exactly as before, just off the rigidbodies.
-    public class OceanColony : MonoBehaviour, IAvatarHost
+    public class OceanColony : MonoBehaviour, IAvatarHost, IWarpHost
     {
         [Header("Population")]
         public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 5000, seed = 20260621;
@@ -302,6 +302,7 @@ namespace ProceduralWorld.Life
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
         public int maxAvatars = 150;          // safety cap on instantiated near-field bodies
         ColonyAvatars _avatars;
+        Warper _warper;
         Transform viewer;
 
         [Header("Inspector")]
@@ -372,6 +373,7 @@ namespace ProceduralWorld.Life
             }
             var avatarFactory = new SwimmerAvatarFactory(transform);
             _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
+            _warper = new Warper(this);   // observer-mobility: teleport-to-target (finds the FPC itself)
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
@@ -1324,6 +1326,27 @@ namespace ProceduralWorld.Life
         Vector3 IAvatarHost.FoodHeading(Ent e) => FoodHeading(e);
         Vector3 IAvatarHost.CurrentVel(Vector3 pos) => CurrentVel(pos);
         float IAvatarHost.SeaY => seaY;
+
+        // --- IWarpHost: the Warper reads population + naming + nearRadius through this seam ---
+        List<Ent> IWarpHost.Pop => pop;
+        float IWarpHost.NearRadius { get => nearRadius; set => nearRadius = value; }
+        string IWarpHost.FullNameOf(Ent e) => FullNameOf(e);
+        string IWarpHost.GenusNameOf(Ent e) => GenusNameOf(e);
+        bool IWarpHost.TryPlantStandPoint(string name, out Vector3 standPos, out int band)
+        {
+            standPos = default; band = 0;
+            var cache = PlantCensusCached;
+            if (cache == null) return false;
+            foreach (var ps in cache)
+                if (ps.name == name)
+                {
+                    Vector2 xz = plankton.CellCenter(ps.cell);
+                    standPos = new Vector3(xz.x, seaY - 8f, xz.y);   // just under the surface above the plant cell
+                    band = ps.band;
+                    return true;
+                }
+            return false;
+        }
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
@@ -2678,68 +2701,9 @@ namespace ProceduralWorld.Life
             Debug.Log($"[DETR] seeded {k} detritivores (detr {detr}, press {press})");
         }
 
-        // Fly the player next to a living individual of a given Linnaean form (clicked in the Evolution panel).
-        // Shared warp body: fpc lookup, position set, look-rotation, [WARP] log (audit #L4).
-        void WarpToEnt(Ent c)
-        {
-            string full = FullNameOf(c);   // 3-key name for the log
-            if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
-            if (fpc != null)
-            {
-                Vector3 dst = c.pos + new Vector3(0f, 1f, -12f);   // a few metres back and facing it
-                var cc = fpc.GetComponent<CharacterController>();
-                if (cc != null) cc.enabled = false;
-                fpc.transform.position = dst;
-                Vector3 look = c.pos - dst; look.y = 0f;
-                if (look.sqrMagnitude > 1e-3f) fpc.transform.rotation = Quaternion.LookRotation(look);
-                if (cc != null) cc.enabled = true;
-            }
-            // no nearRadius inflation: the player lands ~12 m from the target, well within nearRadius, so it
-            // instantiates normally. (Permanently inflating it crowded the view to 200+ bodies and broke inspection.)
-            Debug.Log($"[WARP] -> {full} at ({c.pos.x:F0},{c.pos.y:F0},{c.pos.z:F0})");
-        }
-
-        public bool WarpTo(string genus, string species)
-        {
-            string full = genus + " " + species;
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var c = pop[i];
-                if (Narrative.Name(c.eff, c.carnivory) != full) continue;   // 2-arg match: back-compat for any legacy/plant-adjacent caller
-                WarpToEnt(c);
-                return true;
-            }
-            return false;
-        }
-
-        // WarpToId: linear scan for a living entity by id; on hit warps and returns true; returns false
-        // if the id is no longer in pop (click-time liveness check, M1). Ent.id is nextId++ -- never reused,
-        // so there is no ABA problem. Reuses WarpToEnt -- no duplicated teleport code.
-        public bool WarpToId(int id)
-        {
-            for (int i = 0; i < pop.Count; i++)
-            {
-                if (pop[i].id != id) continue;
-                WarpToEnt(pop[i]);
-                Debug.Log($"[WARP] -> #{id}");
-                return true;
-            }
-            return false;   // creature is dead or was never in pop; caller greys the row (M1)
-        }
-
-        // 3-key warp: matches the full name (genus + eff-epithet + cluster-epithet) displayed in the Evolution panel.
-        public bool WarpTo(string genus, string species, int plan)
-        {
-            string full = genus + " " + species;
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var c = pop[i];
-                if (FullNameOf(c) != full) continue;   // 3-key match via cluster epithet
-                WarpToEnt(c);
-                return true;
-            }
-            return false;
-        }
+        public bool WarpTo(string genus, string species)            => _warper.WarpTo(genus, species);
+        public bool WarpToId(int id)                                 => _warper.WarpToId(id);
+        public bool WarpTo(string genus, string species, int plan)  => _warper.WarpTo(genus, species, plan);
 
         // --- HUD data (read on the panel's sample timer, not per-frame) ---
         public float AvgCarnivory => pop.Count > 0 ? pop.Average(c => c.carnivory) : 0f;
@@ -2820,31 +2784,7 @@ namespace ProceduralWorld.Life
             return list;
         }
 
-        // Fly the player to where a clicked plant strain lives (a representative cell-band of that genus).
-        // C2: reads PlantCensusCached (filled in ScanPopulation) -- no re-census on click.
-        public bool WarpToPlant(string name)
-        {
-            var cache = PlantCensusCached;
-            if (cache == null) return false;
-            foreach (var ps in cache)
-                if (ps.name == name)
-                {
-                    Vector2 xz = plankton.CellCenter(ps.cell);
-                    Vector3 dst = new Vector3(xz.x, seaY - 8f, xz.y);   // just under the surface in the ocean (avoid landing under the seafloor); swim down to the band
-                    if (fpc == null) fpc = FindFirstObjectByType<FirstPersonController>();
-                    if (fpc != null)
-                    {
-                        var cc = fpc.GetComponent<CharacterController>();
-                        if (cc != null) cc.enabled = false;
-                        fpc.transform.position = dst;
-                        if (cc != null) cc.enabled = true;
-                    }
-                    nearRadius = Mathf.Max(nearRadius, 120f);
-                    Debug.Log($"[WARP] -> plant {name} at ({xz.x:F0},{xz.y:F0}) band {ps.band}");
-                    return true;
-                }
-            return false;
-        }
+        public bool WarpToPlant(string name)                         => _warper.WarpToPlant(name);
         public float[] AvgEffAll() => AvgEff(pop);
         public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) s += InvestSum(c.eff); return s / pop.Count; } }
 
@@ -2906,31 +2846,9 @@ namespace ProceduralWorld.Life
             return list;
         }
 
-        // Warp to any living member of a given genus name. Uses emergent genus names; falls back to Narrative.Name for unassigned creatures.
-        public bool WarpToGenus(string genus)
-        {
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var c = pop[i];
-                string g = GenusNameOf(c);
-                if (g == genus) { WarpToEnt(c); return true; }
-            }
-            return false;
-        }
+        public bool WarpToGenus(string genus)                        => _warper.WarpToGenus(genus);
 
-        // Warp to any living member of the species = (genus, cosine body-plan cluster).
-        // Used by RADIATION row clicks and OUTLIERS species-extreme warp (Census keys on genus×plan).
-        public bool WarpToSpecies(string genus, int plan)
-        {
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var c = pop[i];
-                if (c.plan != plan) continue;
-                string g = GenusNameOf(c);
-                if (g == genus) { WarpToEnt(c); return true; }
-            }
-            return false;
-        }
+        public bool WarpToSpecies(string genus, int plan)            => _warper.WarpToSpecies(genus, plan);
 
         // Extract the genus word for a creature, preferring the emergent taxonomy genus; falls back to the first
         // token of Narrative.Name for creatures whose plan/genus is not yet assigned.
