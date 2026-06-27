@@ -78,8 +78,8 @@ namespace ProceduralWorld
         readonly System.Text.StringBuilder _lifeHistTipSb = new System.Text.StringBuilder();
 
         // --- Radiation tab ---
-        System.Collections.Generic.List<Life.OceanColony.Species> census;
-        System.Collections.Generic.List<Life.OceanColony.PlantSpecies> plantCensus;
+        System.Collections.Generic.List<Life.Species> census;
+        System.Collections.Generic.List<Life.PlantSpecies> plantCensus;
         // CachedText rows keyed by species name (genus+species or plant name) -- rebuilt on epoch edge, NOT per-frame.
         readonly System.Collections.Generic.Dictionary<string, CachedText> radAnimalRows  = new();
         readonly System.Collections.Generic.Dictionary<string, CachedText> radPlantRows   = new();
@@ -803,7 +803,7 @@ namespace ProceduralWorld
 
         // Build the DetailTip CachedText for a hovered animal species row. Keyed on species name (not row index).
         // Rebuilds only when the hovered name changes. Uses Species averages from the census.
-        void BuildAnimalDetailTip(Life.OceanColony.Species s, int epoch)
+        void BuildAnimalDetailTip(Life.Species s, int epoch)
         {
             string key = s.genus + " " + s.species;
             // Use a compound stamp: combine epoch with a hash of the key so name-changes also invalidate.
@@ -1313,8 +1313,8 @@ namespace ProceduralWorld
             var pCen = colony.PlantCensusCached;
 
             // Hover targets resolved inside the scroll views (tips drawn after, in screen space, <=1 CalcSize each).
-            Life.OceanColony.Species hoveredSpecies = null;
-            Life.OceanColony.PlantSpecies hoveredPlant = null;
+            Life.Species hoveredSpecies = null;
+            Life.PlantSpecies hoveredPlant = null;
 
             // --- Animals column: scroll-virtualized (same first/last culling as DrawLog) ---
             if (cen != null && cen.Count > 0)
@@ -1531,15 +1531,15 @@ namespace ProceduralWorld
                 sb.Append("  ");
 
                 // Value formatted by dim
-                switch ((Life.OceanColony.OutDim)k)
+                switch ((Life.OutDim)k)
                 {
-                    case Life.OceanColony.OutDim.Speed:      sb.Append(sn.swimProxy.ToString("F2")); sb.Append(" m/s"); break;
-                    case Life.OceanColony.OutDim.Mass:       sb.Append(sn.mass.ToString("F2")); sb.Append(" mass"); break;
-                    case Life.OceanColony.OutDim.Bulk:       sb.Append(sn.bulk.ToString("F2")); sb.Append(" bulk"); break;
-                    case Life.OceanColony.OutDim.Mouth:      sb.Append(sn.mouth.ToString("F2")); sb.Append(" mouth"); break;
-                    case Life.OceanColony.OutDim.Lifespan:   sb.Append((Time.time - sn.bornTime).ToString("F1")); sb.Append("s"); break;   // FIX 2: age from bornTime captured in EntSnap
-                    case Life.OceanColony.OutDim.Generation: sb.Append("gen "); sb.Append(sn.gen.ToString()); break;
-                    case Life.OceanColony.OutDim.Carnivory:  sb.Append(sn.carnivory.ToString("F2")); sb.Append(" carn"); break;
+                    case Life.OutDim.Speed:      sb.Append(sn.swimProxy.ToString("F2")); sb.Append(" m/s"); break;
+                    case Life.OutDim.Mass:       sb.Append(sn.mass.ToString("F2")); sb.Append(" mass"); break;
+                    case Life.OutDim.Bulk:       sb.Append(sn.bulk.ToString("F2")); sb.Append(" bulk"); break;
+                    case Life.OutDim.Mouth:      sb.Append(sn.mouth.ToString("F2")); sb.Append(" mouth"); break;
+                    case Life.OutDim.Lifespan:   sb.Append((Time.time - sn.bornTime).ToString("F1")); sb.Append("s"); break;   // FIX 2: age from bornTime captured in EntSnap
+                    case Life.OutDim.Generation: sb.Append("gen "); sb.Append(sn.gen.ToString()); break;
+                    case Life.OutDim.Carnivory:  sb.Append(sn.carnivory.ToString("F2")); sb.Append(" carn"); break;
                 }
                 sb.Append("  <color=#67727f>[gen "); sb.Append(sn.gen);
                 sb.Append(", mass "); sb.Append(sn.mass.ToString("F2")); sb.Append("]</color>");
@@ -1601,7 +1601,7 @@ namespace ProceduralWorld
                 if (sn.alive) notableRowDead[k] = false;
                 var sb = cachedNotableRows[k].Begin(notableEpoch);
 
-                string dimName = ((Life.OceanColony.Notable)k).ToString();
+                string dimName = ((Life.Notable)k).ToString();
                 bool alive = sn.alive && !notableRowDead[k];
 
                 if (alive)
@@ -1768,7 +1768,7 @@ namespace ProceduralWorld
         }
 
         // Build the DetailTip CachedText for a hovered plant genus row. Keyed on plant name (H2).
-        void BuildPlantDetailTip(Life.OceanColony.PlantSpecies p, int epoch)
+        void BuildPlantDetailTip(Life.PlantSpecies p, int epoch)
         {
             int tipStamp = epoch ^ (p.name.GetHashCode() & 0x7FFF);
             if (!plantDetailTip.Dirty(tipStamp) && plantHoverNameBuilt == p.name) return;
@@ -1821,7 +1821,7 @@ namespace ProceduralWorld
             float rh = RowHeight;
 
             var pCen = colony.PlantCensusCached;
-            Life.OceanColony.PlantSpecies hoveredPlant = null;
+            Life.PlantSpecies hoveredPlant = null;
 
             if (pCen != null)
             {
