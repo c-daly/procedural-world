@@ -148,54 +148,66 @@ safely.** This track leads (A0 front-loads), then becomes a standing discipline.
 
 ### A0 — Decomposition & foundations (front-loaded, in S0)
 
-**Phase 1 — partial-class split (byte-identical, ~0 risk).** C# `partial` classes split a file
-*physically* with no behaviour change — it compiles byte-identically, so the seed-locked hard-diff
-must show **zero** delta. Carve `OceanColony` (mark it `partial`) into cohesive files by concern:
+**The problem is responsibilities, not line-count.** So the fix is genuine extraction into cohesive
+types that each own one job and talk through a defined interface — **not** `partial` classes, which
+split the *file* but leave *one class still doing everything*: same coupling, same shared mutable
+state, nothing actually isolated or independently testable. Real extraction is harder, because
+`OceanColony` shares the `Ent[]` arrays, the per-cell grids, and the RNG across its jobs and the hot
+path has strict draw-order discipline — so it is done **incrementally, inert units first, the
+determinism-critical core last, each step verified byte-identical** by the seed-locked hard-diff (the
+operations and their order don't change — only their home does).
 
-| New file | Holds | Notes |
+**Target architecture** — each unit owns one responsibility and communicates through a defined interface:
+
+| Unit | One responsibility | Determinism exposure |
 |---|---|---|
-| `OceanColony.cs` (core) | serialized config, `Start`, `FixedUpdate`, debug seeds | the shrunk root |
-| `OceanColony.Model.cs` | `Ent` + the ~15 nested structs/enums (`Src`, `BinQuantiles`, `EntSnap`, `Species`, `MorphAgg`, …) | consider promoting `Ent` to its own top-level file (hottest record) |
-| `OceanColony.Sim.cs` | `FarTick`, `Move`, `FoodHeading`, `Perception`, `SeesBy`, `CurrentVel`, `Reproduce`, `RecordDeath`, `Add`, `ResetEnt`, `SeedColony` | **the determinism-critical hot path — kept whole and together**; touched last and most carefully |
-| `OceanColony.Genome.cs` | `GenomeVec`, `MutateEff`, `AssimSlot`, `Palatability`, `BodyVecM`, `Cosine`, `AccumGenes` | |
-| `OceanColony.Virus.cs` | `AdvanceAnimalVirus`, `ReadVirusLoad` | |
-| `OceanColony.Avatars.cs` | `MakeAvatar`, `Tint`, `BuildHaze`, `HazeSprite`, `HuntFlashAt`, `SwimCenter` | the near-tier body locus (also the future controllable body) |
-| `OceanColony.Inspect.cs` | `OnGUI`, `Update`, `UpdateInspector`, `PickNearest`, `ApplyHighlight`, `WarpTo*` | |
-| `OceanColony.Analytics.cs` | `ScanPopulation`, `Log`, `SampleAnalytics`, notables/outliers, `Emit*`, `Column*`, binning, read APIs | the ~1,000-line subsystem that isn't simulation |
-| `OceanColony.Census.cs` | `Census`, `FullNameOf`, `GenusNameOf`, `MorphoDistance` | |
+| `Ent` + `ColonyState` | the entity arrays + per-cell grids (owned state) | data |
+| `PopulationSim` | the deterministic step: `FarTick` → move / perceive / feed / predate / reproduce / die; owns the `Ent` arrays + RNG + draw order | **the core — extract last** |
+| `Genotype` / `TraitMath` | genome & trait math (`GenomeVec`, `MutateEff`, `Palatability`, `BodyVecM`, `Cosine`) | RNG-drawing parts take the shared `rng`, keep draw order |
+| field classes (+ new `AnimalVirusField`) | each scalar field's tick (plankton / snow / ocean already separate) | self-contained |
+| `ColonyAnalytics` / `Census` | read sim state → stats, census, `[TAG]` logs, notables | **reads a read-only view; draws no sim RNG** |
+| `ColonyAvatars` | the near-tier `Swimmer` GameObjects for the visible set | none (presentation) |
+| `ColonyInspector` / UI | `OnGUI`, inspect, pick, warp-to | none (presentation) |
+| `OceanColony` (MonoBehaviour) | **thin composition root** — hold config, wire the units, drive `FixedUpdate → sim.Step → analytics.Sample → avatars.Sync` | orchestration only |
 
-Do the same for `AnalyticsScreen.cs` — split by **tab** into per-tab partials over shared infra. A
-3,137-line file becomes ~9 files of 150–500 lines; instant readability, ~0 risk.
+**A0 lands the foundations + the safe (inert) end of that extraction:**
+1. **Foundations first** (kill duplication before moving anything): centralize `TraitSchema` (public
+   `F_*`/`Names`/`F_Count` + static-ctor length assert; mirror `Names.Length==P_Count` on the plant
+   side **before** plant traits land); extract shared helpers (`TrophyOf`, `InvestSum`, `Palatability`,
+   `GridMath.CellOf`); fuse the 5–6 `BodyGenome` metric walks into one `Measure()→Morpho` (keep
+   `PartCount` separate); dead-code sweep (`CreatureSwim`/`SwimEval`, legacy `Plankton`, vestigial
+   dials/fields).
+2. **Extract the determinism-inert units** (they touch no sim RNG/draw-order, so the `[LIFE]` diff is
+   unaffected and risk is low): `ColonyAvatars`, then `ColonyInspector`/UI.
+3. **Extract `ColonyAnalytics`/`Census`** behind a **read-only view** of colony state — the single
+   biggest decoupling (~1,000 lines that aren't simulation). Verify it reads at the same tick points
+   and perturbs no RNG (seed-locked diff). *That read-only view is also the future agent observation
+   substrate — guard-rail §8.1 falls out for free.*
+4. **Legibility:** fix the `Graph.cs` vmax ratchet (it silently flattens every series — must precede
+   any analytics-driven tuning) + ship the always-on **GC-free ring-buffer telemetry** + opt-in
+   analytics (zero cost when closed) — the only verification harness the no-unit-test economy has.
 
-**Foundations (Area-0, mostly behaviour-preserving):** centralize `TraitSchema` (public `F_*`/`Names`/
-`F_Count` + static-ctor length assert; mirror `Names.Length==P_Count` on the plant side **before**
-plant traits land); extract the shared helpers (`TrophyOf`, `InvestSum`, `Palatability`,
-`GridMath.CellOf`) the duplicated sites delegate to; fuse the 5–6 `BodyGenome` metric walks into one
-`Measure()→Morpho` (keep `PartCount` separate); dead-code sweep (`CreatureSwim`/`SwimEval`, legacy
-`Plankton` component, vestigial dials/fields).
+Treat `AnalyticsScreen.cs` the same way: extract **per-tab renderer classes** over shared series/graph
+infrastructure (real types, not partials).
 
-**Also in A0:** fix the `Graph.cs` vmax ratchet (it silently flattens every series — must precede any
-analytics-driven tuning) and ship the always-on **GC-free ring-buffer telemetry** + opt-in analytics
-(zero cost when closed). This is the only verification harness the no-unit-test economy has.
-
-> **Gate A0:** every Phase-1 split is byte-identical under the seed-locked diff; foundations land
+> **Gate A0:** every extraction is byte-identical under the seed-locked diff; foundations land
 > byte-neutral; analytics is legible, opt-in, zero per-frame GC.
 
-### A1 — Targeted extraction & perf (early)
+### A1 — The core extraction & perf (early)
 
-**Phase 2 — extract true modules where it pays (behaviour-preserving + seed-locked).** Higher-risk
-than Phase 1, so each is verified by seed-locked hard-diff:
-- Lift the analytics/census subsystem **out** of `OceanColony` behind a **read-only** interface
-  (the biggest single decoupling; pairs with the `AnalyticsScreen` split).
-- Promote genome/trait math to a real `Genotype`/`TraitMath` module (audit #24 territory).
-- Optionally promote the animal-virus field to its own `AnimalVirusField` (matching `PlanktonField`/
-  `MarineSnowField`) — sets up the S3 virus work as a field, not entities.
-
-**Perf wins (each determinism-safe):** IMGUI GC dedup; `FarTick` cell/perception/acuity cache taken
-**post-`Move`** (audit #13); single-pass `Log()` partition (double accumulators matching
-`Enumerable.Average`); pool `eff[]` + dead `Ent` records (fully zero/reset, still `id=nextId++`);
-**off-thread PhysX collision bake** (`Task.Run(Physics.BakeMesh)`, budget collider attach per frame,
-keep the 3×3 spawn synchronous) — pure perf, no ecology risk, a good warm-up workstream.
+1. **Extract `Genotype`/`TraitMath`** — genome/trait math becomes real units; the mutation path keeps
+   the shared `rng` instance and exact draw order (seed-locked diff). Overlaps audit #24.
+2. **Carve out `PopulationSim`** — the `Ent` arrays + the step move out of the MonoBehaviour into a
+   plain class that *owns* the determinism, leaving `OceanColony` the thin orchestrator. The most
+   delicate extraction (state ownership + the draw-order-critical hot path), so it goes **last** and is
+   seed-locked. *Its clean `Step(dt)` is also the future `driven`-clock seam — guard-rail §8.1, again
+   for free.*
+3. **Promote the animal-virus to an `AnimalVirusField`** (matching `PlanktonField`/`MarineSnowField`) —
+   sets up S3's virus as a field, not entities.
+4. **Perf (each determinism-safe):** IMGUI GC dedup; `FarTick` cell/perception/acuity cache taken
+   **post-`Move`** (audit #13); single-pass `Log()` partition (double accumulators matching
+   `Enumerable.Average`); pool `eff[]` + dead `Ent` records (fully zero/reset, still `id=nextId++`);
+   **off-thread PhysX collision bake** — pure perf, no ecology risk, a good warm-up workstream.
 
 ### A-ongoing — Standing discipline (through S1–S4)
 
