@@ -1,0 +1,24 @@
+P1 BASELINE (pre-edit regime snapshot) — 2026-06-26 ~11:37, fresh restart of post-P0 build.
+NOTE: this sim is NOT bit-deterministic across restarts (population counts jitter frame-to-frame),
+so byte-neutrality is proven STATICALLY (dials=0 => every new path is identity) and confirmed
+operationally as a REGIME match + no new errors + no new per-tick GC. These numbers are the regime band.
+
+[LIFE] (8s cadence, fps token excluded):
+  D 306-330  e ~8.4  m ~1.4-1.5  p ~11.2
+  R 188-208  e ~8.3  m ~9.0-9.9  p ~17.2-17.6
+  S 319-348  Splk 0.11
+  plk t0.19-0.20 x0.19-0.20  vent b0.67 t0.01-0.02 x0.08
+  Dfood ~0.37/0.34  Dcur 0.14  crack 0.08  detox 0.05-0.06  R-press 0.44-0.45
+  inv 1.27-1.33  carn 0.04/0.19-0.20  sns 0.08-0.09
+  troph Dp0.89-0.90 Dc0.03 Rp0.02-0.03 Rc0.94-0.96  den D3.3-3.5 R3.7-3.8
+  plkAvg 0.11  snow 0.08
+
+[SPECIES] (8s cadence):
+  live-clusters 10 (slots 10) | inherit 71-74%
+
+WORST GC (get_worst_gc_frames) — all PRE-EXISTING, none from creature-sim logic:
+  OceanColony.FixedUpdate -> LogStringToConsole (Debug.Log birth/census firehose) ~17KB x2 per logged frame
+  Dashboard.OnGUI -> GUIStyle.GetMeshInfo (IMGUI text) ~12-35KB on repaint
+  FixedUpdate non-log alloc ~0.5KB (steady)
+
+P1 must leave this regime unchanged with sessileFromGene=0, tropismGain=0, CreatureBuilder.TropismAngle=0.

@@ -51,3 +51,6 @@ ExportedObj/
 # Doc screenshots (throwaway artifacts; real texture assets under Assets/ stay tracked)
 docs/**/*.png
 .superpowers/
+
+# Tooling caches
+.serena/
