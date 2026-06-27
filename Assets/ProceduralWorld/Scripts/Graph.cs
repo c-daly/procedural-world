@@ -12,12 +12,23 @@ namespace ProceduralWorld
         {
             public readonly float[] buf = new float[N];
             public int head, cnt; public float vmax;
-            public Series(float initMax) { vmax = Mathf.Max(initMax, 1e-3f); }
-            public void Push(float v) { buf[head] = v; head = (head + 1) % N; if (cnt < N) cnt++; if (v > vmax) vmax = v; }
+            public readonly float fixedMax;   // >0: pin the scale here (e.g. 1 for a 0..1 trait) so it always fills the cell; 0: auto-scale to the visible window
+            public Series(float initMax, float fixedMax = 0f) { this.fixedMax = fixedMax; vmax = fixedMax > 0f ? fixedMax : Mathf.Max(initMax, 1e-3f); }
+            public void Push(float v)
+            {
+                buf[head] = v; head = (head + 1) % N; if (cnt < N) cnt++;
+                if (fixedMax > 0f) { vmax = fixedMax; return; }
+                // WINDOWED auto-scale: recompute the max over the visible buffer each push, so an old transient spike DECAYS
+                // out of the ring instead of pinning the scale forever (the up-only ratchet was the #1 cause of charts that
+                // sit flat against the floor after one birth/death burst). O(cnt) at a few Hz -> negligible, zero GC.
+                float m = 1e-3f;
+                for (int i = 0; i < cnt; i++) { float a = buf[(head - cnt + i + N * 2) % N]; if (a > m) m = a; }
+                vmax = m * 1.08f;   // 8% headroom so the current peak isn't clipped to the top edge
+            }
             public float Latest => cnt == 0 ? 0f : buf[(head - 1 + N) % N];
         }
 
-        public static Texture2D NewTex() => new Texture2D(GW, GH, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        public static Texture2D NewTex() => new Texture2D(GW, GH, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Point };   // Point, not Bilinear: the texture is StretchToFill-scaled up, and Bilinear blurs the 1px lines into a fat fuzzy smear
 
         public static void Render(Texture2D tex, Color32[] px, params (Series s, Color c, float vmax)[] lines)
         {
@@ -36,6 +47,59 @@ namespace ProceduralWorld
                     if (prevY < 0) prevY = y;
                     for (int yy = Mathf.Min(prevY, y); yy <= Mathf.Max(prevY, y); yy++) px[yy * GW + x] = col;
                     prevY = y;
+                }
+            }
+            tex.SetPixels32(px); tex.Apply();
+        }
+
+        // RenderStacked: stacked-area chart.  Each layer (bottom-most first) is filled from the previous
+        // cumulative top up to the new cumulative top.  Values are normalized per sample so the area always
+        // spans the full chart height.  GC-free: operates on the Color32[] pixel buffer like Render does.
+        // layers order: bottom band first (e.g. photo, then vent, then snow, then hunt on top).
+        public static void RenderStacked(Texture2D tex, Color32[] px, params (Series s, Color c)[] layers)
+        {
+            var bg = new Color32(12, 16, 22, 220);
+            for (int i = 0; i < px.Length; i++) px[i] = bg;
+            for (int xb = 0; xb < GW; xb++) px[xb] = new Color32(40, 48, 58, 255);   // baseline
+
+            if (layers == null || layers.Length == 0) { tex.SetPixels32(px); tex.Apply(); return; }
+
+            int cnt = 0;
+            foreach (var (s, _) in layers) if (s.cnt > cnt) cnt = s.cnt;
+            if (cnt == 0) { tex.SetPixels32(px); tex.Apply(); return; }
+
+            // For each pixel column, map to sample index k, compute per-layer total, then fill bands.
+            for (int x = 0; x < GW; x++)
+            {
+                int k = cnt <= 1 ? cnt - 1 : Mathf.RoundToInt((float)x / (GW - 1) * (cnt - 1));
+                if (k < 0) k = 0; if (k >= cnt) k = cnt - 1;
+
+                // Total (for normalization)
+                float total = 0f;
+                foreach (var (ls, _) in layers)
+                {
+                    if (ls.cnt == 0) continue;
+                    int li = (ls.head - ls.cnt + k + N * 2) % N;
+                    float lv = ls.buf[li]; if (lv < 0f) lv = 0f;
+                    total += lv;
+                }
+                float norm = total > 1e-6f ? total : 1f;
+
+                float cumFrac = 0f;
+                int   yPrev   = 0;
+                foreach (var (ls, c) in layers)
+                {
+                    float lv = 0f;
+                    if (ls.cnt > 0)
+                    {
+                        int li = (ls.head - ls.cnt + k + N * 2) % N;
+                        lv = ls.buf[li]; if (lv < 0f) lv = 0f;
+                    }
+                    cumFrac += lv / norm;
+                    int yTop = Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(cumFrac) * (GH - 2)), 0, GH - 1);
+                    Color32 col32 = c;
+                    for (int yy = yPrev; yy <= yTop; yy++) px[yy * GW + x] = col32;
+                    yPrev = yTop + 1;
                 }
             }
             tex.SetPixels32(px); tex.Apply();

@@ -59,11 +59,16 @@ namespace ProceduralWorld.Life
         public PartGene root = new PartGene();
         public float swimFreq = 1f;   // body-level swimming frequency (Hz) -- one coherent rhythm for the whole body
         public float swimWave = 1f;   // phase lag per body segment (rad) -- sets the traveling wave's wavelength
+        public float sessility = 0f;  // P1: 0 = free-swimming (today's behavior under sessileFromGene=0), 1 = rooted; promotes SessileGate to an evolved gene
+        public float tropism  = 0f;   // P1: 0 = no tilt (today's geometry under TropismAngle=0), 1 = full phototropic Surface tilt at develop time
 
-        public BodyGenome Clone() => new BodyGenome { root = root.Clone(), swimFreq = swimFreq, swimWave = swimWave };
+        public BodyGenome Clone() => new BodyGenome { root = root.Clone(), swimFreq = swimFreq, swimWave = swimWave, sessility = sessility, tropism = tropism };
 
         static float F(System.Random r) => (float)r.NextDouble();
         static float J(System.Random r, float a) => (float)(r.NextDouble() - 0.5) * 2f * a;
+        // P1: dedicated stream for INERT plant-gene jitter. Using a separate Random (not the shared `r`) keeps the
+        // active swim/structure mutation stream byte-identical while sessility/tropism still drift heritably.
+        static readonly System.Random _geneRng = new System.Random(0x50A17);
 
         // ---- a random initial creature: a core segment + a few parts, kept small ----
         public static BodyGenome Random(System.Random r)
@@ -72,6 +77,8 @@ namespace ProceduralWorld.Life
             {
                 swimFreq = 0.5f + 1.5f * F(r),   // born with a coherent wave -> random bodies actually swim, with variation
                 swimWave = 0.4f + 1.6f * F(r),
+                sessility = 0f,   // P1: born free-swimming; LITERAL 0 consumes NO rng draw -> founder stream byte-identical
+                tropism   = 0f,   // P1: born untilted;      LITERAL 0 consumes NO rng draw -> founder stream byte-identical
                 root = new PartGene
                 {
                     type = PartType.Segment,
@@ -110,6 +117,10 @@ namespace ProceduralWorld.Life
             var g = Clone();
             g.swimFreq = Mathf.Clamp(g.swimFreq + J(r, rate * 1.5f), 0.2f, 2.5f);   // gait frequency + wavelength evolve...
             g.swimWave = Mathf.Clamp(g.swimWave + J(r, rate * 2f), 0f, 3.5f);        // ...so optimal joint use is discovered
+            // P1: plant genes drift from the SEPARATE _geneRng so the shared `r` mutation stream is untouched
+            // -> heritable + variable (selection works once sessileFromGene/TropismAngle ramp) yet byte-identical while inert.
+            g.sessility = Mathf.Clamp01(g.sessility + J(_geneRng, rate * 1.5f));
+            g.tropism   = Mathf.Clamp01(g.tropism   + J(_geneRng, rate * 1.5f));
             var nodes = new List<(PartGene part, PartGene parent)>();
             Collect(g.root, null, nodes);
 
@@ -158,8 +169,11 @@ namespace ProceduralWorld.Life
             return g;
         }
 
-        static void EnsureMouth(BodyGenome g, System.Random r)
+        // needsMouth defaults TRUE so every existing caller (animals) is byte-identical. A P1 phototroph
+        // (sessility high / carnivory==0) will pass false to skip the forced Intake -- the ONE neutrality seam.
+        static void EnsureMouth(BodyGenome g, System.Random r, bool needsMouth = true)
         {
+            if (!needsMouth) return;                                                // phototroph: no forced mouth
             var nodes = new List<(PartGene part, PartGene parent)>();
             Collect(g.root, null, nodes);
             foreach (var (p, _) in nodes) if (p.port == PortMode.Intake) return;   // already has a mouth
@@ -370,8 +384,9 @@ namespace ProceduralWorld.Life
         const float SurfaceThickness = 0.04f;
         const int MaxParts = 28;
         const int MaxDepth = 6;
+        public static float TropismAngle = 0f;   // P1: degrees of phototropic Surface tilt at full tropism; 0 = identity geometry (byte-neutral); P7 ramps it
 
-        class Ctx { public Transform root; public List<AeroSurface> surfaces; public int parts; }
+        class Ctx { public Transform root; public List<AeroSurface> surfaces; public int parts; public BodyGenome g; }   // P1: g threaded for tropism tilt
 
         public static GameObject Develop(BodyGenome g, out List<AeroSurface> surfaces) => Develop(g, out surfaces, out _);
 
@@ -384,7 +399,7 @@ namespace ProceduralWorld.Life
             rb.useGravity = true;
             rb.angularDamping = 2.5f;
 
-            var ctx = new Ctx { root = root.transform, surfaces = surfaces, parts = 0 };
+            var ctx = new Ctx { root = root.transform, surfaces = surfaces, parts = 0, g = g };
             float mass = BuildSubtree(g.root, root.transform, 1f, 0, ctx);
             rb.mass = Mathf.Max(0.2f, mass);
             builtParts = ctx.parts;
@@ -400,6 +415,10 @@ namespace ProceduralWorld.Life
             pivot.transform.SetParent(parentPivot, false);
             pivot.transform.localPosition = new Vector3(p.attach.x * side, p.attach.y, p.attach.z);
             pivot.transform.localRotation = Quaternion.Euler(p.orient.x, p.orient.y * side, p.orient.z * side);
+            // P1: phototropic tilt of lifting Surfaces. TropismAngle=0 short-circuits (&&) so ctx.g.tropism is never
+            // read and localRotation is untouched -> identity geometry (byte-neutral). P7 ramps TropismAngle.
+            if (p.type == PartType.Surface && TropismAngle > 0f)
+                pivot.transform.localRotation = Quaternion.AngleAxis(ctx.g.tropism * TropismAngle, Vector3.right) * pivot.transform.localRotation;
 
             var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
             cube.transform.SetParent(pivot.transform, false);

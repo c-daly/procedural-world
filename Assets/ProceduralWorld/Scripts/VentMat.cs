@@ -33,16 +33,23 @@ namespace ProceduralWorld
             }
         }
 
-        public void Tick(float dt)
+        // matFluxPerVent = the mat's share of the vent's finite chemical flux (energy/sec); matYield = mat biomass
+        // produced per unit flux. Growth is purely flux-driven and space-limited (logistic space term), with a defense
+        // cost. No free logistic growth rate: the mat can only grow as fast as the flux allows. A seedRate trickle
+        // ensures a grazed-flat mat can recover. Called with matFluxPerVent = (1-ventDirectShare)*ventEnergy so the
+        // remaining flux fraction goes to direct-symbiosis creatures (Src.Chemo path in OceanColony).
+        public void Tick(float dt, float matFluxPerVent, float matYield)
         {
             // the best-standing mat (highest biomass fraction) is the winning strain; its defenses spread
             int best = 0; float bestR = -1f;
             for (int i = 0; i < n; i++) { float r = biomass[i] / Mathf.Max(cap[i], 1e-3f); if (r > bestR) { bestR = r; best = i; } }
             for (int i = 0; i < n; i++)
             {
-                float g = growth * (1f - defenseCost * (tough[i] + toxic[i]));   // defenses cost growth
                 float b = biomass[i], c = cap[i];
-                b += g * b * (1f - b / Mathf.Max(c, 1e-3f)) * dt + seedRate * c * dt;
+                // Flux-driven, space-limited gain: vent supplies energy, mat converts it to biomass.
+                // (1 - b/c) = space saturation (0 when full); defenses slow conversion.
+                float gain = matFluxPerVent * matYield * (1f - b / Mathf.Max(c, 1e-3f)) * (1f - defenseCost * (tough[i] + toxic[i]));
+                b += gain * dt + seedRate * c * dt;
                 biomass[i] = Mathf.Clamp(b, 0f, c);
                 if (i != best)
                 {

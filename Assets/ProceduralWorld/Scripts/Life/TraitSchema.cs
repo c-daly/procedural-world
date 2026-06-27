@@ -6,12 +6,12 @@ namespace ProceduralWorld.Life
     {
         public const int F_Met=0, F_Feed=1, F_Loco=2, F_Crack=3, F_Detox=4, F_Press=5, F_Sense=6,
                          F_Photo=7, F_Chemo=8, F_Baro=9, F_Smell=10, F_Lateral=11, F_Electro=12,
-                         F_Detritus=13, F_Count=14;
+                         F_Detritus=13, F_Immune=14, F_Count=15;
 
         // Length MUST equal F_Count (one name per slot). Order matches the F_* indices above.
         public static readonly string[] Names = {
             "metabolism","feeding","locomotion","jaws","detox","pressure","senses",
-            "photosynthesis","chemosynthesis","baroreception","smell","lateral line","electroreception","detritus"
+            "photosynthesis","chemosynthesis","baroreception","smell","lateral line","electroreception","detritus","immunity"
         };
 
         // 0 photo (plankton) / 1 chemo (vent) / 2 detritus (marine snow). Identical >= tie-rule everywhere.

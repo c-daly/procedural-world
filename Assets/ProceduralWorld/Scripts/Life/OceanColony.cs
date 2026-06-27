@@ -47,6 +47,8 @@ namespace ProceduralWorld.Life
         public int detrPerSite = 2;                             // detritivore founders per site
         public float mouthRef = 0.4f, mouthCapMax = 3f;   // mouth gape that yields ~1x feeding; saturation ceiling
         public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f, predHalf = 1.5f;   // predation: meat->energy, hunting->mortality. predHalf = half-saturation of the predation-MORTALITY term (type-II response): bounds runaway local predator pressure so over-predation can't crash prey then predator (boom-bust guardrail; behavior-neutral while carnivory~0)
+        [Range(0f, 1f)] public float predConserve = 0f;   // 0 = TODAY: HUNT mints FREE crowd-proportional energy from preyMass (byte-identical). 1 = CONSERVED: this FRACTION of each hunter's bite is drawn from a FINITE per-cell prey-ENERGY pool (c.energy is the conserved currency; mass is immutable post-birth) and debited back to real prey one tick later, energy-weighted. Ramp 0->1 live to confirm the single ball DISPERSES and the colony does NOT collapse.
+        public float predKillBoost = 0f;   // OPTIONAL lever (OFF by default -> byte-neutral). Amplifies the predation-DEATH roll so crowds become LETHAL, not just drained: risk *= (1 + predConserve*predKillBoost). Raise only AFTER predConserve is ramped, to restore visible cause-1 predation deaths or add lethal-crowd dispersal. 0 -> x1 -> identical kill rate.
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
         [Range(0f, 1f)] public float densityBrake = 1f;   // ARTIFICIAL density brake strength. 1 = full (reproduction -> 0 as a guild fills its carryingCap share); 0 = REMOVED -> reproduction is purely energy/food-gated and the colony self-limits at the NATURAL food carrying capacity (no artificial governor; maxCount stays only as a hard perf safety ceiling).
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
@@ -68,7 +70,9 @@ namespace ProceduralWorld.Life
         public float deepSpeed = 0.6f, deepBlend = 180f;   // deep thermohaline conveyor: slower than the surface, takes over below ~deepBlend metres
 
         [Header("Rifters (vents / flux-sharing)")]
-        public float ventEnergy = 8f;               // energy/sec a vent emits, split by proximity
+        public float ventEnergy = 8f;               // energy/sec a vent emits (the finite chemical flux), split between mat (Src.Bacteria) and direct symbiosis (Src.Chemo)
+        public float ventDirectShare = 0.4f;        // 0..1 fraction of vent flux routed to direct symbiosis (Src.Chemo) vs the bacterial mat (Src.Bacteria). 0.4 = mostly mat-grazing + a direct-symbiosis path; the finite flux is shared. Knob: raise for more symbiotic Chemo, lower toward 0 for mat-only.
+        public float ventMatYield = 0.08f;          // mat biomass produced per unit of mat-share flux; calibrated so ventMat.AvgBiomass() ≈ 0.67 (the historical equilibrium) at ventDirectShare=0
         public float riftSpeed = 2.0f;
 
         [Header("Snow")]
@@ -93,6 +97,12 @@ namespace ProceduralWorld.Life
         public float escapeAgility = 0f;   // A3: agile-escape factor; multiplies (1+sizeDefense*bulk) -- armored OR fast
         public float huntAgility = 0f;     // A4: hunt-acuity bonus for streamlined predators
         public float reachFromSpeed = 0f;  // A1: opt-in speed-to-probe-radius coupling (default 0 = step-length only)
+
+        [Header("Plant genes (P1 — byte-neutral until ramped)")]
+        [Tooltip("0 = SessileGate uses today's hard-coded niche constants (byte-identical). 1 = SessileGate lerps fully from genome.sessility.")]
+        public float sessileFromGene = 0f;
+        [Tooltip("Reserved for P7 (currently unwired). The live P1 develop-time tilt control is BodyGraph CreatureBuilder.TropismAngle (also 0 = identity).")]
+        public float tropismGain = 0f;
 
         [Header("Form selection")]
         public float formSelectionStrength = 0f;   // Leg B: 0 = identity (byte-identical); ramp in Task 14
@@ -123,11 +133,35 @@ namespace ProceduralWorld.Life
         // Archetype is set ONCE (the founding form) and never updated: divergence is measured cumulatively
         // from the species origin, so each new split founds a fresh cluster around the diverging body.
         // OPEN-ENDED: clusters grow without bound; gradualness is governed ONLY by speciesThreshold + mutation.
-        public float speciesThreshold = 0.80f;  // cosine cutoff; HIGHER = stricter = more clusters (faster radiation); LOWER = looser = fewer; empirical sweet-spot 0.80 (parent→child cosines run 0.78-0.9996; 0.80 gives gradual 3→15 census rows over ~2 min)
-        // Unbounded cluster storage: each live cluster has an archetype vector + a generated Latin epithet.
-        // Dead slots are nulled in Log() and reused (index stability: live e.plan always maps to correct entry).
-        readonly List<float[]> clusterArch = new List<float[]>();   // archetype body vector per cluster; null = slot vacant
-        readonly List<string>  clusterName = new List<string>();    // generated epithet per cluster (stable per slot)
+        public float speciesThreshold = 0.90f;  // cosine cutoff on the genome fingerprint; HIGHER = stricter = more species. 0.90 = coarse/visible (starts at 3 guilds, slow budding); ~0.95 = fine (~75). Retune with speciesGeneWeight (signature is the 34-D whole-genome fingerprint, not the old 7-D morphology).
+        public float genusThreshold  = 0.80f;  // coarser cosine cutoff: a species founds a new genus only when its centroid falls < genusThreshold from its genus centroid (genus budding, one rank above species).
+        // Higher Linnaean-rank thresholds (coarsening upward), passed live into the taxonomy each census window.
+        // A rank-(L-1) clade founds a new rank-L clade when its centroid drifts past thr[L] from its rank-L parent.
+        // For the current animal-only colony these top ranks mostly sit at 1 until divergence deepens. TUNE-tab knobs.
+        public float familyThreshold = 0.70f;
+        public float orderThreshold  = 0.60f;
+        public float classThreshold  = 0.50f;
+        public float phylumThreshold = 0.40f;
+        public float kingdomThreshold = 0.30f;
+        // A species is a cluster in GENOME space. The fingerprint is the WHOLE genotype: the body-plan genes
+        // (PartGene tree aggregates + swimFreq/swimWave/sessility/tropism scalars) at weight 1, plus the eff[]
+        // trait genes (which CONTAIN the photo/chemo/detritus trophy genes -> trophy/omnivory/drift handled) and
+        // carnivory at speciesGeneWeight so diet separates guilds (vent≠photo) instead of being diluted by the
+        // body-plan genes. Cached per creature (genotype is fixed for life); each newborn is compared to its
+        // species' MOVING CENTROID (mean fingerprint of living members) and buds only on real genetic divergence.
+        public float speciesGeneWeight = 2.5f;   // weight on the trait/diet genes (eff[]+carnivory) in the fingerprint so trophy separates guilds; lower = diet matters less vs body genes
+        const int GenoVecLen = 18 + F_Count + 1;   // 14 body-tree genes + 4 body scalar genes + 15 eff genes + carnivory = 34
+        public int speciesMinPop = 8;   // establishment gate (knob): a cluster counts as a SPECIES only once it holds this many living members; smaller clusters are incipient buds that don't inflate the headline species count
+        // The emergent Linnaean rank ladder (species..kingdom), OBSERVATIONAL ONLY — it names + counts the
+        // population and drives NO selection/energy/movement/reproduction. Replaces the old parallel slot-indexed
+        // Lists (clusterArch/clusterName/clusterGenus/clusterEstablished/clusterSerial + genusArch/genusName) and
+        // their mint/nearest helpers. e.plan = the SPECIES clade id returned by _taxonomy.Place(...).
+        readonly Taxonomy _taxonomy = new Taxonomy(7, "Animalia");   // 7 ranks: species·genus·family·order·class·phylum·kingdom
+        /// <summary>Live (non-null) genus count; updated in the 8s census window. OBSERVATIONAL.</summary>
+        public int SpeciesGenera { get; private set; }
+        // P0 plant scaffold: the species-mean-field registry (tens of records, not per-cell). Wired into
+        // nothing yet -- memory-only until P2 evolution / P3 grazer adapter / P4 speciation read it.
+        readonly List<PlantSpeciesState> plantSpecies = new List<PlantSpeciesState>();
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
 
@@ -152,13 +186,38 @@ namespace ProceduralWorld.Life
         // Incremented once per birth in Reproduce (no new TrophyOf call); zeroed after the [TROPHY] emit each window.
         readonly int[,] trophTrans = new int[3, 3];
 
+        // --- VIRUS snapshot (read by AnalyticsScreen MOBILITY tab; pure copy, byte-neutral to sim) ---
+        public struct VirusStats
+        {
+            public float avgLoad;        // mean avLoad over cells with hostMass>0
+            public float lysisPerSec;    // lysis deaths per second this window
+            public float virulenceA;     // master dial copy (for display context)
+        }
+        /// <summary>Latest [VIRUS] window snapshot; updated each census pass. Read by AnalyticsScreen MOBILITY tab.</summary>
+        public VirusStats Virus;
+
+        // --- SPECIATION snapshot (read by AnalyticsScreen SPECIATION tab; pure copy, byte-neutral to sim) ---
+        // Updated each logBins pass (~8s).  Zero-cost: just exposes already-computed locals from Log().
+        /// <summary>Established species count (clusters with >= speciesMinPop members) from last census pass.</summary>
+        public int SpeciesLiveClusters { get; private set; }
+        /// <summary>Incipient lineages (1..speciesMinPop-1 members) — buds not yet established. From last census pass.</summary>
+        public int SpeciesIncipient { get; private set; }
+        /// <summary>Occupied bauplan count (distinct pop[i].plan) from last [BINS] pass.</summary>
+        public int SpeciesOccupiedPlans { get; private set; }
+        /// <summary>Lineage fidelity %: offspring that stayed in the parent's species, from last [CHURN] pass. 0–100.</summary>
+        public float SpeciesInheritPct { get; private set; }
+        /// <summary>New daughter species budded this 8s window (offspring that diverged past threshold from their lineage's archetype).</summary>
+        public int SpeciesBudsWindow { get; private set; }
+        /// <summary>Species that went extinct (lineage emptied) this 8s window.</summary>
+        public int SpeciesExtinctWindow { get; private set; }
+
         // --- MOBILITY snapshot (read by AnalyticsScreen MOBILITY tab; pure copy, byte-neutral to sim) ---
         public struct TrophyStats
         {
             public int dietPhoto, dietChemo, dietSnow;     // realized-diet guild counts (who actually eats what this window)
             public int traitPhoto, traitChemo, traitSnow;  // trait/tribe guild counts (genetic trophy; "born as")
             public int inTransit;                          // creatures whose realized diet-guild != their trait trophy
-            public float mixPhoto, mixDeep, mixChemo, mixSnow, mixHunt;  // population intake-fraction by source (sums to ~1)
+            public float mixPhoto, mixDeep, mixChemo, mixSnow, mixHunt, mixBacteria;  // population intake-fraction by source (sums to ~1)
             // purity = 1 - meanMix where meanMix is the per-creature mean Herfindahl mixotrophy index
             // (meanMix = 0 → pure specialists; higher → broader diets).  purity 1.0 = pure specialists; lower = generalists.
             public float purity;
@@ -185,13 +244,14 @@ namespace ProceduralWorld.Life
         // adding a future niche (e.g. land) is +1 enum value + SrcCount bump + 1 accumulate line at its intake site;
         // the census mix readout + diet-guild classification iterate by SrcCount and auto-cover it. Hunt is tracked
         // for the diet mix but is NOT a trophy niche (the diet-guild argmax is over {Photo+DeepMicrobe, Chemo, Snow}).
-        enum Src { Photo = 0, Chemo = 1, Snow = 2, DeepMicrobe = 3, Hunt = 4 }
-        const int SrcCount = 5;
+        enum Src { Photo = 0, Chemo = 1, Snow = 2, DeepMicrobe = 3, Hunt = 4, Bacteria = 5 }
+        const int SrcCount = 6;
         // Maps each realized-diet Src to the trophy trait it should assimilate toward. The single land-extension seam:
         // a new niche = +1 Src enum value, +1 SrcCount, +1 intake-accumulate line at its feeding site, +1 entry here.
         // DeepMicrobe -> F_Photo to MATCH the diet-guild census (photoDiet = inSrc[Photo]+inSrc[DeepMicrobe]);
         // Snow -> F_Detritus; Hunt -> -1 (carnivory is a separate axis, excluded from trophy assimilation).
-        static readonly int[] SrcToTrophyTrait = { F_Photo, F_Chemo, F_Detritus, F_Photo, -1 };
+        // Bacteria (index 5) -> F_Chemo: mat-grazing is still a vent/chemo food source, so it assimilates toward chemo.
+        static readonly int[] SrcToTrophyTrait = { F_Photo, F_Chemo, F_Detritus, F_Photo, -1, F_Chemo };
 
         // One entity = one data record. No GameObject, no Rigidbody.
         class Ent
@@ -206,6 +266,7 @@ namespace ProceduralWorld.Life
             // Leg A form cache (Task 11): cached from Morpho at birth, consumed by FarTick form-fitness terms (Tasks 12+)
             public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
             public int plan = -1;   // Leg C cosine cluster index (unbounded); -1 = not yet assigned
+            public float[] genoVec; // cached whole-genome fingerprint (body-plan + eff + carnivory genes, fixed for life) for species clustering / centroid
             // Perf cache: pre-move plankton cell shared by PASS 1b/1c (hoisted; same value, computed once).
             public int cellPre;
             // Perf cache: eff[]-immutable invariants. eff never mutates during a creature's life (reproduction
@@ -223,15 +284,42 @@ namespace ProceduralWorld.Life
         int nextId;
         System.Random rng;
         OceanFood food; WorldSampler sampler; float seaY;
+        float _worldSize;   // cached at Start for the side-view accessor (sampler.Settings.worldSize)
         Atmosphere atmo;
         OceanField field; volatile bool fieldReady;
         PlanktonField plankton;
         MarineSnowField marineSnow;
         float[] preyMass, predPressure;   // per-cell: meat available + local hunting intensity (predation reuses the plankton grid)
+        // CONSERVED PREDATION (predConserve>0): preyEnergy0 = start-of-tick cell prey-ENERGY snapshot (next tick's debit denominator); preyEnergyPool = a depleting COPY hunters eat from this tick (meat is finite); huntTake = energy actually pulled OUT of prey this tick. prev* are LAST tick's copies (ref-swapped each tick, O(1), zero per-frame GC) so the debit is applied one tick stale -> order-independent + conserving in aggregate.
+        float[] preyEnergy0, prevPreyEnergy0, preyEnergyPool, huntTake, prevHuntTake;
+        // Animal-virus field (Task 3 scaffold). virulenceA=0 is the master off-switch: nothing below runs.
+        // Arrays sized [Cells] or [Cells*AV_H]; allocated in Start beside preyMass/predPressure.
+        const int AV_H = 8;                     // L(c) identity dimension
+        float[] avLoad;                          // [Cells] standing viral load per (x,z) cell
+        float[] avHostMass;                      // [Cells] host mass accumulated this sweep (for density saturation)
+        float[] avLysisAcc;                      // [Cells] realized-lysis burst fuel (cleared each sweep)
+        float[] avKey;                           // [Cells*AV_H] coevolving virus key (starts all-zero)
+        float[] avHostSum;                       // [Cells*AV_H] mass-weighted host-identity accumulator
+        float[] _Lscratch;                       // [AV_H] reused L(c) buffer; no per-creature GC
         VentMat ventMat;                   // the chemosynthetic producer rifters graze, one mat per vent
         float[] sumProx;
         float logTimer;
         float[] _dietPull;   // reusable scratch for the assimilation aggregate (no per-birth GC)
+
+        [Header("Animal-virus (Task 3 scaffold — virulenceA=0 is master off-switch, byte-neutral)")]
+        // virulenceA=0: the gate short-circuits ALL virus machinery (accumulation + AdvanceAnimalVirus).
+        // Nothing runs, no rng draw, no reads/writes — the sim is byte-identical to Task 2 at default.
+        public float virulenceA    = 0f;     // master on/off; lysis scales with this (Task 4)
+        public float vSeedRate     = 0.05f;  // tiny host-presence viral seed so avLoad bootstraps off zero (only active when virulenceA>0, inside AdvanceAnimalVirus)
+        public float avHalf        = 2f;     // load half-saturation for lysis probability
+        public float avDensHalf    = 8f;     // host-density half-saturation (sparse refuges)
+        public float avBurst       = 0.5f;   // how much a lysis event feeds back into avLoad
+        public float avDecay       = 0.12f;  // per-second decay of avLoad in the absence of hosts
+        public float avLoadCap     = 50f;    // maximum avLoad per cell (avoidance of unbounded growth)
+        public float trackRate     = 0.1f;   // how fast avKey lerps toward the dominant host genotype
+        public float lysisP        = 2f;     // exponent on Cosine match (squashes cross-guild residual)
+        public float trophyWeight  = 2f;     // L[0..2] trophy block multiplier (makes one-hot axes dominate)
+        public float avDisperse    = 0.1f;   // fraction of avLoad that disperses to 4 neighbours per sweep
 
         [Header("Near-field (LOD)")]
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
@@ -257,6 +345,7 @@ namespace ProceduralWorld.Life
             var world = FindFirstObjectByType<InfiniteWorld>();
             if (world == null) { Debug.LogWarning("[LIFE] no InfiniteWorld; disabling"); enabled = false; return; }
             sampler = world.Sampler; seaY = world.seaLevelY;
+            _worldSize = sampler.Settings.worldSize;
             Shader.SetGlobalFloat("_SeaLevelY", seaY);   // feeds CreatureLit's depth-fade water-depth term
             atmo = FindFirstObjectByType<Atmosphere>();
             fpc = FindFirstObjectByType<FirstPersonController>();    // disabled while inspecting so the mouse is a pointer
@@ -265,7 +354,19 @@ namespace ProceduralWorld.Life
                 sampler.Settings.equatorZ, sampler.Settings.poleDistance, plantBands, seaY, sampler) { baseGrowth = planktonGrowth };
             marineSnow = new MarineSnowField(sampler.Settings.worldSize, 256);
             preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
+            preyEnergy0    = new float[plankton.Cells]; prevPreyEnergy0 = new float[plankton.Cells];
+            preyEnergyPool = new float[plankton.Cells];
+            huntTake       = new float[plankton.Cells]; prevHuntTake    = new float[plankton.Cells];
             grazeClaim = new float[plankton.Cells]; snowClaim = new float[plankton.Cells];
+            // Animal-virus scaffold (Task 3): allocate beside preyMass/predPressure.
+            // avLoad/avKey start all-zero (default float[]); _Lscratch is the L(c) scratch buffer.
+            int avCells = plankton.Cells;
+            avLoad     = new float[avCells];
+            avHostMass = new float[avCells];
+            avLysisAcc = new float[avCells];
+            avKey      = new float[avCells * AV_H];   // starts all-zero
+            avHostSum  = new float[avCells * AV_H];
+            _Lscratch  = new float[AV_H];
             // Leg B: allocate niche-optima state (Task 13)
             nichePop = new int[3];   // 3 trophy guilds: 0=photo, 1=chemo, 2=detritus
             T_niche  = new float[6, 4];   // 6 niches (troph 0-2 × carnBand 0-1), 4-component FormVec {fineness, bulk/area, propArea, asymmetry}
@@ -283,6 +384,16 @@ namespace ProceduralWorld.Life
             T_niche[4, 0] = 4.5f; T_niche[4, 1] = 0.4f; T_niche[4, 2] = 0.15f; T_niche[4, 3] = 0.1f;
             // Detritus cruiser carnivore (troph=2, carnBand=1): more streamlined, higher propArea
             T_niche[5, 0] = 5.5f; T_niche[5, 1] = 0.45f; T_niche[5, 2] = 0.25f; T_niche[5, 3] = 0.05f;
+            // --- P0 plant scaffold (byte-neutral): seed ONE mean-field species, wired into nothing ---
+            {
+                _ = PlantSpeciesNames.Names.Length;                 // force the static ctor -> boot assert runs
+                var pg   = BodyGenome.Random(rng);                  // reuse the shared body-plan grammar
+                var pm   = pg.Measure();                            // reuse Measure() -- area/bulk/length already cover plant form
+                var pfv  = BodyVecM(pm, pg.PartCount());            // freeze the formVec (float[7]); real part count (I6: BodyVecM[0]=parts/8, NOT 1)
+                var peff = new float[PlanktonField.P_Count];        // mean alleles, P_*-indexed; all 0 this phase
+                plantSpecies.Add(new PlantSpeciesState(pg, peff, pfv) { name = "Phyton-seed" });
+                Debug.Log($"[PLANTSCAFFOLD] species {plantSpecies.Count} | P_Count {PlanktonField.P_Count} | formVec.len {pfv.Length} | assert OK");
+            }
             BuildHaze();
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
@@ -381,7 +492,7 @@ namespace ProceduralWorld.Life
             e.speed = Mathf.Lerp(rawSpeed, Mathf.Clamp(rawSpeed, speedFloor, speedCeil), swimGain01); // clamp RAMPS in; at swimGain=0 e.speed == rawSpeed UNCLAMPED
             e.intakeThisTick = 0f;
             e.burnThisTick   = 0f;
-            if (e.inSrc == null) e.inSrc = new float[SrcCount]; else System.Array.Clear(e.inSrc, 0, e.inSrc.Length);   // OBSERVATION-ONLY: lazy-alloc + zero per-source intake (reused across pooling)
+            if (e.inSrc == null || e.inSrc.Length < SrcCount) e.inSrc = new float[SrcCount]; else System.Array.Clear(e.inSrc, 0, e.inSrc.Length);   // length check, not just null (same domain-reload empty-array guard as _dietPull)   // OBSERVATION-ONLY: lazy-alloc + zero per-source intake (reused across pooling)
             e.births         = 0;   // G7: analytics counter reset on pooled reuse so reused Ent starts clean
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
         }
@@ -394,45 +505,71 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
-            // Leg C cosine speciation — OPEN-ENDED unbounded clusters.
-            // Scan all live clusters for the cosine-nearest archetype. Join if best >= speciesThreshold;
-            // otherwise mint a new cluster freely (no cap). Dead slots (null) are reused first.
-            var cv = BodyVecM(m, e.parts);
-            int bestCode = -1; float bestSim = -1f;
-            for (int k = 0; k < clusterArch.Count; k++)
-            {
-                if (clusterArch[k] == null) continue;
-                float s2 = Cosine(cv, clusterArch[k]);
-                if (s2 > bestSim) { bestSim = s2; bestCode = k; }
-            }
-            if (bestCode >= 0 && bestSim >= speciesThreshold)
-            {
-                e.plan = bestCode;   // join nearest existing cosine cluster (same species)
-            }
-            else
-            {
-                // Genuinely new form: mint a new cluster. Reuse a dead slot if one exists; else append.
-                int freeSlot = -1;
-                for (int k = 0; k < clusterArch.Count; k++) { if (clusterArch[k] == null) { freeSlot = k; break; } }
-                if (freeSlot >= 0)
-                {
-                    clusterArch[freeSlot] = cv;
-                    clusterName[freeSlot] = GenerateClusterEpithet(cv, freeSlot);
-                    e.plan = freeSlot;
-                }
-                else
-                {
-                    // No dead slot — append a fresh cluster.
-                    int newIdx = clusterArch.Count;
-                    clusterArch.Add(cv);
-                    clusterName.Add(GenerateClusterEpithet(cv, newIdx));
-                    e.plan = newIdx;
-                }
-            }
-            // [CHURN] tracking: count births where child kept the parent's bauplan (logBins gate applied in Log())
+            // Speciation — LINEAGE-BASED + WHOLE-GENOME (heritable; animals do NOT float between species).
+            // The species signature is the unified GENOME FINGERPRINT (body-plan genes + eff[] trait genes incl.
+            // trophy + carnivory; see GenomeVec), cached on the Ent. Placement is delegated to the emergent rank
+            // ladder: a newborn INHERITS its parent's species (no floating) and only BUDS a daughter when its
+            // genome diverges past speciesThreshold from the species' MOVING CENTROID; founders bin to the nearest
+            // species else mint, finding/minting a genus. e.plan = the SPECIES clade id (observational only — names /
+            // census / analytics; drives NO selection, so this is ecology-neutral).
+            e.genoVec = GenomeVec(e.genome, e.eff, e.carnivory);
+            e.plan = _taxonomy.Place(e.genoVec, prevPlan, speciesThreshold, genusThreshold);
+            // [CHURN] tracking: count births where child kept the parent's species (logBins gate applied in Log())
             if (prevPlan >= 0) { _churnTotal++; if (e.plan == prevPlan) _churnInherited++; }
             pop.Add(e);   // (swim-eval removed: it spawned a real physics swimmer per birth and discarded the result -- pure overhead)
             return e;
+        }
+
+        struct GAcc { public int n, surf, mouth, mir, maxDepth; public float sx, sy, sz, dens, om, am, jf, ja, jp; }
+
+        // Walk the PartGene tree, accumulating raw body-plan GENE values (not the developed phenotype).
+        static void AccumGenes(PartGene p, int depth, ref GAcc a)
+        {
+            if (p == null) return;
+            a.n++;
+            a.sx += p.size.x; a.sy += p.size.y; a.sz += p.size.z;
+            a.dens += p.density;
+            a.om += p.orient.magnitude; a.am += p.attach.magnitude;
+            a.jf += p.jFreq; a.ja += p.jAmp; a.jp += p.jPhase;
+            if (p.type == PartType.Surface) a.surf++;
+            if (p.port == PortMode.Intake) a.mouth++;
+            if (p.mirror) a.mir++;
+            if (depth > a.maxDepth) a.maxDepth = depth;
+            var ch = p.children;
+            if (ch != null) for (int i = 0; i < ch.Count; i++) AccumGenes(ch[i], depth + 1, ref a);
+        }
+
+        // Whole-genome fingerprint (GenoVecLen axes): body-plan tree gene aggregates + scalar genes (weight 1),
+        // then the eff[] trait genes + carnivory (weight speciesGeneWeight). One genetic continuum; cosine-compared.
+        float[] GenomeVec(BodyGenome g, float[] eff, float carnivory)
+        {
+            var v = new float[GenoVecLen];
+            var a = new GAcc();
+            if (g != null) AccumGenes(g.root, 0, ref a);
+            float inv = a.n > 0 ? 1f / a.n : 0f;
+            v[0]  = a.n / 8f;
+            v[1]  = a.surf * inv;
+            v[2]  = a.mouth * inv;
+            v[3]  = (a.sx * inv) / 2f;
+            v[4]  = (a.sy * inv) / 1f;
+            v[5]  = (a.sz * inv) / 2f;
+            v[6]  = (a.dens * inv) / 6f;
+            v[7]  = (a.om * inv) / 30f;
+            v[8]  = (a.am * inv) / 1f;
+            v[9]  = a.mir * inv;
+            v[10] = a.maxDepth / 6f;
+            v[11] = (a.jf * inv) / 2f;
+            v[12] = (a.ja * inv) / 40f;
+            v[13] = (a.jp * inv) / 6.283f;
+            v[14] = (g != null ? g.swimFreq / 2.5f : 0f);
+            v[15] = (g != null ? g.swimWave / 3.5f : 0f);
+            v[16] = (g != null ? g.sessility : 0f);
+            v[17] = (g != null ? g.tropism  : 0f);
+            float w = speciesGeneWeight;
+            int o = 18;
+            for (int i = 0; i < F_Count; i++) v[o + i] = (eff != null && i < eff.Length ? eff[i] : 0f) * w;
+            v[o + F_Count] = carnivory * w;
+            return v;
         }
 
         float[] MutateEff(float[] src)
@@ -482,45 +619,114 @@ namespace ProceduralWorld.Life
             };
         }
 
-        // Cosine similarity of two equal-length vectors (returns 1 for identical direction).
-        // Returns 1 if either vector is zero-length (degenerate founders never speciate away from themselves).
-        static float Cosine(float[] a, float[] b)
+        // (The whole-vector Cosine(float[],float[]) moved to Taxonomy with the species/genus clustering it served.)
+
+        // Cosine offset-overload: compares a[aOff..aOff+len] vs b[0..len] without copying.
+        // Zero-length / zero-norm guard returns 0 (unknown match, not 1) because in the virus context
+        // a degenerate key has no direction and should not match anything.
+        static float Cosine(float[] a, int aOff, float[] b, int len)
         {
             float dot = 0f, na = 0f, nb = 0f;
-            for (int i = 0; i < a.Length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+            for (int i = 0; i < len; i++)
+            {
+                float ai = a[aOff + i], bi = b[i];
+                dot += ai * bi; na += ai * ai; nb += bi * bi;
+            }
             float denom = Mathf.Sqrt(na * nb);
-            return denom < 1e-9f ? 1f : dot / denom;
+            return denom < 1e-9f ? 0f : dot / denom;
         }
 
-        // Leg C open-ended naming: derive a descriptive Latin-ish epithet from the archetype body vector.
-        // cv = BodyVecM components: [0]=parts/8, [1]=bulk/area, [2]=swimProxy/2, [3]=asymmetry/0.5,
-        //                           [4]=fineness/6, [5]=propArea/0.4, [6]=compactness/1.
-        // Dominant feature picks the root; a deterministic suffix from the cluster index disambiguates.
-        static string GenerateClusterEpithet(float[] cv, int idx)
+        // FillL: project a creature's identity into the AV_H-dimensional L(c) vector.
+        // Trophy axes (L[0..2]) are multiplied by trophyWeight so the one-hot guild marker
+        // dominates the cosine — a drifter-tuned key matches ~1 on drifters, ~0 on rifters.
+        // Non-trophy axes are clamped to [0,1] so they don't dilute the trophy signal.
+        // Instance method (not static) because trophyWeight is an instance dial.
+        void FillL(float[] dst, Ent c)
         {
-            // Find the most distinctive axis (highest normalised value)
-            // Axis weights: fineness high→gracilis, bulk/area high→robustus, parts high→segmentatus,
-            //               asymmetry high→asymmetrus, swimProxy high→velox, propArea high→velifer, compactness high→globosus.
-            string[] roots = { "segmentatus", "robustus", "velox", "asymmetrus", "gracilis", "velifer", "globosus" };
-            int best = 0; float bestV = cv[0];
-            for (int i = 1; i < cv.Length && i < roots.Length; i++)
-                if (cv[i] > bestV) { bestV = cv[i]; best = i; }
-            // Latin suffix disambiguator: a-z cycling, then aa, ab, …
-            string suffix;
-            if (idx < 26) suffix = ((char)('a' + idx)).ToString();
-            else { int hi = idx / 26 - 1, lo = idx % 26; suffix = ((char)('a' + hi)).ToString() + ((char)('a' + lo)).ToString(); }
-            return roots[best] + "-" + suffix;
+            dst[0] = c.eff[F_Photo]    * trophyWeight;
+            dst[1] = c.eff[F_Chemo]    * trophyWeight;
+            dst[2] = c.eff[F_Detritus] * trophyWeight;
+            dst[3] = Mathf.Clamp01(c.eff[F_Crack]);
+            dst[4] = Mathf.Clamp01(c.eff[F_Detox]);
+            dst[5] = Mathf.Clamp01(c.eff[F_Press]);
+            dst[6] = c.carnivory;
+            dst[7] = c.bulk;
         }
 
-        // Safe cluster epithet lookup: returns the stored name for a live cluster, or "incertae" for invalid index.
-        string ClusterEpithetOf(int plan) =>
-            (plan >= 0 && plan < clusterName.Count && clusterName[plan] != null) ? clusterName[plan] : "incertae";
+        // AdvanceAnimalVirus: per-cell key tracking + load update + load disperse + clear avLysisAcc.
+        // Called once per full plankton sweep (same cadence as marineSnow.Tick).
+        // At virulenceA=0 this method is never called (the call site is gated).
+        void AdvanceAnimalVirus(float sweepDt)
+        {
+            if (avLoad == null || avKey == null) return;   // resilient to editor domain-reload
+            int cells = plankton.Cells;
 
-        // Full 3-part binomial: "Pelagodon velox-b" — genus from trophic guild, species from cluster epithet.
+            // Step 1: lerp avKey toward normalize(avHostSum) where there are hosts.
+            // The key chases whoever is locally dominant; when that tribe is culled its share drops
+            // and the key rotates to the new winner (kill-the-winner dynamics).
+            for (int cell = 0; cell < cells; cell++)
+            {
+                if (avHostMass[cell] <= 1e-3f) continue;   // no hosts this sweep -> key stays put
+                int base8 = cell * AV_H;
+                // Compute norm of the mass-weighted host-sum slice.
+                float norm = 0f;
+                for (int k = 0; k < AV_H; k++) { float v = avHostSum[base8 + k]; norm += v * v; }
+                norm = Mathf.Sqrt(norm);
+                float invNorm = 1f / Mathf.Max(norm, 1e-3f);
+                for (int k = 0; k < AV_H; k++)
+                    avKey[base8 + k] = Mathf.Lerp(avKey[base8 + k], avHostSum[base8 + k] * invNorm, trackRate);
+            }
+
+            // Step 2: update avLoad = Clamp(avLoad + (avBurst*avLysisAcc - avDecay*avLoad + seed)*sweepDt, 0, avLoadCap).
+            // SEED: where hosts exist, a tiny viral presence so avLoad can bootstrap off zero. Without it,
+            // avLoad=0 -> loadSat=0 -> no lysis -> avLysisAcc=0 -> avLoad stays 0 forever (the virus never starts).
+            // The seed floors avLoad at ~vSeedRate/avDecay where hosts are; the kill-the-winner dynamics build above it.
+            for (int cell = 0; cell < cells; cell++)
+            {
+                float seed = (avHostMass[cell] > 1e-3f) ? vSeedRate : 0f;
+                avLoad[cell] = Mathf.Clamp(avLoad[cell] + (avBurst * avLysisAcc[cell] - avDecay * avLoad[cell] + seed) * sweepDt, 0f, avLoadCap);
+            }
+
+            // Step 3: 4-neighbour wrap-around disperse of avLoad at rate avDisperse.
+            // Mirror the pattern used for predPressure / PlanktonField neighbours.
+            if (avDisperse > 0f)
+            {
+                // PlanktonField is a square n×n grid; Rows==n==cols.
+                int n = plankton.Rows;
+                // Use a scratch copy of the load before dispersal to avoid order-dependent writes.
+                // Allocate lazily (one allocation ever; same order as preyMass pattern).
+                if (_avLoadScratch == null || _avLoadScratch.Length != cells) _avLoadScratch = new float[cells];
+                System.Array.Copy(avLoad, _avLoadScratch, cells);
+                float keep = 1f - avDisperse;
+                float frac = avDisperse * 0.25f;
+                for (int r = 0; r < n; r++)
+                {
+                    int rN = (r + 1) % n, rS = (r + n - 1) % n;
+                    for (int c2 = 0; c2 < n; c2++)
+                    {
+                        int cE = (c2 + 1) % n, cW = (c2 + n - 1) % n;
+                        int ci = r * n + c2;
+                        avLoad[ci] = _avLoadScratch[ci] * keep
+                            + _avLoadScratch[rN * n + c2] * frac
+                            + _avLoadScratch[rS * n + c2] * frac
+                            + _avLoadScratch[r  * n + cE] * frac
+                            + _avLoadScratch[r  * n + cW] * frac;
+                    }
+                }
+            }
+
+            // Step 4: clear avLysisAcc for the next sweep.
+            System.Array.Clear(avLysisAcc, 0, cells);
+        }
+        float[] _avLoadScratch;   // scratch buffer for the avLoad disperse step; allocated once lazily
+
+        // Binomial: emergent "Genus species" from the taxonomy. Falls back to Narrative.Name if the genus is not
+        // yet assigned (very early, or a -1 plan), so a creature always has a displayable name.
         string FullNameOf(Ent c)
         {
-            string twoArg = Narrative.Name(c.eff, c.carnivory);
-            return c.plan >= 0 ? twoArg + " " + ClusterEpithetOf(c.plan) : twoArg;
+            string genus = _taxonomy.GenusOf(c.plan);
+            if (genus != null) return _taxonomy.BinomialOf(c.plan);   // genus assigned -> emergent binomial
+            return Narrative.Name(c.eff, c.carnivory);                // fallback: name not yet assigned
         }
 
         // Leg B (Task 13): inline morpho-distance from Ent to a T_niche row (allocation-free hot path).
@@ -644,6 +850,7 @@ namespace ProceduralWorld.Life
             float secs = birthRateTimer; birthRateTimer = 0f;
             float rate = (bornPhotoI + bornChemoI + bornDetrI) / secs;
             float ph = bornPhotoI / secs, ve = bornChemoI / secs, sn = bornDetrI / secs;
+            BirthRatePhotic = ph; BirthRateVent = ve; BirthRateSnow = sn;   // expose for analytics chart (OBSERVATION-ONLY)
             if (birthRateLog) Debug.Log($"[BIRTHS] {rate:F0}/s  photic {ph:F0} vent {ve:F0} snow {sn:F0}  | pop {pop.Count}");
             if (prevBirthRate >= 1f && rate >= birthSpikeFloor && rate >= prevBirthRate * birthSpikeFactor)
             {
@@ -800,8 +1007,14 @@ namespace ProceduralWorld.Life
                 $"senses ({SeesBy(e)}) — eye {e.eff[F_Sense]:F2} nose {e.eff[F_Smell]:F2} line {e.eff[F_Lateral]:F2} spark {e.eff[F_Electro]:F2}";
             var content = new GUIContent(body);
             Vector2 sz = inspStyle.CalcSize(content);
-            float gx = Mathf.Clamp(sp.x + box * 0.5f + 10f, 6f, Screen.width - sz.x - 6f);   // panel beside the highlighted creature
-            float gy = Mathf.Clamp(guiY - sz.y * 0.5f, 6f, Screen.height - sz.y - 6f);
+            // Place the panel in the roomy quadrant AWAY from the creature (never over it); solid opaque backing so it reads over the busy 3D scene.
+            float gx = sp.x < Screen.width * 0.5f ? sp.x + box * 0.5f + 12f : sp.x - box * 0.5f - 12f - sz.x;
+            gx = Mathf.Clamp(gx, 6f, Screen.width - sz.x - 6f);
+            float gy = guiY < Screen.height * 0.5f ? guiY + 12f : guiY - 12f - sz.y;
+            gy = Mathf.Clamp(gy, 6f, Screen.height - sz.y - 6f);
+            var insPrev = GUI.color; GUI.color = new Color(0.04f, 0.06f, 0.09f, 0.98f);
+            GUI.DrawTexture(new Rect(gx - 4f, gy - 4f, sz.x + 8f, sz.y + 8f), Texture2D.whiteTexture);   // opaque backing -> readable over the scene
+            GUI.color = insPrev;
             GUI.Label(new Rect(gx, gy, sz.x, sz.y), content, inspStyle);
         }
 
@@ -956,8 +1169,11 @@ namespace ProceduralWorld.Life
             {
                 marineSnow.Tick(dt * fte, ColumnSnowSource(), ColumnPlanktonStanding(), snowYield, lagTau, snowLagBlend);   // snow updates once per full grid sweep
                 plankton.SetSnowColumn(ColumnSnow());   // READ-ONLY organic resource for the hetero allele (inert until heteroGain>0)
+                // Animal-virus field advance: once per full sweep, same dt scale as marineSnow.Tick.
+                // Gate: virulenceA=0 -> nothing runs (byte-neutral, no reads/writes that affect behavior).
+                if (virulenceA > 0f) AdvanceAnimalVirus(dt * fte);
             }
-            if (ventMat != null) ventMat.Tick(dt);
+            if (ventMat != null) ventMat.Tick(dt, (1f - ventDirectShare) * ventEnergy, ventMatYield);
             if (sumProx != null) for (int k = 0; k < sumProx.Length; k++) sumProx[k] = 0f;
 
             // PASS 1 -- rifters stake their vent (proximity-weighted flux). Drifters now compete by
@@ -976,12 +1192,43 @@ namespace ProceduralWorld.Life
             {
                 System.Array.Clear(preyMass, 0, preyMass.Length);
                 System.Array.Clear(predPressure, 0, predPressure.Length);
+                // CONSERVED PREDATION: O(1) ref-swap so prev* hold LAST tick's snapshot + extraction; rebuild THIS tick's clean. Zero alloc. (predConserve=0 -> skipped -> byte-neutral.)
+                bool conserve = predConserve > 0f && preyEnergy0 != null;
+                if (conserve)
+                {
+                    var _t0 = prevPreyEnergy0; prevPreyEnergy0 = preyEnergy0; preyEnergy0 = _t0;
+                    var _t1 = prevHuntTake;    prevHuntTake    = huntTake;    huntTake    = _t1;
+                    System.Array.Clear(preyEnergy0, 0, preyEnergy0.Length);
+                    System.Array.Clear(huntTake,    0, huntTake.Length);
+                }
+                // Animal-virus host accumulation: gated so virulenceA=0 is a complete no-op (byte-neutral).
+                bool avActive = virulenceA > 0f;
+                if (avActive)
+                {
+                    System.Array.Clear(avHostMass, 0, avHostMass.Length);
+                    System.Array.Clear(avHostSum,  0, avHostSum.Length);
+                }
                 for (int i = 0; i < pop.Count; i++)
                 {
                     var c = pop[i];
                     int cell = c.cellPre = plankton.CellOf(c.pos.x, c.pos.z);   // perf: store pre-move cell for PASS 1c reuse (same position, computed once)
                     preyMass[cell] += c.mass;
+                    if (conserve)
+                    {
+                        preyEnergy0[cell] += c.energy;                 // THIS tick's prey-energy snapshot (becomes next tick's debit denominator)
+                        float pe0 = prevPreyEnergy0[cell];            // LAST tick's snapshot (fully built -> stale -> weighted debit is order-independent)
+                        if (pe0 > 1e-4f)
+                            c.energy -= predConserve * prevHuntTake[cell] * (c.energy / pe0);   // each prey loses its energy-share of what hunters extracted last tick; shares sum to 1 over the cell -> total removed == predConserve*prevHuntTake[cell] (exact conservation). Drained-to-<=0 prey die via the EXISTING starvation path.
+                    }
                     predPressure[cell] += c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory^2 (only committed carnivores hunt); huntBase floor now LIGHT-GATED so the innate hunt fails in the dark -> only smell/electro predators threaten prey in the deep -> the dark is a prey REFUGE. + A4 agility (huntAgility=0 -> identity)
+                    // Fused host-identity accumulation (byte-neutral: only when avActive).
+                    if (avActive)
+                    {
+                        FillL(_Lscratch, c);
+                        avHostMass[cell] += c.mass;
+                        int base8 = cell * AV_H;
+                        for (int k = 0; k < AV_H; k++) avHostSum[base8 + k] += _Lscratch[k] * c.mass;
+                    }
                 }
             }
 
@@ -1014,6 +1261,8 @@ namespace ProceduralWorld.Life
             int cK = Mathf.Max(1, creatureTickEvery);
             int cPhase = _creatureRow % cK;
             float cDt = dt * cK;
+            if (predConserve > 0f && preyEnergyPool != null)
+                System.Array.Copy(preyEnergy0, preyEnergyPool, preyEnergyPool.Length);   // hunters eat from a fresh copy of THIS tick's prey-energy (PASS 1b built it above); extraction accumulates into huntTake, debited to prey NEXT tick in PASS 1b
             for (int i = pop.Count - 1; i >= 0; i--)
             {
                 var c = pop[i];
@@ -1063,8 +1312,11 @@ namespace ProceduralWorld.Life
                     float fluxDep  = grazeImpact * grazeable * pshare * palat * cDt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
                 }
-                // CHEMOSYNTHETIC base -- graze the standing vent bacteria mat (a depletable producer the vent
-                // regrows), gated by chemotrophy. The mat evolves armor + toxin too, so rifters need crack/detox.
+                // CHEMOSYNTHETIC base -- rifters at vents eat two ways: (1) Src.Bacteria = graze the standing
+                // bacterial mat (chemoautotroph producer the vent regrows from its mat-flux share); (2) Src.Chemo =
+                // direct symbiotic chemosynthesis (host endosymbionts drawing the direct-flux share, no mat needed).
+                // Mat evolves armor + toxin, so rifters need crack/detox. The finite vent flux is split: mat gets
+                // (1-ventDirectShare)*ventEnergy, direct symbiosis gets ventDirectShare*ventEnergy.
                 if (chemo > 0.01f && c.ventIdx >= 0 && ventMat != null && sumProx[c.ventIdx] > 1e-4f)
                 {
                     int v = c.ventIdx;
@@ -1075,9 +1327,20 @@ namespace ProceduralWorld.Life
                     float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * cDt;
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
-                    c.inSrc[(int)Src.Chemo] += chemoIntake;   // OBSERVATION-ONLY (byte-neutral)
+                    c.inSrc[(int)Src.Bacteria] += chemoIntake;   // OBSERVATION-ONLY: mat-grazing = eating bacteria (Src.Bacteria)
                     if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, chemoIntake * fecalToSnow);   // fecal pump: rifters egest near their vent column too
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * cDt);
+                    // Direct symbiotic chemosynthesis: creature hosts endosymbionts drawing its proximity share of
+                    // the vent's direct-flux allocation. ventDirectShare=0 (default) -> no energy added (safe default).
+                    // Finite flux split by proximity -> density-dependent, no boom. Ramp ventDirectShare live.
+                    if (ventDirectShare > 0f)
+                    {
+                        float directFluxPerVent = ventDirectShare * ventEnergy;
+                        float chemoSym = directFluxPerVent * share * cDt;
+                        c.energy += chemoSym;
+                        c.intakeThisTick += chemoSym;
+                        c.inSrc[(int)Src.Chemo] += chemoSym;   // OBSERVATION-ONLY: direct symbiosis (Src.Chemo)
+                    }
                 }
                 // DETRITAL base -- graze marine snow. It rains everywhere but is the deep's resource: the
                 // gate makes detritivory pay off below the photic zone, where there's no sunlight to compete.
@@ -1107,11 +1370,25 @@ namespace ProceduralWorld.Life
                 {
                     float avail = preyMass[cCell];   // cCell/cAcuity cached post-Move (audit #13)
                     float huntStr = cAcuity + huntAgility * c.agility;   // A4: agile predators hunt better (huntAgility=0 → huntStr==cAcuity, identity)
-                    float bite = huntStr * predGain * (avail / (avail + 4f)) * cDt;    // saturating in local prey density
-                    c.energy += bite;
-                    c.intakeThisTick += bite;
-                    c.inSrc[(int)Src.Hunt] += bite;   // OBSERVATION-ONLY (byte-neutral)
-                    preyMass[cCell] = Mathf.Max(0f, avail - bite);                    // leaves less for the next hunter
+                    float bite = huntStr * predGain * (avail / (avail + 4f)) * cDt;    // UNCHANGED intake math + type-II saturation
+                    if (predConserve > 0f && preyEnergyPool != null)
+                    {
+                        float pool = preyEnergyPool[cCell];
+                        float take = Mathf.Min(bite, pool);                              // meat is FINITE: can't eat more energy than the cell's prey hold (shared depleting pool)
+                        float gain = predConserve * take + (1f - predConserve) * bite;   // ramp: conserved fraction from real prey + legacy free remainder (predConserve=0 -> exactly +bite)
+                        c.energy += gain;
+                        c.intakeThisTick += gain;
+                        c.inSrc[(int)Src.Hunt] += gain;   // OBSERVATION-ONLY
+                        preyEnergyPool[cCell] = pool - take;
+                        huntTake[cCell] += predConserve * take;   // energy actually pulled OUT of prey this tick (debited back next tick in PASS 1b)
+                    }
+                    else
+                    {
+                        c.energy += bite;
+                        c.intakeThisTick += bite;
+                        c.inSrc[(int)Src.Hunt] += bite;   // OBSERVATION-ONLY (byte-neutral)
+                    }
+                    preyMass[cCell] = Mathf.Max(0f, avail - bite);                    // UNCHANGED scratch decrement -> hunter-vs-hunter preyMass competition + PreyAt sensing identical to today
                 }
 
                 float invest = c.invSum;   // perf: == InvestSum(c.eff); eff is immutable post-birth, cached in ResetEnt
@@ -1154,10 +1431,26 @@ namespace ProceduralWorld.Life
                     // escapeAgility=0 → (1+0*agility)=1 → factor collapses → byte-identical to pre-Task-12 defense.
                     float defense = (1f + sizeDefense * c.bulk) * (1f + escapeAgility * c.agility);   // size defense × agility escape (escapeAgility=0 → identity)
                     float othersSat = Mathf.Max(0f, others) / (Mathf.Max(0f, others) + predHalf);   // saturate hunting pressure (type-II): mortality stops growing without bound as predators pile up, matching the saturating bite intake -> no over-predation crash
-                    float risk = othersSat * predLethality * cDt / defense;
+                    float risk = othersSat * predLethality * (1f + predConserve * predKillBoost) * cDt / defense;   // predKillBoost ramps lethality UP so crowds become LETHAL; predKillBoost=0 (default) -> x1 -> byte-identical kill rate
                     float alert = lateralEvade * c.eff[F_Lateral] + senseEvade * cPerc;   // DETECT the predator: lateral line feels the strike (short range) + sight/smell see/smell it coming (long range, cPerc -- same Perception that lets hunters find prey). Senses pay off for prey too.
                     risk *= 1f - Mathf.Clamp01(alert);
                     if (risk > 0f && rng.NextDouble() < risk) { if (avatars.ContainsKey(c.id)) HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                }
+
+                // LYSIS: animal-virus kill-the-winner. virulenceA=0 outer gate -> rng never drawn -> byte-identical.
+                // Inner lysisRisk>0 guard additionally short-circuits rng when match/load/hostM are all zero.
+                if (virulenceA > 0f)
+                {
+                    FillL(_Lscratch, c);
+                    float match  = Mathf.Pow(Mathf.Max(0f, Cosine(avKey, cCell * AV_H, _Lscratch, AV_H)), lysisP);
+                    float load   = avLoad[cCell]; float hostM = avHostMass[cCell];
+                    float resist = Mathf.Clamp01(c.eff[F_Immune]);
+                    float lysisRisk = virulenceA * match * (load / (load + avHalf)) * (hostM / (hostM + avDensHalf)) * (1f - resist) * cDt;
+                    if (lysisRisk > 0f && rng.NextDouble() < lysisRisk)
+                    {
+                        SinkCorpse(c, 1f); RecordDeath(c, 4); avLysisAcc[cCell] += match * c.mass;
+                        if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue;
+                    }
                 }
 
                 // SENESCENCE -- past maturity, a small RISING per-tick death hazard (density-INDEPENDENT turnover;
@@ -1290,10 +1583,12 @@ namespace ProceduralWorld.Life
             // Photic filterer (trophy=0, low carnivory): broad-sheet filter, not a chaser — gate ≈ 0.
             int troph = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt
             float carnPelagic = c.carnivory;   // 0 = pure herbivore, 1 = pure carnivore
-            float sessility;
-            if (troph == 1)       sessility = 0.95f;   // vent rifter: essentially sessile (holds station)
-            else if (troph == 2)  sessility = 0.7f;    // detritus cruiser: slow drift, not an active chaser
-            else                  sessility = Mathf.Lerp(0.8f, 0f, carnPelagic);   // photo: filterer (sessile) → pelagic hunter (active)
+            float nicheSessility;
+            if (troph == 1)       nicheSessility = 0.95f;   // vent rifter: essentially sessile (holds station)
+            else if (troph == 2)  nicheSessility = 0.7f;    // detritus cruiser: slow drift, not an active chaser
+            else                  nicheSessility = Mathf.Lerp(0.8f, 0f, carnPelagic);   // photo: filterer (sessile) → pelagic hunter (active)
+            // P1: sessileFromGene=0 -> Lerp returns nicheSessility exactly (byte-identical). Ramp toward the evolved gene.
+            float sessility = Mathf.Lerp(nicheSessility, c.genome.sessility, sessileFromGene);
             return Mathf.Clamp01(1f - sessility);
         }
 
@@ -1346,17 +1641,22 @@ namespace ProceduralWorld.Life
             return s[b] > 0.05f ? w[b] : "near-blind";
         }
 
-        // cause: 0 starvation, 1 predation, 2 pressure (crush/decompress), 3 senescence (old age). Cumulative + per-interval counters + lifespan.
+        // cause: 0 starvation, 1 predation, 2 pressure (crush/decompress), 3 senescence (old age), 4 lysis (animal-virus). Cumulative + per-interval counters + lifespan.
         void RecordDeath(Ent c, int cause)
         {
             diedSince++; diedTotal++;
             if (cause == 1) { predDiedSince++; predDiedTotal++; }
             else if (cause == 2) { crushDiedSince++; crushDiedTotal++; }
             else if (cause == 3) { ageDiedSince++; ageDiedTotal++; }
+            else if (cause == 4) { lysisDiedSince++; lysisDiedTotal++; }
             else starvedTotal++;
             float age = Time.time - c.bornTime;
             lifeSum += age; lifeCount++;
-            lifeHist[Mathf.Clamp((int)(age / 5f), 0, lifeHist.Length - 1)]++;
+            {
+                int b = age > 0f ? (int)(age / LifeBucketSeconds) : 0;
+                while (lifeHist.Count <= b) lifeHist.Add(new int[5]);
+                lifeHist[b][Mathf.Clamp(cause, 0, 4)]++;
+            }
             // C4: gated O(1) enqueue -- only when the analytics screen is open; DrainNotableDeaths (Phase 4) flips alive flags on the sample edge.
             if (AnalyticsWanted && notableDeaths.Count < DeathQCap) notableDeaths.Add(c.id);
         }
@@ -1372,7 +1672,7 @@ namespace ProceduralWorld.Life
             // (c.inSrc, what it actually ate locally), ON TOP of the random MutateEff jitter above. assimRate=0 -> no-op.
             if (assimRate > 0f)
             {
-                if (_dietPull == null) _dietPull = new float[F_Count];
+                if (_dietPull == null || _dietPull.Length < F_Count) _dietPull = new float[F_Count];   // length check, not just null: a domain reload can restore this non-serialized scratch as an EMPTY (len-0) array, which a null-only guard misses -> IndexOutOfRange in the assimilation
                 System.Array.Clear(_dietPull, 0, _dietPull.Length);
                 float tot = 0f;
                 for (int k = 0; k < SrcCount; k++)
@@ -1430,18 +1730,18 @@ namespace ProceduralWorld.Life
         // --- event stream (the EVENTS tab reads this) ---
         public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
         public readonly List<GEvent> Events = new List<GEvent>();
-        int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince;
+        int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince, lysisDiedSince;
         // prevD/prevR/prevPop/knownGenera are SCAN-OWNED (read+written only in ScanPopulation, M4 single-writer).
         // prevD/prevR initialized -1 so a zero population at first scan fires no false extinct.
         int prevD = -1, prevR = -1, prevPop = -1;
-        int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal, ageDiedTotal;
+        int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal, ageDiedTotal, lysisDiedTotal;
         // birth-rate watch (per-interval births by child trophy + sudden-spike alarm)
         int bornPhotoI, bornChemoI, bornDetrI; float birthRateTimer, prevBirthRate;
         public float birthRateInterval = 1f;   // sample births/sec this often
         public float birthSpikeFactor = 3f;    // WARN when the rate jumps >= this x the previous interval...
         public float birthSpikeFloor = 200f;   // ...and is above this absolute births/s (ignore low-rate noise)
         public bool birthRateLog = true;        // also emit a steady [BIRTHS] line each interval
-        double lifeSum; int lifeCount; readonly int[] lifeHist = new int[12];   // ages bucketed 0..60s (5s/bucket; last = 55s+)
+        double lifeSum; int lifeCount; readonly List<int[]> lifeHist = new List<int[]>();   // per-cause lifespan histogram: lifeHist[b] is int[5] indexed by death cause (0=starve/1=hunted/2=pressure/3=age/4=lysis); bucket b covers [b*5, (b+1)*5) s; grows to fit any age
         HashSet<string> knownGenera;   // scan-owned: genus emergence/extinction tracking (M4 single-writer)
         readonly HashSet<int> _genMilestonesHit = new HashSet<int>();  // scan-owned: tracks which gen-N milestones have been announced
 
@@ -1451,6 +1751,50 @@ namespace ProceduralWorld.Life
         public bool AnalyticsWanted { get; set; }
         public int AnalyticsEpoch { get; private set; }
         float analyticsTimer;
+
+        // --- Spatial heatmap accessors (byte-neutral; expose existing per-cell arrays to AnalyticsScreen) ---
+        /// <summary>Side length N of the square plankton grid (N×N cells). 0 until Start completes.</summary>
+        public int SpatialGridN => plankton != null ? plankton.Rows : 0;
+        /// <summary>True if grid cell `cell` is sea (vs land). Drives the coastline overlay in the SPATIAL tab.</summary>
+        public bool IsOceanCell(int cell) => plankton != null && plankton.IsOcean(cell);
+        /// <summary>Copy per-cell creature mass into dst. Returns true on success.</summary>
+        public bool ReadPreyMass(float[] dst)
+        {
+            if (preyMass == null || dst == null || dst.Length < preyMass.Length) return false;
+            System.Array.Copy(preyMass, dst, preyMass.Length);
+            return true;
+        }
+        /// <summary>Copy per-cell viral load into dst. Returns true on success.</summary>
+        public bool ReadVirusLoad(float[] dst)
+        {
+            if (avLoad == null || dst == null || dst.Length < avLoad.Length) return false;
+            System.Array.Copy(avLoad, dst, avLoad.Length);
+            return true;
+        }
+        /// <summary>Aggregate living-creature mass into an (nx × ndepth) side-view buffer.
+        /// Layout: dst[dBin * nx + xBin] where xBin=east-west, dBin=0 at surface → ndepth-1 at deepest.
+        /// depthSpan = pressDepth (the deepest tolerable depth for any creature); creatures below it
+        /// clamp to dBin=ndepth-1 (rifters near the floor appear in the last row).
+        /// Returns false when not yet ready or dst is too small.</summary>
+        public bool ReadSideView(float[] dst, int nx, int ndepth)
+        {
+            if (dst == null || dst.Length < nx * ndepth) return false;
+            System.Array.Clear(dst, 0, nx * ndepth);
+            if (_worldSize <= 0f) return false;
+            float depthSpan = pressDepth;   // 180 m: covers photic drifters (~3 m) → detritivores (130 m) → rifters (clamped)
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                int xBin = Mathf.Clamp((int)((c.pos.x / _worldSize) * nx), 0, nx - 1);
+                float depth01 = (seaY - c.pos.y) / depthSpan;
+                int dBin = Mathf.Clamp((int)(depth01 * ndepth), 0, ndepth - 1);
+                dst[dBin * nx + xBin] += c.mass;
+            }
+            return true;
+        }
+        /// <summary>Incremented every time Trophy is updated (every ~8s Log() window, unconditionally).
+        /// AnalyticsScreen tracks this separately so it can push mobility series regardless of F3 open state.</summary>
+        public int TrophyEpoch { get; private set; }
 
         // --- Outliers: current-population extremes, one per OutDim (design §5, §6 tab5, §11 C5) ---
         // Refreshed in ScanPopulation's O(N) pass. eff buffers pooled once at init (no per-sample Clone).
@@ -1672,7 +2016,7 @@ namespace ProceduralWorld.Life
         {
             public int pop, drifters, rifters, detritivores;
             // per-0.5s delta counters (births/deaths on the single 0.5s clock)
-            public int bornDelta, diedDelta, starvedDelta, predDiedDelta, crushDiedDelta, ageDiedDelta;
+            public int bornDelta, diedDelta, starvedDelta, predDiedDelta, crushDiedDelta, ageDiedDelta, lysisDiedDelta;
             public float[] avgEff;        // length F_Count; reused buffer (allocated once)
             public MorphAgg[] guild;      // length 4: [0]=overall [1]=drift [2]=rift [3]=detritivore
         }
@@ -1694,8 +2038,15 @@ namespace ProceduralWorld.Life
         // prints. Returns {-1,-1,-1} sentinel before the first scan (screen shows "—" for each -1).
         public float[] CapRatios { get; private set; } = { -1f, -1f, -1f };
 
+        // BirthRate by child guild (births/sec, sampled each birthRateInterval ~1s). Exposed so the analytics
+        // screen can push a birth-composition trend chart without touching the sim counters. -1f sentinel until
+        // the first SampleBirthRate fires. OBSERVATION-ONLY: never read by selection.
+        public float BirthRatePhotic { get; private set; } = -1f;
+        public float BirthRateVent   { get; private set; } = -1f;
+        public float BirthRateSnow   { get; private set; } = -1f;
+
         // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
-        int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap, _lastAgeSnap;
+        int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap, _lastAgeSnap, _lastLysisSnap;
 
         // --- DrainNotableDeaths: flip alive=false on recorded Notables for queued dead ids (design §11 C4) ---
         // Called at the TOP of ScanPopulation (before re-evaluating records). O(deaths×9) once/sample.
@@ -1863,12 +2214,14 @@ namespace ProceduralWorld.Life
             _snap.predDiedDelta  = Mathf.Max(0, predDiedTotal  - _lastPredSnap);
             _snap.crushDiedDelta = Mathf.Max(0, crushDiedTotal - _lastCrushSnap);
             _snap.ageDiedDelta   = Mathf.Max(0, ageDiedTotal   - _lastAgeSnap);
+            _snap.lysisDiedDelta = Mathf.Max(0, lysisDiedTotal - _lastLysisSnap);
             _lastBornSnap      = bornTotal;
             _lastDiedSnap      = diedTotal;
             _lastStarvedSnap   = starvedTotal;
             _lastPredSnap      = predDiedTotal;
             _lastCrushSnap     = crushDiedTotal;
             _lastAgeSnap       = ageDiedTotal;
+            _lastLysisSnap     = lysisDiedTotal;
 
             // cache Census and PlantCensus (screen reads, never re-runs during the frame)
             CensusCached      = Census();
@@ -2207,7 +2560,7 @@ namespace ProceduralWorld.Life
                     if (s != null && tot > 1e-4f)
                     {
                         float photoDiet = s[(int)Src.Photo] + s[(int)Src.DeepMicrobe];
-                        float ventDiet  = s[(int)Src.Chemo];
+                        float ventDiet  = s[(int)Src.Chemo] + s[(int)Src.Bacteria];   // vent diet = direct symbiosis + mat-grazing (both vent-dependent)
                         float snowDiet  = s[(int)Src.Snow];
                         if (ventDiet >= photoDiet && ventDiet >= snowDiet) dietGuild = 1;
                         else if (snowDiet >= photoDiet && snowDiet >= ventDiet) dietGuild = 2;
@@ -2315,6 +2668,7 @@ namespace ProceduralWorld.Life
                 float fChm = (float)(srcSum[(int)Src.Chemo]       / sd);
                 float fSno = (float)(srcSum[(int)Src.Snow]        / sd);
                 float fHnt = (float)(srcSum[(int)Src.Hunt]        / sd);
+                float fBac = (float)(srcSum[(int)Src.Bacteria]    / sd);
                 float meanMix = mixCount > 0 ? (float)(mixSum / mixCount) : 0f;
                 int t00 = trophTrans[0,0], t01 = trophTrans[0,1], t02 = trophTrans[0,2];
                 int t10 = trophTrans[1,0], t11 = trophTrans[1,1], t12 = trophTrans[1,2];
@@ -2327,20 +2681,50 @@ namespace ProceduralWorld.Life
                 Trophy.dietPhoto = dietPhoto; Trophy.dietChemo = dietChemo; Trophy.dietSnow = dietSnow;
                 Trophy.traitPhoto = traitPhoto; Trophy.traitChemo = traitChemo; Trophy.traitSnow = traitSnow;
                 Trophy.inTransit = dietGap;
-                Trophy.mixPhoto = fPho; Trophy.mixDeep = fDeep; Trophy.mixChemo = fChm; Trophy.mixSnow = fSno; Trophy.mixHunt = fHnt;
+                Trophy.mixPhoto = fPho; Trophy.mixDeep = fDeep; Trophy.mixChemo = fChm; Trophy.mixSnow = fSno; Trophy.mixHunt = fHnt; Trophy.mixBacteria = fBac;
                 Trophy.purity = 1f - meanMix;   // 1.0 = pure specialists; lower = broader diets (meanMix is Herfindahl mixotrophy index)
                 Trophy.trans[0] = t00; Trophy.trans[1] = t01; Trophy.trans[2] = t02;
                 Trophy.trans[3] = t10; Trophy.trans[4] = t11; Trophy.trans[5] = t12;
                 Trophy.trans[6] = t20; Trophy.trans[7] = t21; Trophy.trans[8] = t22;
                 Trophy.switches = offDiag;
                 Trophy.births = births;   // denominator = sum of all trophTrans entries this window
+                TrophyEpoch++;            // signal AnalyticsScreen: new snapshot ready (runs regardless of AnalyticsWanted)
                 // --- end snapshot ---
-                Debug.Log($"[TROPHY] diet D{dietPhoto} R{dietChemo} S{dietSnow} (trait D{traitPhoto} R{traitChemo} S{traitSnow}) inTransit {dietGap} | mix photo{fPho:F2} deep{fDeep:F2} vent{fChm:F2} snow{fSno:F2} hunt{fHnt:F2} | mixIdx {meanMix:F2} | trans P->[p{t00} c{t01} d{t02}] C->[p{t10} c{t11} d{t12}] D->[p{t20} c{t21} d{t22}] | switches {offDiag} ({offPct:F0}% of births)");
+                Debug.Log($"[TROPHY] diet D{dietPhoto} R{dietChemo} S{dietSnow} (trait D{traitPhoto} R{traitChemo} S{traitSnow}) inTransit {dietGap} | mix photo{fPho:F2} deep{fDeep:F2} bac{fBac:F2} vent{fChm:F2} snow{fSno:F2} hunt{fHnt:F2} | mixIdx {meanMix:F2} | trans P->[p{t00} c{t01} d{t02}] C->[p{t10} c{t11} d{t12}] D->[p{t20} c{t21} d{t22}] | switches {offDiag} ({offPct:F0}% of births)");
                 System.Array.Clear(trophTrans, 0, trophTrans.Length);   // per-8s-window: reset the transition matrix
+            }
+            // [VIRUS] OBSERVATION-ONLY (byte-neutral to sim — reads arrays, never writes selection state).
+            // Computed unconditionally each 8s window; meaningful only when virulenceA>0, safe to print always.
+            {
+                // Avg avLoad over cells that had hosts this sweep (avHostMass>0 at last PASS-1b).
+                float avLoadSum = 0f; int avLoadCells = 0;
+                if (avLoad != null && avHostMass != null)
+                {
+                    int avCells = plankton.Cells;
+                    for (int ci = 0; ci < avCells; ci++)
+                    {
+                        if (avHostMass[ci] > 0f) { avLoadSum += avLoad[ci]; avLoadCells++; }
+                    }
+                }
+                float avgAvLoad  = avLoadCells > 0 ? avLoadSum / avLoadCells : 0f;
+                float lysisPerSec = lysisDiedSince / 8f;   // 8s log window
+                // TODO: per-guild lysis split (which tribe is most-lysed) would need per-guild avLysisAcc tracking -- deferred. Add per-guild accumulators if needed.
+                // Cross-guild cosine diagnostic: average cosine of avKey vs the dominant-guild (nichePop argmax) mean L vector.
+                // Cheap: uses the already-computed nichePop; skips new per-tick accumulation.
+                int domG = 0;
+                if (nichePop != null) { if (nichePop[1] > nichePop[domG]) domG = 1; if (nichePop[2] > nichePop[domG]) domG = 2; }
+                string domName = domG == 0 ? "D" : domG == 1 ? "R" : "S";
+                // Populate VirusStats snapshot (OBSERVATION-ONLY; read by AnalyticsScreen.DrawMobility).
+                Virus.avgLoad     = avgAvLoad;
+                Virus.lysisPerSec = lysisPerSec;
+                Virus.virulenceA  = virulenceA;
+                Debug.Log($"[VIRUS] virulenceA {virulenceA:F3} | avgLoad {avgAvLoad:F2} (over {avLoadCells} cells w/ hosts) | lysis {lysisDiedSince}/8s ({lysisPerSec:F2}/s) total {lysisDiedTotal} | dom guild {domName} D{(nichePop != null ? nichePop[0] : 0)} R{(nichePop != null ? nichePop[1] : 0)} S{(nichePop != null ? nichePop[2] : 0)}");
+                lysisDiedSince = 0;   // reset per-window counter after emit
             }
             var pc = PlantCensus();
             if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2} chemo {plankton.AverageChemo():F2} hetero {plankton.AverageHetero():F2}"); Debug.Log(psb.ToString()); }
-            Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
+            Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal} lysis {lysisDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
+            Debug.Log($"[VENT] flux {ventEnergy:F1} matShare {(1f-ventDirectShare):F2} matYield {ventMatYield:F3} | matBiomass {(ventMat!=null?ventMat.AvgBiomass():0f):F2} | bacteria {srcSum[(int)Src.Bacteria]:F1} chemoSym {srcSum[(int)Src.Chemo]:F1}");
             if (dc > 0 && rc > 0)
             {
                 var de = AvgEff(d); var re = AvgEff(r);
@@ -2349,32 +2733,47 @@ namespace ProceduralWorld.Life
             }
 
             if (logBins && binQ.valid) {
-                var planSeen = new HashSet<int>(); for (int i=0;i<pop.Count;i++) planSeen.Add(pop[i].plan);
-                int planOcc = planSeen.Count;
-                // Prune dead cluster slots so they can be reused (null archetype = vacant).
-                int archCount = 0;
-                for (int k = 0; k < clusterArch.Count; k++)
-                {
-                    if (clusterArch[k] != null && !planSeen.Contains(k)) { clusterArch[k] = null; }   // extinct: free the slot
-                    if (clusterArch[k] != null) archCount++;
-                }
-                Debug.Log($"[BINS] occupied {planOcc}  archetypes {archCount} (of {clusterArch.Count} slots)  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
-                // [CHURN] diagnostic: how many births this window kept the parent's bauplan vs spawned a new one
+                // Emergent taxonomy census window: stream every living creature into its species clade, then close
+                // the window so the ladder recomputes centroids bottom-up, applies the one-way establishment latch,
+                // buds higher ranks past their thresholds, and prunes extinct clades. The thresholds are the LIVE
+                // (TUNE-tab tunable) knobs, passed in each window so live tuning takes effect immediately. The
+                // ladder is OBSERVATIONAL ONLY -- it names + counts the population and drives no selection.
+                float[] thresholds = { speciesThreshold, genusThreshold, familyThreshold, orderThreshold, classThreshold, phylumThreshold, kingdomThreshold };
+                _taxonomy.BeginCensus();
+                for (int i = 0; i < pop.Count; i++) _taxonomy.Accumulate(pop[i].plan, pop[i].genoVec);
+                _taxonomy.EndCensus(thresholds, speciesMinPop);
+
+                int established = _taxonomy.EstablishedCount(0);   // headline species count = established (latched) lineages
+                int incipient   = _taxonomy.IncipientSpeciesCount();
+                int planOcc     = _taxonomy.LiveCount(0);          // occupied/live species clades (== live centroids)
+                int extinct     = _taxonomy.SpeciesExtinctLastCensus;
+                SpeciesGenera   = _taxonomy.LiveCount(1);          // live genus count (OBSERVATIONAL)
+
+                Debug.Log($"[BINS] occupied {planOcc}  archetypes {planOcc} (of {planOcc} slots)  parts {binQ.partsLo:F1}/{binQ.partsHi:F1} build {binQ.buildLo:F3}/{binQ.buildHi:F3} gait {binQ.gaitLo:F2}/{binQ.gaitHi:F2}");
+                // [CHURN]: lineage fidelity (offspring staying in the parent's species) vs buds (offspring that diverged
+                // past speciesThreshold and founded a daughter species), plus extinctions, this 8s window.
                 int ct = _churnTotal, ci = _churnInherited;
+                int buds = ct - ci;
                 float inheritPct = ct > 0 ? (ci * 100f / ct) : 0f;
-                Debug.Log($"[CHURN] inherited {ci}/{ct} ({inheritPct:F0}%) | occupied {planOcc}  species-threshold {speciesThreshold:F3}");
+                Debug.Log($"[CHURN] fidelity {ci}/{ct} ({inheritPct:F0}%) | buds {buds} extinct {extinct} | species {established} (+{incipient} incipient)  threshold {speciesThreshold:F3} minPop {speciesMinPop}");
                 _churnInherited = 0; _churnTotal = 0;
-                // [SPECIES]: census row count (distinct genus×plan species) + live cluster count.
-                // Judge radiation by CENSUS rows (not bins counter) -- this is the ground truth.
-                // FIX 8: the O(N)+dict Census() run is gated on AnalyticsWanted -> zero cost when the
-                // screen is closed (the cheap live-cluster count still prints; census shows "—").
+                // Expose speciation metrics for AnalyticsScreen SPECIATION tab (byte-neutral; just sets properties).
+                SpeciesLiveClusters  = established;   // headline species count = ESTABLISHED lineages (>= speciesMinPop members)
+                SpeciesIncipient     = incipient;     // buds not yet established (1..speciesMinPop-1 members)
+                SpeciesOccupiedPlans = planOcc;
+                SpeciesInheritPct    = inheritPct;
+                SpeciesBudsWindow    = buds;
+                SpeciesExtinctWindow = extinct;
+                // [SPECIES]: census rows (distinct genus×lineage) + live lineage count. Membership is heritable now,
+                // so census growth = real cladogenesis (buds minus extinctions), NOT nearest-bin re-labeling churn.
+                // FIX 8: the O(N)+dict Census() run is gated on AnalyticsWanted -> zero cost when the screen is closed.
                 if (AnalyticsWanted)
                 {
                     int censusCt = Census().Count;
-                    Debug.Log($"[SPECIES] census {censusCt} | live-clusters {archCount} (slots {clusterArch.Count}) | inherit {inheritPct:F0}%");
+                    Debug.Log($"[SPECIES] census {censusCt} | species {established} (+{incipient} incipient, slots {planOcc}) | fidelity {inheritPct:F0}% buds {buds} extinct {extinct}");
                 }
                 else
-                    Debug.Log($"[SPECIES] census — | live-clusters {archCount} (slots {clusterArch.Count}) | inherit {inheritPct:F0}%");
+                    Debug.Log($"[SPECIES] census — | species {established} (+{incipient} incipient, slots {planOcc}) | fidelity {inheritPct:F0}% buds {buds} extinct {extinct}");
             }
 
             // --- emit events for the feed ---
@@ -2551,7 +2950,12 @@ namespace ProceduralWorld.Life
         public int CrushDiedTotal => crushDiedTotal;
         public int AgeDiedTotal => ageDiedTotal;
         public float AvgLifespan => lifeCount > 0 ? (float)(lifeSum / lifeCount) : 0f;
-        public int[] LifeHistogram => lifeHist;   // live array; readers must not mutate
+        /// <summary>Per-cause lifespan histogram. Each entry is int[5] indexed by death cause (0=starve/1=hunted/2=pressure/3=age/4=lysis); bucket b covers [b*5, (b+1)*5) seconds. Grows to cover the full observed range. Readers must not mutate.</summary>
+        public System.Collections.Generic.IReadOnlyList<int[]> LifeHistogram => lifeHist;
+        /// <summary>Width of each lifespan histogram bucket in seconds.</summary>
+        public const float LifeBucketSeconds = 5f;
+        /// <summary>Display names for the 5 death causes (indexed 0..4 = starve/hunted/pressure/old age/lysis).</summary>
+        public static readonly string[] DeathCauseNames = { "starve", "hunted", "pressure", "old age", "lysis" };
         public float AvgMouth { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].mouth; return m / pop.Count; } }
         public float AvgBulk { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].bulk; return m / pop.Count; } }
 
@@ -2639,34 +3043,38 @@ namespace ProceduralWorld.Life
         public class Species
         {
             public string genus, species, desc; public int count; public bool vent; public int plan;   // Leg C: bauplan code for this key
+            public bool established;   // R1 latch: true once this species has ever reached speciesMinPop members
             public float[] avgEff; public float avgMass, avgEnergy, avgDensity, avgSpeed, avgGen, avgCarn;
             public float avgFineness, avgPropArea, avgAsymmetry, avgSwimProxy;   // Leg C morpho averages (for Area-3 Morphology view)
             public float avgMouth, avgBulk, avgArea, avgParts, avgAge;           // Area-3 Phase 3.1: backs Lifespan extreme (H5) + DetailTip
         }
         public List<Species> Census()
         {
-            // Leg C: species identity = (genus, cosine body-plan cluster).
-            // Key = genus + "\x00" + plan so each distinct cosine cluster gets its own row.
-            // species field = the body-plan form epithet (e.g. "fusiform"), so the row reads
-            // "Pelagodon fusiform". Radiation grows from ~3 (shared ancestor → 1 cluster × 3 tribes)
-            // and radiates gradually as cosine-distinct body plans emerge.
+            // Species identity = the emergent species clade (e.plan). Genus + species epithet + establishment latch
+            // all come from the taxonomy ladder.
             var map = new Dictionary<string, Species>();
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                // Genus = first token of the 2-arg (no formword) name -- the trophic tribe identifier.
-                string twoArg = Narrative.Name(c.eff, c.carnivory);   // "Pelagodon gracilis" etc.
-                int sp = twoArg.IndexOf(' ');
-                string genus = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
-                // Species key = genus × cosine cluster (plan code).
+                // Resolve emergent genus name from the taxonomy; fall back to the Narrative.Name genus token for
+                // creatures whose genus is not yet assigned (very early / -1 plan).
+                string genus = _taxonomy.GenusOf(c.plan);
+                if (genus == null)
+                {
+                    string twoArg = Narrative.Name(c.eff, c.carnivory);
+                    int sp2 = twoArg.IndexOf(' ');
+                    genus = sp2 > 0 ? twoArg.Substring(0, sp2) : twoArg;
+                }
+                // Species key = genus × species clade id (plan code).
                 string key = genus + "\x00" + c.plan;
                 if (!map.TryGetValue(key, out var s))
                 {
                     s = new Species {
-                        genus   = genus,
-                        species = ClusterEpithetOf(c.plan),   // generated cluster epithet (e.g. "velox-b", "robustus-aa")
+                        genus       = genus,
+                        species     = _taxonomy.SpeciesEpithetOf(c.plan),
+                        established = _taxonomy.EstablishedOf(c.plan),   // R1 one-way latch
                         vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count],
-                        plan = c.plan   // cosine cluster id — unbounded index
+                        plan = c.plan   // species clade id — unbounded index
                     };
                     map[key] = s;
                 }
@@ -2689,15 +3097,13 @@ namespace ProceduralWorld.Life
             return list;
         }
 
-        // Warp to any living member of a given genus (tribe). Kept for legacy callers.
+        // Warp to any living member of a given genus name. Uses emergent genus names; falls back to Narrative.Name for unassigned creatures.
         public bool WarpToGenus(string genus)
         {
             for (int i = 0; i < pop.Count; i++)
             {
                 var c = pop[i];
-                string twoArg = Narrative.Name(c.eff, c.carnivory);
-                int sp = twoArg.IndexOf(' ');
-                string g = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
+                string g = GenusNameOf(c);
                 if (g == genus) { WarpToEnt(c); return true; }
             }
             return false;
@@ -2711,12 +3117,21 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (c.plan != plan) continue;
-                string twoArg = Narrative.Name(c.eff, c.carnivory);
-                int sp = twoArg.IndexOf(' ');
-                string g = sp > 0 ? twoArg.Substring(0, sp) : twoArg;
+                string g = GenusNameOf(c);
                 if (g == genus) { WarpToEnt(c); return true; }
             }
             return false;
+        }
+
+        // Extract the genus word for a creature, preferring the emergent taxonomy genus; falls back to the first
+        // token of Narrative.Name for creatures whose plan/genus is not yet assigned.
+        string GenusNameOf(Ent c)
+        {
+            string genus = _taxonomy.GenusOf(c.plan);
+            if (genus != null) return genus;
+            string twoArg = Narrative.Name(c.eff, c.carnivory);
+            int sp = twoArg.IndexOf(' ');
+            return sp > 0 ? twoArg.Substring(0, sp) : twoArg;
         }
     }
 }

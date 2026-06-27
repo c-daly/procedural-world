@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Reflection;
 using System.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -7,17 +9,17 @@ namespace ProceduralWorld
 {
     // F3: a full-screen, live analytics view. Reacts to OceanColony.AnalyticsEpoch (0.5s colony clock)
     // via LateUpdate instead of maintaining its own timer -- single sample clock (M5).
-    // 8 tabs: POPULATION · MORPHOLOGY · TRAITS · PLANTS · RADIATION · OUTLIERS · ECONOMY · LOG
+    // 13 tabs: POPULATION · MORPHOLOGY · TRAITS · PLANTS · RADIATION · OUTLIERS · ECONOMY · LOG · MOBILITY · TUNE · VIRUS · SPECIATION · SPATIAL
     public class AnalyticsScreen : MonoBehaviour
     {
         bool show;
         public bool Showing => show;   // read by the Minimap so it hides itself while the analytics view is open
         int tab;
-        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG", "MOBILITY" };
+        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG", "MOBILITY", "TUNE", "VIRUS", "SPECIATION", "SPATIAL" };
 
         Life.OceanColony colony; Atmosphere atmo; FirstPersonController fpc; bool cursorWasLocked;
         int lastEpoch = -1;
-        GUIStyle head, body, small, lbl;
+        GUIStyle head, body, small, lbl, tiny, tabBtn;
 
         // --- Shared legible-layout constants (LEGIBILITY OVERHAUL). Established here so every tab inherits them. ---
         // Charts size from the ACTUAL available area (Screen.height - header - tab bar - paddings) / rowCount;
@@ -43,7 +45,7 @@ namespace ProceduralWorld
         }
 
         // --- Population tab ---
-        Graph.Series sPop, sDrift, sRift, sSnow, sBirthRate, sDeathRate, sStarve, sPred, sPress, sSenesce;
+        Graph.Series sPop, sDrift, sRift, sSnow, sBirthRate, sDeathRate, sStarve, sPred, sPress, sSenesce, sLysis;
         Texture2D txPop, txNiche, txVital, txCause;
         Color32[] pxPop, pxNiche, pxVital, pxCause;
 
@@ -68,6 +70,12 @@ namespace ProceduralWorld
 
         // --- Life tab ---
         Graph.Series sLife; Texture2D txLife; Color32[] pxLife;
+
+        // --- Lifespan histogram hover state (per-bucket tooltip, POPULATION tab row 2 right) ---
+        // Stores the last hovered bucket index so we rebuild the tip string only on bucket change (no per-frame alloc).
+        int _lifeHistHoverBucket = -1;
+        readonly GUIContent _lifeHistTipContent = new GUIContent();
+        readonly System.Text.StringBuilder _lifeHistTipSb = new System.Text.StringBuilder();
 
         // --- Radiation tab ---
         System.Collections.Generic.List<Life.OceanColony.Species> census;
@@ -99,9 +107,83 @@ namespace ProceduralWorld
         Graph.Series sPlk, sSnowD, sPLight, sVentBio; Texture2D txProd; Color32[] pxProd;
         // Supply-vs-demand readout text (CachedText, rebuilt on epoch edge).
         readonly CachedText cachedEconReadout = new CachedText();
+        // Carrying-capacity drift: per-guild intake/metabolism ratios (D/R/S), pushed on AnalyticsEpoch edge.
+        // graphId 70. Fixed vmax 2f so the 1.0 "at K" line sits mid-chart; drift is visible above and below.
+        Graph.Series sCapD, sCapR, sCapS; Texture2D txCap; Color32[] pxCap;
+
+        // --- Population births-by-guild chart (task 2) ---
+        // Per-guild birth rates (photic/vent/snow, births/sec) pushed on AnalyticsEpoch edge. graphId 71.
+        Graph.Series sBirthPhotic, sBirthVent, sBirthSnow; Texture2D txBirthComp; Color32[] pxBirthComp;
+
+        // --- Mobility tab (tab 8) — time-series charts ---
+        // Diet-mix stacked-area: photo / vent(chemo) / bacteria(mat) / snow(detritus) / hunt.
+        // Sampled on TrophyEpoch edge (every ~8s Log() window, unconditionally — regardless of F3 open).
+        Graph.Series sMobPhoto, sMobVent, sMobSnow, sMobHunt, sMobBacteria;
+        Texture2D txMobDiet; Color32[] pxMobDiet;
+        // Crossings/switch% over time: off-diagonal births as % of total births.
+        Graph.Series sMobSwitch;
+        Texture2D txMobSwitch; Color32[] pxMobSwitch;
+        int lastTrophyEpoch = -1;   // tracks TrophyEpoch to push mobility series on the 8s edge (always-running)
+
+        // --- VIRUS tab (tab 10) — time-series charts ---
+        // Pushed on TrophyEpoch edge (same ~8s Log() window as Virus snapshot; no extra epoch needed).
+        Graph.Series sVirusLoad, sVirusLysis, sVirusVirulence;
+        Texture2D txVirusLoad; Color32[] pxVirusLoad;
+        Texture2D txVirusLysis; Color32[] pxVirusLysis;
+
+        // --- SPECIATION tab (tab 11) — time-series charts ---
+        // Pushed on TrophyEpoch edge (same ~8s Log() window as [BINS]/[CHURN]).
+        Graph.Series sSpeciesClusters, sSpeciesInherit, sSpeciesBuds, sSpeciesExtinct;
+        Texture2D txSpeciesCount; Color32[] pxSpeciesCount;
+        Texture2D txSpeciesChurn; Color32[] pxSpeciesChurn;
+
+        // --- SPATIAL tab (tab 12) — per-cell heatmaps (crowding + virus load + depth side-view) ---
+        // Textures created lazily once N is known; scratch buffers allocated once at that N.
+        // Refresh throttled to ~2 Hz using an accumulator updated in DrawSpatial.
+        Texture2D heatCrowd, heatVirus;
+        Color32[] heatPx;        // N*N scratch; reused for both top-down maps
+        float[] _spatialBufCrowd, _spatialBufVirus;  // N*N cell reads; reused across refreshes
+        byte[] _coastMask;       // N*N geography (static): 0 = open sea, 1 = land, 2 = coast (sea cell touching land)
+        Color32[] _geoBase;      // N*N minimap-palette geography, built once on lazy-alloc (depth-graded ocean + Biome land)
+        WorldSampler _geoSampler;   // sampler reference, cached at lazy-alloc time (world is static)
+        float _geoWorldSize;        // worldSize, cached at lazy-alloc time
+        float _spatialRefreshAcc;   // accumulator in seconds; rebuild textures when >= 0.5s
+        // Side-view heatmap: depth (vertical, surface=top) × east-west (horizontal), creature mass.
+        // Fixed nx×ndepth dimensions independent of the plankton grid resolution.
+        const int SideNX = 128, SideNDepth = 48;
+        Texture2D heatSide;
+        float[] _spatialBufSide;     // SideNX * SideNDepth scratch for ReadSideView
+        Color32[] _sideHeatPx;       // SideNX * SideNDepth pixel scratch; separate from heatPx (different size)
 
         // --- Log tab (row pitch is the shared legible RowHeight; old fixed LogRowH removed) ---
         Vector2 logScroll;
+        // Log filter chips: one toggle per LogKind. Default all enabled. Static so no per-frame alloc.
+        // The label array mirrors LogKind enum order: Info=0..Milestone=8.
+        static readonly string[] LogKindLabels = { "INFO", "BIRTH", "DEATH", "BLOOM", "CRASH", "EMERGE", "EXTINCT", "RECORD", "MILESTONE" };
+        readonly bool[] logKindEnabled = { true, true, true, true, true, true, true, true, true };
+        // Pre-allocated GUIContent per chip — avoids per-frame new GUIContent alloc inside DrawLog.
+        static readonly GUIContent[] _logChipContent;
+        static readonly float[]      _logChipWidths = new float[9];   // measured lazily in EnsureStyles or first DrawLog call
+        bool _logChipWidthsDirty = true;   // recompute once after EnsureStyles sets small font
+
+        // --- TUNE tab (tab 9): live dial tuning via reflection ---
+        Vector2 tuneScroll;
+        bool _tuneBuilt;
+        // Cached reflected structure: list of (groupLabel, list of (FieldInfo, displayLabel, minVal, maxVal))
+        // Built once on first DrawTune call; never allocated per-frame.
+        struct TuneDial { public FieldInfo field; public string label; public float min; public float max; }
+        List<(string group, List<TuneDial> dials)> _tuneGroups;
+        // Boom-bust sensitive dials: prefixed with ⚠ and tinted warm.
+        static readonly HashSet<string> _boomBustFields = new HashSet<string>
+        {
+            "reproEnergy", "metabolicRate", "grazeRate", "grazeImpact",
+            "predGain", "predLethality", "predConserve", "predKillBoost",
+            "densityBrake", "larvalScatter", "productivityScale", "kBlend",
+            "senesceRate", "virulenceA", "avBurst", "ventEnergy", "ventGrazeRate",
+            "pressPenalty", "crushRate", "effUpkeep", "huntBase",
+            "formSelectionStrength", "baseGrowth", "growthGain", "lightGain",
+            "chemGain", "heteroGain", "seasonAmp"
+        };
 
         // --- OUTLIERS & NOTABLE tab (tab 5) ---
         // Outlier rows: rebuilt on AnalyticsEpoch (live-population extremes change each scan).
@@ -118,6 +200,8 @@ namespace ProceduralWorld
         readonly bool[] notableRowDead = new bool[9];
         // Last NotableEpoch we built the notable rows under -- detects record changes.
         int lastNotableEpoch = -1;
+        // Scroll offsets for the two Outliers columns (Task 3).
+        Vector2 outlierLeftScroll, outlierRightScroll;
 
         // --- CachedText instances (pre-allocated; populated in RebuildCachedText on epoch edge) ---
         readonly CachedText cachedTraitsNow = new CachedText();
@@ -137,6 +221,19 @@ namespace ProceduralWorld
         readonly CachedText cachedHeader = new CachedText();
         readonly CachedText cachedTabBar = new CachedText();
         int lastTabForTabBar = -1;   // detects tab change -> triggers tab bar rebuild
+        // Tab-click hit-test rects: computed once in EnsureStyles (when font size changes) -- zero per-frame GC.
+        // Each tab button rect starts at (Pad, tabBarY) with width = body.CalcSize per static tab name.
+        // tabBarY is set in OnGUI each frame (cheap: just Pad + headerH + SectionGap).
+        readonly float[]  _tabWidths = new float[13];   // measured x-widths, one per tab
+        // Pre-allocated GUIContent[] for tab buttons -- avoids new GUIContent(...) every frame.
+        static readonly GUIContent[] _tabContent;
+        static AnalyticsScreen()
+        {
+            _tabContent = new GUIContent[13];
+            for (int i = 0; i < _tabContent.Length; i++) _tabContent[i] = new GUIContent();
+            _logChipContent = new GUIContent[9];
+            for (int i = 0; i < 9; i++) _logChipContent[i] = new GUIContent(LogKindLabels[i]);
+        }
 
         // --- Graph hover bubbles (H1): one CachedText per graphId; stamp = (graphId<<16)|sampleAgo ---
         // Rebuilds only when the integer sample column changes -- no per-mouse-move alloc.
@@ -154,7 +251,7 @@ namespace ProceduralWorld
             // Population series + textures
             sPop = new Graph.Series(50); sDrift = new Graph.Series(50); sRift = new Graph.Series(50); sSnow = new Graph.Series(50);
             sBirthRate = new Graph.Series(10); sDeathRate = new Graph.Series(10);
-            sStarve = new Graph.Series(10); sPred = new Graph.Series(10); sPress = new Graph.Series(10); sSenesce = new Graph.Series(10);
+            sStarve = new Graph.Series(10); sPred = new Graph.Series(10); sPress = new Graph.Series(10); sSenesce = new Graph.Series(10); sLysis = new Graph.Series(10);
             txPop = Graph.NewTex(); txNiche = Graph.NewTex(); txVital = Graph.NewTex(); txCause = Graph.NewTex();
             pxPop = new Color32[Graph.GW * Graph.GH]; pxNiche = new Color32[Graph.GW * Graph.GH];
             pxVital = new Color32[Graph.GW * Graph.GH]; pxCause = new Color32[Graph.GW * Graph.GH];
@@ -191,6 +288,34 @@ namespace ProceduralWorld
             sPlk = new Graph.Series(0.5f); sSnowD = new Graph.Series(0.5f); sPLight = new Graph.Series(1f);
             sVentBio = new Graph.Series(1f);
             txProd = Graph.NewTex(); pxProd = new Color32[Graph.GW * Graph.GH];
+            // Carrying-capacity drift (graphId 70): fixed vmax 2f keeps 1.0 mid-chart (ratios ~0-2).
+            sCapD = new Graph.Series(2f, 2f); sCapR = new Graph.Series(2f, 2f); sCapS = new Graph.Series(2f, 2f);
+            txCap = Graph.NewTex(); pxCap = new Color32[Graph.GW * Graph.GH];
+            // Birth composition (graphId 71): auto-scale births/sec per guild.
+            sBirthPhotic = new Graph.Series(1f); sBirthVent = new Graph.Series(1f); sBirthSnow = new Graph.Series(1f);
+            txBirthComp = Graph.NewTex(); pxBirthComp = new Color32[Graph.GW * Graph.GH];
+
+            // Mobility series + textures (tab 8).  fixedMax=1f for fractions/percentages.
+            sMobPhoto = new Graph.Series(1f, 1f); sMobVent = new Graph.Series(1f, 1f);
+            sMobSnow  = new Graph.Series(1f, 1f); sMobHunt = new Graph.Series(1f, 1f); sMobBacteria = new Graph.Series(1f, 1f);
+            txMobDiet   = Graph.NewTex(); pxMobDiet   = new Color32[Graph.GW * Graph.GH];
+            sMobSwitch  = new Graph.Series(100f);   // auto-scale: switch% can range 0-100
+            txMobSwitch = Graph.NewTex(); pxMobSwitch = new Color32[Graph.GW * Graph.GH];
+
+            // Virus series + textures (tab 10).
+            sVirusLoad      = new Graph.Series(1f);    // avg viral load 0..N (auto-scale)
+            sVirusLysis     = new Graph.Series(1f);    // lysis/sec (auto-scale)
+            sVirusVirulence = new Graph.Series(1f, 1f); // virulenceA 0..1 (fixed scale; it's a [0,1] dial)
+            txVirusLoad  = Graph.NewTex(); pxVirusLoad  = new Color32[Graph.GW * Graph.GH];
+            txVirusLysis = Graph.NewTex(); pxVirusLysis = new Color32[Graph.GW * Graph.GH];
+
+            // Speciation series + textures (tab 11). Lineage-based model: count = live species; turnover = buds/extinctions.
+            sSpeciesClusters = new Graph.Series(10f);        // live species (lineage) count (auto-scale)
+            sSpeciesInherit  = new Graph.Series(100f, 100f); // lineage fidelity % 0..100 (fixed scale)
+            sSpeciesBuds     = new Graph.Series(4f);         // new daughter species per 8s window (auto-scale)
+            sSpeciesExtinct  = new Graph.Series(4f);         // species extinctions per 8s window (auto-scale)
+            txSpeciesCount = Graph.NewTex(); pxSpeciesCount = new Color32[Graph.GW * Graph.GH];
+            txSpeciesChurn = Graph.NewTex(); pxSpeciesChurn = new Color32[Graph.GW * Graph.GH];
         }
 
         void Update()
@@ -208,6 +333,20 @@ namespace ProceduralWorld
         // LateUpdate: react to the colony epoch edge (single clock, M5). Screen has no own timer.
         void LateUpdate()
         {
+            // Mobility series push runs regardless of F3 open state (Trophy is updated every ~8s in Log(),
+            // unconditionally — so we must not gate it on `show`).
+            if (colony != null)
+            {
+                int te = colony.TrophyEpoch;
+                if (te != lastTrophyEpoch)
+                {
+                    lastTrophyEpoch = te;
+                    PushMobilitySeries();
+                    PushVirusSeries();
+                    PushSpeciationSeries();
+                }
+            }
+
             if (!show || colony == null) return;
             int epoch = colony.AnalyticsEpoch;
             if (epoch == lastEpoch) return;
@@ -216,6 +355,39 @@ namespace ProceduralWorld
             RenderActiveTab();
             RebuildCachedText();
             RebuildHeaderCache(epoch);   // header dynamic bits update per epoch
+        }
+
+        // Push the mobility time-series from the Trophy snapshot.  Called on TrophyEpoch edge,
+        // regardless of whether F3 is open (so the chart history accumulates during normal gameplay).
+        void PushMobilitySeries()
+        {
+            var t = colony.Trophy;
+            if (t.trans == null) return;   // Trophy not populated yet (first ~8s)
+            sMobPhoto.Push(t.mixPhoto + t.mixDeep);   // photo band = photosynthetic + deep-microbe (same trophy guild)
+            sMobVent.Push(t.mixChemo);
+            sMobBacteria.Push(t.mixBacteria);
+            sMobSnow.Push(t.mixSnow);
+            sMobHunt.Push(t.mixHunt);
+            float switchPct = t.births > 0 ? t.switches * 100f / t.births : 0f;
+            sMobSwitch.Push(switchPct);
+        }
+
+        // Push VIRUS time-series from the Virus snapshot (set each ~8s Log() pass unconditionally).
+        void PushVirusSeries()
+        {
+            var v = colony.Virus;
+            sVirusLoad.Push(v.avgLoad);
+            sVirusLysis.Push(v.lysisPerSec);
+            sVirusVirulence.Push(v.virulenceA);
+        }
+
+        // Push SPECIATION time-series from the speciation properties (set each ~8s Log() pass, gated on logBins).
+        void PushSpeciationSeries()
+        {
+            sSpeciesClusters.Push(colony.SpeciesLiveClusters);
+            sSpeciesInherit.Push(colony.SpeciesInheritPct);
+            sSpeciesBuds.Push(colony.SpeciesBudsWindow);
+            sSpeciesExtinct.Push(colony.SpeciesExtinctWindow);
         }
 
         // Rebuild the OnGUI header CachedText (day + creature count). Called on epoch edge.
@@ -232,19 +404,16 @@ namespace ProceduralWorld
         }
 
         // Rebuild the tab bar CachedText when tab selection changes.
+        // Also refreshes _tabContent[t] per-tab GUIContent for the clickable tab buttons (Task 1).
         void RebuildTabBarCache(int currentTab)
         {
             if (lastTabForTabBar == currentTab) return;
             lastTabForTabBar = currentTab;
-            // Use epoch=-1 as a sentinel that is always "dirty"; stamp with tab index instead.
-            var sb = cachedTabBar.Begin(currentTab);
             for (int t = 0; t < tabNames.Length; t++)
             {
-                if (t > 0) sb.Append("    ");
-                if (t == currentTab) { sb.Append("<b><color=#9fe0ff>"); sb.Append(tabNames[t]); sb.Append("</color></b>"); }
-                else { sb.Append("<color=#67727f>"); sb.Append(tabNames[t]); sb.Append("</color>"); }
+                if (t == currentTab) _tabContent[t].text = "<b><color=#9fe0ff>" + tabNames[t] + "</color></b>";
+                else                 _tabContent[t].text = "<color=#67727f>" + tabNames[t] + "</color>";
             }
-            cachedTabBar.End();
         }
 
         void ToggleShow()
@@ -266,7 +435,7 @@ namespace ProceduralWorld
             // Population series -- read from Snap (single clock, M5)
             sPop.Push(snap.pop); sDrift.Push(snap.drifters); sRift.Push(snap.rifters); sSnow.Push(snap.detritivores);
             sBirthRate.Push(snap.bornDelta); sDeathRate.Push(snap.diedDelta);
-            sStarve.Push(snap.starvedDelta); sPred.Push(snap.predDiedDelta); sPress.Push(snap.crushDiedDelta); sSenesce.Push(snap.ageDiedDelta);
+            sStarve.Push(snap.starvedDelta); sPred.Push(snap.predDiedDelta); sPress.Push(snap.crushDiedDelta); sSenesce.Push(snap.ageDiedDelta); sLysis.Push(snap.lysisDiedDelta);
 
             // Guard: guild array is null until the first ScanPopulation (~0.5s after startup/domain-reload).
             // Pop counts above are safe (int defaults). Skip guild-dependent pushes until the scan lands.
@@ -316,6 +485,15 @@ namespace ProceduralWorld
             // Economy -- read from colony properties (these are O(1) field reads, not LINQ)
             sPlk.Push(colony.PlanktonDensity); sSnowD.Push(colony.SnowDensity); sPLight.Push(colony.PlanktonLight);
             sVentBio.Push(colony.VentBiomass);
+            // Carrying-capacity drift (graphId 70): push -1 sentinel values as 0 (no data yet).
+            var cr = colony.CapRatios;
+            sCapD.Push(cr[0] >= 0f ? cr[0] : 0f);
+            sCapR.Push(cr[1] >= 0f ? cr[1] : 0f);
+            sCapS.Push(cr[2] >= 0f ? cr[2] : 0f);
+            // Birth composition (graphId 71): birth rates by child guild (births/sec). -1 = not yet sampled -> push 0.
+            sBirthPhotic.Push(colony.BirthRatePhotic >= 0f ? colony.BirthRatePhotic : 0f);
+            sBirthVent.Push(colony.BirthRateVent     >= 0f ? colony.BirthRateVent   : 0f);
+            sBirthSnow.Push(colony.BirthRateSnow     >= 0f ? colony.BirthRateSnow   : 0f);
 
             // Radiation census -- read cached (already built by colony ScanPopulation)
             census = colony.CensusCached;
@@ -339,6 +517,9 @@ namespace ProceduralWorld
                 // 5 OUTLIERS: coming soon
                 case 6: RenderEconomyTextures();     break;
                 // 7 LOG: no graph textures (virtualized row draw reads pre-formatted disp strings)
+                case 8: RenderMobilityTextures();    break;
+                case 10: RenderVirusTextures();      break;
+                case 11: RenderSpeciationTextures(); break;
             }
         }
 
@@ -349,15 +530,22 @@ namespace ProceduralWorld
             Graph.Render(txNiche, pxNiche, (sDrift, new Color(0.5f, 1f, 0.6f), popMax), (sRift, new Color(1f, 0.62f, 0.3f), popMax), (sSnow, new Color(0.82f, 0.85f, 0.92f), popMax));
             float rMax = Mathf.Max(sBirthRate.vmax, sDeathRate.vmax, 1f);
             Graph.Render(txVital, pxVital, (sBirthRate, new Color(0.5f, 1f, 0.6f), rMax), (sDeathRate, new Color(1f, 0.5f, 0.5f), rMax));
-            // deaths-by-cause now includes a 4th 'senescence/old age' series (purple).
-            float cMax = Mathf.Max(sStarve.vmax, sPred.vmax, sPress.vmax, sSenesce.vmax, 1f);
+            // deaths-by-cause: 5 causes — starve / pred / press / age / lysis (virus).
+            float cMax = Mathf.Max(sStarve.vmax, sPred.vmax, sPress.vmax, sSenesce.vmax, sLysis.vmax, 1f);
             Graph.Render(txCause, pxCause,
                 (sStarve,  new Color(0.8f, 0.8f, 0.4f), cMax),
                 (sPred,    new Color(1f,   0.6f, 0.3f), cMax),
                 (sPress,   new Color(0.6f, 0.7f, 1f),  cMax),
-                (sSenesce, new Color(0.79f,0.63f,1f),  cMax));
+                (sSenesce, new Color(0.79f,0.63f,1f),  cMax),
+                (sLysis,   new Color(1f,   0.38f,0.5f), cMax));
             // avg-lifespan trend (sLife is fed in PushAllSeries; was never rendered before).
             Graph.Render(txLife, pxLife, (sLife, new Color(0.7f, 0.85f, 1f), Mathf.Max(sLife.vmax, 1f)));
+            // Birth composition: 3-line chart (photic green / vent orange / snow grey). Auto-scale.
+            float bcMax = Mathf.Max(sBirthPhotic.vmax, sBirthVent.vmax, sBirthSnow.vmax, 1f);
+            Graph.Render(txBirthComp, pxBirthComp,
+                (sBirthPhotic, new Color(0.5f,  1f,    0.6f),  bcMax),
+                (sBirthVent,   new Color(1f,    0.62f, 0.3f),  bcMax),
+                (sBirthSnow,   new Color(0.82f, 0.85f, 0.92f), bcMax));
         }
 
         void RenderTraitsTextures()
@@ -369,20 +557,20 @@ namespace ProceduralWorld
                 (sJaws,   new Color(1f,   0.7f, 0.5f), 1f),
                 (sInvest, new Color(0.7f, 0.7f, 0.7f), carnMax));
             // vision + trophy: eye (light-gated vision) / photo / chemo
-            float trMax = Mathf.Max(sEye.vmax, sPhoto.vmax, sChemo.vmax, 1f);
+            float trMax = Mathf.Max(sEye.vmax, sPhoto.vmax, sChemo.vmax, 0.1f);   // low floor -> the windowed vmax fills the cell (0..1 traits often sit in 0..0.3)
             Graph.Render(txTrophy, pxTrophy,
                 (sEye,   new Color(0.7f, 0.9f, 1f),  trMax),
                 (sPhoto, new Color(1f,   0.95f,0.5f),trMax),
                 (sChemo, new Color(0.6f, 1f,   0.7f),trMax));
             // DARK SENSES: smell / lateral line / electroreception / baroreception
-            float dkMax = Mathf.Max(sSmell.vmax, sLateral.vmax, sElectro.vmax, sBaro.vmax, 1f);
+            float dkMax = Mathf.Max(sSmell.vmax, sLateral.vmax, sElectro.vmax, sBaro.vmax, 0.1f);   // low floor -> dark-sense traits (0..0.3) fill the cell instead of squashing under a 1.0 axis
             Graph.Render(txDark, pxDark,
                 (sSmell,   new Color(0.8f, 0.6f, 1f),  dkMax),
                 (sLateral, new Color(0.5f, 0.85f,0.9f),dkMax),
                 (sElectro, new Color(1f,   0.85f,0.4f),dkMax),
                 (sBaro,    new Color(0.6f, 0.7f, 0.85f),dkMax));
             // survival kit: detox / pressure tolerance
-            float enMax = Mathf.Max(sDetox.vmax, sPressTrait.vmax, 1f);
+            float enMax = Mathf.Max(sDetox.vmax, sPressTrait.vmax, 0.1f);   // low floor -> survival traits fill the cell
             Graph.Render(txEnv, pxEnv,
                 (sDetox,      new Color(0.7f, 1f,   0.6f), enMax),
                 (sPressTrait, new Color(0.55f,0.7f, 1f),  enMax));
@@ -430,6 +618,49 @@ namespace ProceduralWorld
                 (sPlk,     new Color(0.5f, 0.9f,  0.55f), pMax),
                 (sSnowD,   new Color(0.82f,0.85f, 0.92f), pMax),
                 (sVentBio, new Color(1f,   0.7f,  0.3f),  pMax));
+            // Carrying-capacity drift (graphId 70): fixed vmax 2f — 1.0 sits mid-chart, drift above/below visible.
+            Graph.Render(txCap, pxCap,
+                (sCapD, new Color(0.5f,  1f,    0.6f),  2f),
+                (sCapR, new Color(1f,    0.62f, 0.3f),  2f),
+                (sCapS, new Color(0.75f, 0.78f, 0.85f), 2f));
+        }
+
+        void RenderMobilityTextures()
+        {
+            // Diet-mix stacked area: photo (green) / vent chemo (orange) / bacteria (amber) / snow (grey) / hunt (red), bottom to top.
+            Graph.RenderStacked(txMobDiet, pxMobDiet,
+                (sMobPhoto,    new Color(0.4f,  0.85f, 0.5f)),   // photo+deep — green
+                (sMobVent,     new Color(1f,    0.62f, 0.2f)),   // vent chemo (symbiosis) — orange
+                (sMobBacteria, new Color(0.85f, 0.72f, 0.3f)),   // bacteria mat-grazing — amber
+                (sMobSnow,     new Color(0.72f, 0.75f, 0.82f)),  // snow/detritus — cool grey
+                (sMobHunt,     new Color(1f,    0.35f, 0.35f))); // hunting — red
+            // Switch% line chart (auto-scaled so a run with rare crossings isn't a flat-zero)
+            Graph.Render(txMobSwitch, pxMobSwitch,
+                (sMobSwitch, new Color(0.62f, 0.88f, 1f), Mathf.Max(sMobSwitch.vmax, 1f)));
+        }
+
+        void RenderVirusTextures()
+        {
+            // Avg load line (auto-scale; 0 when virus inactive).
+            Graph.Render(txVirusLoad, pxVirusLoad,
+                (sVirusLoad, new Color(0.85f, 0.4f, 1f), Mathf.Max(sVirusLoad.vmax, 0.01f)));
+            // Lysis/sec line (auto-scale; 0 when no lysis).
+            Graph.Render(txVirusLysis, pxVirusLysis,
+                (sVirusLysis, new Color(1f, 0.45f, 0.45f), Mathf.Max(sVirusLysis.vmax, 0.01f)),
+                (sVirusVirulence, new Color(1f, 0.78f, 0.2f), 1f));   // virulenceA overlaid on lysis chart as context line
+        }
+
+        void RenderSpeciationTextures()
+        {
+            // Left: live species count (teal). Heritable membership -> occupied lineages ≈ live species, so one line.
+            float countMax = Mathf.Max(sSpeciesClusters.vmax, 1f);
+            Graph.Render(txSpeciesCount, pxSpeciesCount,
+                (sSpeciesClusters, new Color(0.4f, 0.9f, 0.85f), countMax));
+            // Right: turnover per 8s window — new daughter species (green) vs extinctions (red), shared auto-scale.
+            float turnMax = Mathf.Max(sSpeciesBuds.vmax, sSpeciesExtinct.vmax, 1f);
+            Graph.Render(txSpeciesChurn, pxSpeciesChurn,
+                (sSpeciesBuds,    new Color(0.45f, 0.85f, 0.45f), turnMax),
+                (sSpeciesExtinct, new Color(0.9f,  0.45f, 0.4f),  turnMax));
         }
 
         // Rebuild CachedText blocks on the epoch edge. Zero per-frame $"..." (H3).
@@ -540,12 +771,16 @@ namespace ProceduralWorld
                     if (!radAnimalRows.TryGetValue(key, out var ct)) { ct = new CachedText(); radAnimalRows[key] = ct; }
                     if (ct.Dirty(epoch))
                     {
-                        string hex = s.vent ? "ff9e4d" : "8cffa6";
+                        // Establishment gate uses the R1 one-way latch (Species.established) set by OceanColony.
+                        // Incipient = latch never yet fired (never reached minPop); dim + tag them, don't hide.
+                        bool established = s.established;
+                        string hex = !established ? "6b7682" : (s.vent ? "ff9e4d" : "8cffa6");
                         var sb = ct.Begin(epoch);
                         sb.Append("<color=#"); sb.Append(hex); sb.Append(">");
                         sb.Append(s.genus); sb.Append(" "); sb.Append(s.species);
-                        sb.Append("</color> <b>×"); sb.Append(s.count); sb.Append("</b>  <color=#9aa6b2>");
-                        sb.Append(s.desc); sb.Append("</color>");
+                        sb.Append("</color> <b>×"); sb.Append(s.count); sb.Append("</b>  ");
+                        if (!established) sb.Append("<color=#5a6470>(incipient)</color>");
+                        else { sb.Append("<color=#9aa6b2>"); sb.Append(s.desc); sb.Append("</color>"); }
                         ct.End();
                     }
                 }
@@ -616,19 +851,29 @@ namespace ProceduralWorld
         // DrawTip: CalcSize → position BESIDE the cursor → clamp to screen → GUI.Box. ≤1 CalcSize per frame.
         // NO OVERLAP/HIDING: the box sits to the RIGHT of the cursor by default; if it would run off the right
         // edge it flips to the LEFT so it never covers what the cursor is pointing at. Vertically clamped on-screen.
-        void DrawTip(Vector2 mouse, GUIContent content, GUIStyle style)
+        void DrawTip(Vector2 mouse, GUIContent content, GUIStyle style, int pinSide = 0)   // pinSide: 0 = roomy quadrant by the cursor (charts); +1 = pin right edge; -1 = pin left edge (list tips, so they cover the OPPOSITE column)
         {
             Vector2 sz = style.CalcSize(content);
             sz.x = Mathf.Min(sz.x + 18f, Screen.width * 0.5f);
             sz.y += 14f;
             const float gap = 18f;
-            // Prefer the right of the cursor; flip left if it would overflow the right edge (never covers the row).
-            float tx = mouse.x + gap;
-            if (tx + sz.x > Screen.width - 4f) tx = mouse.x - gap - sz.x;
-            tx = Mathf.Clamp(tx, 4f, Screen.width - sz.x - 4f);
-            float ty = Mathf.Clamp(mouse.y - sz.y * 0.5f, 4f, Screen.height - sz.y - 4f);
-            var prev = GUI.color; GUI.color = new Color(0.05f, 0.08f, 0.12f, 0.97f);
-            GUI.Box(new Rect(tx, ty, sz.x, sz.y), GUIContent.none);
+            // Place the tip in the roomy quadrant AWAY from the cursor so it never covers the point/row/creature being read.
+            // Horizontal: cursor in the left half -> tip right; right half -> tip left. Vertical: top half -> below; bottom half -> above.
+            float tx, ty;
+            if (pinSide != 0)
+            {
+                tx = pinSide > 0 ? Screen.width - sz.x - 6f : 6f;   // pinned to a screen edge -> covers the OPPOSITE column, never the row being read
+                ty = Mathf.Clamp(mouse.y - sz.y * 0.5f, 4f, Screen.height - sz.y - 4f);
+            }
+            else
+            {
+                tx = mouse.x < Screen.width * 0.5f ? mouse.x + gap : mouse.x - gap - sz.x;
+                tx = Mathf.Clamp(tx, 4f, Screen.width - sz.x - 4f);
+                ty = mouse.y < Screen.height * 0.5f ? mouse.y + gap : mouse.y - gap - sz.y;
+                ty = Mathf.Clamp(ty, 4f, Screen.height - sz.y - 4f);
+            }
+            var prev = GUI.color; GUI.color = new Color(0.06f, 0.09f, 0.13f, 1f);   // FULLY opaque
+            GUI.DrawTexture(new Rect(tx, ty, sz.x, sz.y), Texture2D.whiteTexture);   // SOLID backing -- GUI.Box used a semi-transparent skin texture, so it read as translucent no matter the color alpha
             GUI.color = prev;
             GUI.Label(new Rect(tx + 9f, ty + 7f, sz.x - 18f, sz.y - 14f), content, style);
         }
@@ -651,7 +896,23 @@ namespace ProceduralWorld
             tabBarH = body.fontSize + 8f;
             GUI.Label(new Rect(x, y, w, headerH), cachedHeader.Content, head);
             y += headerH + SectionGap;
-            GUI.Label(new Rect(x, y, w, tabBarH), cachedTabBar.Content, body);
+            // Clickable tab bar (Task 1): one GUI.Button per tab, zero per-frame GC.
+            // _tabContent[t] is rebuilt in RebuildTabBarCache only when the active tab changes.
+            // _tabWidths[t] is measured in EnsureStyles only when the font size changes.
+            // tabBtn style has transparent backgrounds so the rendered text looks identical to the old label.
+            {
+                float tx = x;
+                for (int t = 0; t < tabNames.Length; t++)
+                {
+                    float tw = _tabWidths[t];
+                    if (GUI.Button(new Rect(tx, y, tw, tabBarH), _tabContent[t], tabBtn))
+                    {
+                        tab = t;
+                        RebuildTabBarCache(tab);
+                    }
+                    tx += tw;
+                }
+            }
             y += tabBarH + SectionGap;
             gridTop = y;
 
@@ -670,6 +931,10 @@ namespace ProceduralWorld
                 case 6: DrawEconomy(x, y, w); break;
                 case 7: DrawLog(x, y, w); break;
                 case 8: DrawMobility(x, y, w); break;
+                case 9: DrawTune(x, y, w);    break;
+                case 10: DrawVirus(x, y, w);      break;
+                case 11: DrawSpeciation(x, y, w); break;
+                case 12: DrawSpatial(x, y, w);    break;
             }
         }
 
@@ -684,6 +949,25 @@ namespace ProceduralWorld
             head = new GUIStyle(body) { fontStyle = FontStyle.Bold, fontSize = fs + 10 };
             small = new GUIStyle(body) { fontSize = Mathf.Max(14, fs - 2) };
             lbl = new GUIStyle(body) { fontSize = Mathf.Max(14, fs - 1) };
+            tiny = new GUIStyle(body) { fontSize = Mathf.Max(12, fs - 7) };
+            // tabBtn: a transparent-background button style with richText so the active-tab color markup renders.
+            tabBtn = new GUIStyle(GUI.skin.button) { fontSize = fs, richText = true };
+            tabBtn.normal.background   = null; tabBtn.hover.background    = null;
+            tabBtn.active.background   = null; tabBtn.focused.background  = null;
+            tabBtn.normal.textColor    = Color.white;
+            tabBtn.hover.textColor     = new Color(0.9f, 0.95f, 1f, 1f);
+            tabBtn.active.textColor    = new Color(0.62f, 0.88f, 1f, 1f);
+            // Measure each tab's rendered width (amortized: only when font size changes).
+            // Use a temporary plain-style GUIContent for measuring (the GUIContent text is overwritten in OnGUI).
+            var measure = new GUIStyle(GUI.skin.label) { fontSize = fs };
+            var tmp = new GUIContent();
+            const float tabGap = 20f;  // gap between tab buttons in the bar
+            for (int t = 0; t < tabNames.Length; t++)
+            {
+                tmp.text = tabNames[t];
+                _tabWidths[t] = measure.CalcSize(tmp).x + tabGap;
+            }
+            _logChipWidthsDirty = true;   // chip widths must be re-measured at the new font size
         }
 
         // RowHeight: shared, generous row pitch for tables / lists / radiation rows so lines are NOT smushed.
@@ -723,6 +1007,14 @@ namespace ProceduralWorld
             // The texture sub-rect (below the label) is what Graph.Draw draws into.
             float labelH = lbl.fontSize + 6f;
             var texRect = new Rect(r.x, r.y + labelH, r.width, r.height - labelH);
+
+            // Always-on faint gridlines at quarter heights -> a visual scale reference without hovering. GC-free (no strings/GUIContent).
+            var gridPrev = GUI.color; GUI.color = new Color(1f, 1f, 1f, 0.09f);
+            GUI.DrawTexture(new Rect(texRect.x, texRect.y + texRect.height * 0.25f, texRect.width, 1f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(texRect.x, texRect.y + texRect.height * 0.50f, texRect.width, 1f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(texRect.x, texRect.y + texRect.height * 0.75f, texRect.width, 1f), Texture2D.whiteTexture);
+            GUI.color = gridPrev;
+
             var mouse = _mouse;   // read field set once per OnGUI call
 
             if (!texRect.Contains(mouse) || lines == null || lines.Length == 0) return;
@@ -753,7 +1045,7 @@ namespace ProceduralWorld
                 foreach (var (s, name) in lines)
                 {
                     Graph.ValueAt(texRect, s, mouse, out float v, out int _);
-                    sb.Append(" · "); sb.Append(name); sb.Append(" "); sb.Append(v.ToString("F0"));
+                    sb.Append(" · "); sb.Append(name); sb.Append(" "); sb.Append(v.ToString(Mathf.Abs(v) < 10f ? "F2" : "F0"));   // adaptive: sub-1 traits/plant values read as 0.23 not "0"
                 }
                 bubble.End();
             }
@@ -763,45 +1055,145 @@ namespace ProceduralWorld
 
         void DrawPopulation(float x, float y, float w)
         {
-            // 2 cols × 3 rows: row0 totals/niche, row1 vitals/cause, row2 avg-lifespan / lifespan histogram.
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 3), txPop,   "total population",                                                                                          0,  (sPop, "pop"));
-            DrawGraphHover(GraphRect(x, y, w, 1, 2, 0, 3), txNiche, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color> / <color=#d2d8e2>snow-eaters</color>",     1,  (sDrift, "drift"), (sRift, "rift"), (sSnow, "snow"));
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 1, 3), txVital, "<color=#8cffa6>births</color> / <color=#ff8080>deaths</color> per 0.5s",                                    2,  (sBirthRate, "born"), (sDeathRate, "died"));
-            DrawGraphHover(GraphRect(x, y, w, 1, 2, 1, 3), txCause, "deaths by cause — <color=#cccc66>starve</color> / <color=#ff9e4d>predation</color> / <color=#99b3ff>pressure</color> / <color=#c9a0ff>old age</color>", 3, (sStarve, "starve"), (sPred, "pred"), (sPress, "press"), (sSenesce, "age"));
-            // Row 2: avg lifespan trend + lifespan histogram (both were wired but never drawn).
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 2, 3), txLife, "average lifespan (s)", 4, (sLife, "lifespan"));
-            DrawLifeHistogram(GraphRect(x, y, w, 1, 2, 2, 3));
+            // 2 cols × 4 rows: row0 totals/niche, row1 vitals/cause, row2 avg-lifespan/histogram, row3 birth composition.
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 4), txPop,   "total population",                                                                                          0,  (sPop, "pop"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 2, 0, 4), txNiche, "<color=#8cffa6>drifters</color> / <color=#ff9e4d>rifters</color> / <color=#d2d8e2>snow-eaters</color>",     1,  (sDrift, "drift"), (sRift, "rift"), (sSnow, "snow"));
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 1, 4), txVital, "<color=#8cffa6>births</color> / <color=#ff8080>deaths</color> per 0.5s",                                    2,  (sBirthRate, "born"), (sDeathRate, "died"));
+            DrawGraphHover(GraphRect(x, y, w, 1, 2, 1, 4), txCause, "deaths by cause — <color=#cccc66>starve</color> / <color=#ff9e4d>predation</color> / <color=#99b3ff>pressure</color> / <color=#c9a0ff>old age</color> / <color=#ff6080>lysis</color>", 3, (sStarve, "starve"), (sPred, "pred"), (sPress, "press"), (sSenesce, "age"), (sLysis, "lysis"));
+            // Row 2: avg lifespan trend + lifespan histogram.
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 2, 4), txLife, "average lifespan (s)", 4, (sLife, "lifespan"));
+            DrawLifeHistogram(GraphRect(x, y, w, 1, 2, 2, 4));
+            // Row 3: birth composition — births/sec by child guild (graphId 71).
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 3, 4), txBirthComp,
+                "births/s by guild — <color=#8cffa6>photic</color> / <color=#ff9e4d>vent</color> / <color=#d2d8e2>snow</color>",
+                71, (sBirthPhotic, "photic"), (sBirthVent, "vent"), (sBirthSnow, "snow"));
         }
 
-        // Lifespan histogram: bar diagram of colony.LifeHistogram (12 buckets, 5s each, last = 55s+).
-        // Zero per-frame $"..." -- bucket labels are static; only the F0 counts format (small, bounded).
+        // Lifespan histogram: stacked-by-cause bar diagram of colony.LifeHistogram.
+        // Full range: covers ALL populated buckets (no clamp). Each bar stacks 5 cause segments.
+        // Per-bucket hover: shows age range, total count, and per-cause breakdown via DrawTip.
+        // Zero per-frame alloc when not hovered; tip string rebuilt only on bucket change.
+        //
+        // Cause colour key (matches DeathCauseNames order):
+        //   0 starve     #cccc55  yellow
+        //   1 hunted     #ff9e4d  orange
+        //   2 pressure   #99b3ff  blue
+        //   3 old age    #c9a0ff  purple
+        //   4 lysis      #ff6080  pink-red
+        static readonly Color[] _causeColors =
+        {
+            new Color(0.80f, 0.80f, 0.33f, 0.90f),  // 0 starve
+            new Color(1.00f, 0.62f, 0.30f, 0.90f),  // 1 hunted
+            new Color(0.60f, 0.70f, 1.00f, 0.90f),  // 2 pressure
+            new Color(0.79f, 0.63f, 1.00f, 0.90f),  // 3 old age
+            new Color(1.00f, 0.38f, 0.50f, 0.90f),  // 4 lysis
+        };
         void DrawLifeHistogram(Rect r)
         {
-            GUI.Label(new Rect(r.x, r.y, r.width, lbl.fontSize + 4f), "lifespan histogram <color=#67727f>(age at death, 5s buckets)</color>", lbl);
+            GUI.Label(new Rect(r.x, r.y, r.width, lbl.fontSize + 4f), "lifespan histogram <color=#67727f>(age at death, 5s buckets — full range)</color>", lbl);
             float topY = r.y + lbl.fontSize + 6f;
             float plotH = r.height - lbl.fontSize - 6f;
             var hist = colony != null ? colony.LifeHistogram : null;
-            if (hist == null || hist.Length == 0 || plotH < 16f) return;
-            int n = hist.Length;
-            int maxC = 1; for (int i = 0; i < n; i++) if (hist[i] > maxC) maxC = hist[i];
-            float slot = r.width / n;
-            float barW = Mathf.Max(slot - 4f, 2f);
-            float labelBand = lbl.fontSize + 2f;          // reserve a strip at the bottom for the bucket axis labels
-            float barMaxH = Mathf.Max(plotH - labelBand, 8f);
-            var prevC = GUI.color;
+            if (hist == null || hist.Count == 0 || plotH < 16f) return;
+            int n = hist.Count;
+
+            // Compute per-bucket totals to find the max (for bar height normalization).
+            int maxTotal = 1;
             for (int i = 0; i < n; i++)
             {
-                float h = barMaxH * ((float)hist[i] / maxC);
-                float bx = r.x + i * slot + 2f;
-                float by = topY + (barMaxH - h);
-                GUI.color = new Color(0.55f, 0.75f, 1f, 0.85f);
-                GUI.DrawTexture(new Rect(bx, by, barW, Mathf.Max(h, 1f)), Texture2D.whiteTexture);
+                var bkt = hist[i]; int tot = 0;
+                for (int c = 0; c < 5; c++) tot += bkt[c];
+                if (tot > maxTotal) maxTotal = tot;
+            }
+
+            float labelBand = small.fontSize + 4f;   // axis label strip at bottom
+            float barMaxH = Mathf.Max(plotH - labelBand, 8f);
+            float slot = r.width / n;
+            float barW = Mathf.Max(slot - 2f, 1f);
+
+            var prevC = GUI.color;
+            int hoveredBucket = -1;
+            var mouse = _mouse;
+
+            for (int i = 0; i < n; i++)
+            {
+                var bkt = hist[i];
+                int tot = 0; for (int c = 0; c < 5; c++) tot += bkt[c];
+                float totalH = barMaxH * ((float)tot / maxTotal);
+                float bx = r.x + i * slot + 1f;
+                float barBottom = topY + barMaxH;
+
+                // Stacked segments drawn bottom-to-top in cause order.
+                float segBottom = barBottom;
+                for (int c = 0; c < 5; c++)
+                {
+                    if (bkt[c] <= 0) continue;
+                    float segH = barMaxH * ((float)bkt[c] / maxTotal);
+                    segBottom -= segH;
+                    GUI.color = _causeColors[c];
+                    GUI.DrawTexture(new Rect(bx, segBottom, barW, Mathf.Max(segH, 1f)), Texture2D.whiteTexture);
+                }
+
+                // Detect hover: the full bar column rect (from top of tallest bar to the bottom of the plot area).
+                float colTop = topY + (barMaxH - totalH);
+                var colRect = new Rect(bx, colTop, barW, totalH > 0f ? totalH : barMaxH);
+                if (colRect.Contains(mouse) || (totalH <= 0f && new Rect(bx, topY, barW, barMaxH).Contains(mouse)))
+                    hoveredBucket = i;
             }
             GUI.color = prevC;
-            // Axis labels: 0, mid, 55s+ (static strings -> no per-frame alloc).
+
+            // Axis labels: 0s at left, last bucket start at right.
             float axisY = topY + barMaxH + 1f;
+            float bs = Life.OceanColony.LifeBucketSeconds;
             GUI.Label(new Rect(r.x, axisY, slot * 3f, labelBand), "<color=#67727f>0s</color>", small);
-            GUI.Label(new Rect(r.x + slot * (n - 3), axisY, slot * 3f, labelBand), "<color=#67727f>55s+</color>", small);
+            int lastBkt = n - 1;
+            string lastLabel = $"<color=#67727f>{(int)(lastBkt * bs)}s</color>";
+            GUI.Label(new Rect(r.x + slot * Mathf.Max(0, n - 3), axisY, slot * 3f + 20f, labelBand), lastLabel, small);
+
+            // Cause colour legend: tiny chips + labels, right-aligned in the label band.
+            {
+                float chipW = small.fontSize - 2f, chipH = chipW;
+                float lx = r.x + r.width;
+                for (int c = 4; c >= 0; c--)
+                {
+                    string cname = Life.OceanColony.DeathCauseNames[c];
+                    float textW = small.CalcSize(new GUIContent(cname)).x;
+                    lx -= textW + chipW + 6f;
+                    GUI.color = _causeColors[c];
+                    GUI.DrawTexture(new Rect(lx, axisY + (labelBand - chipH) * 0.5f, chipW, chipH), Texture2D.whiteTexture);
+                    GUI.color = prevC;
+                    GUI.Label(new Rect(lx + chipW + 2f, axisY, textW + 4f, labelBand), cname, small);
+                }
+                GUI.color = prevC;
+            }
+
+            // Hover tooltip: rebuild tip string only when the hovered bucket changes (no per-frame alloc).
+            if (hoveredBucket >= 0)
+            {
+                if (hoveredBucket != _lifeHistHoverBucket)
+                {
+                    _lifeHistHoverBucket = hoveredBucket;
+                    var bkt = hist[hoveredBucket];
+                    int tot = 0; for (int c = 0; c < 5; c++) tot += bkt[c];
+                    int lo = (int)(hoveredBucket * bs), hi = (int)((hoveredBucket + 1) * bs);
+                    _lifeHistTipSb.Clear();
+                    _lifeHistTipSb.Append(lo).Append("–").Append(hi).Append(" s   total ").Append(tot);
+                    bool first = true;
+                    for (int c = 0; c < 5; c++)
+                    {
+                        if (bkt[c] <= 0) continue;
+                        _lifeHistTipSb.Append(first ? "\n" : " · ");
+                        _lifeHistTipSb.Append(Life.OceanColony.DeathCauseNames[c]).Append(' ').Append(bkt[c]);
+                        first = false;
+                    }
+                    _lifeHistTipContent.text = _lifeHistTipSb.ToString();
+                }
+                DrawTip(mouse, _lifeHistTipContent, small);
+            }
+            else
+            {
+                _lifeHistHoverBucket = -1;   // reset so tip rebuilds fresh on next hover
+            }
         }
 
         // MORPHOLOGY tab (Task 2.5; legibility + per-guild):
@@ -981,26 +1373,48 @@ namespace ProceduralWorld
             if (hoveredSpecies != null)
             {
                 BuildAnimalDetailTip(hoveredSpecies, lastEpoch);
-                DrawTip(mouse, radDetailTip.Content, small);
+                DrawTip(mouse, radDetailTip.Content, small, 1);   // pin RIGHT (animals are the left column) so the tip never covers the species you're reading
             }
             else if (hoveredPlant != null)
             {
                 BuildPlantDetailTip(hoveredPlant, lastEpoch);
-                DrawTip(mouse, plantDetailTip.Content, small);
+                DrawTip(mouse, plantDetailTip.Content, small, -1);   // pin LEFT (plants are the right column here)
             }
         }
 
         // ECONOMY tab (slimmed, Task 5.4): producers graph (plankton/snow/vent) + supply-vs-demand readout.
         // Plant defense graphs moved to the PLANTS tab. CapRatios validate Area-1 (~1.0 at equilibrium).
+        // Row 0 left: producer biomass. Row 1 left: carrying-capacity drift (D/R/S i/m ratio, ref line at 1.0).
+        // Right col: supply-vs-demand readout (CachedText).
         void DrawEconomy(float x, float y, float w)
         {
             EnsureStyles();
-            // Left: producer biomass trend graph (plankton / snow / vent) -- one tall chart filling the column.
-            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 1), txProd,
+            // Left col row 0: producer biomass trend (plankton / snow / vent).
+            DrawGraphHover(GraphRect(x, y, w, 0, 2, 0, 2), txProd,
                 "producers — <color=#80e68c>plankton</color> / <color=#d2d8e2>snow</color> / <color=#ffb366>vent</color>",
                 30, (sPlk, "plankton"), (sSnowD, "snow"), (sVentBio, "vent"));
 
-            // Right: supply-vs-demand + [CAP] ratios readout (CachedText, zero per-frame $"...")
+            // Left col row 1: carrying-capacity drift chart (graphId 70) + reference line at 1.0 ("at K").
+            var capRect = GraphRect(x, y, w, 0, 2, 1, 2);
+            DrawGraphHover(capRect,
+                txCap,
+                "K-drift — <color=#80ff99>D i/m</color> / <color=#ff9e4d>R i/m</color> / <color=#c0c4cc>S i/m</color>  <color=#67727f>(~1.0 = at K)</color>",
+                70, (sCapD, "D i/m"), (sCapR, "R i/m"), (sCapS, "S i/m"));
+            // Reference line at y=1.0 (vmax is fixed 2f, so frac = 0.5 always).
+            if (sCapD.cnt > 0)
+            {
+                float texY = capRect.y + lbl.fontSize + 6f;
+                float texH = capRect.height - lbl.fontSize - 6f;
+                float lineY = texY + texH * 0.5f;   // 1.0 / 2.0 vmax = 0.5 from top
+                var prevColor = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, 0.45f);
+                GUI.DrawTexture(new Rect(capRect.x, lineY, capRect.width, 2f), Texture2D.whiteTexture);
+                GUI.color = prevColor;
+                GUI.Label(new Rect(capRect.x + 6f, lineY - lbl.fontSize - 2f, 60f, lbl.fontSize + 4f),
+                    "<color=#a0a8b0>K</color>", lbl);
+            }
+
+            // Right col: supply-vs-demand + [CAP] ratios readout (CachedText, zero per-frame $"...")
             float readoutX = RightColX(x, w);
             GUI.Label(new Rect(readoutX, y, ColW(w), Screen.height - y - BottomPad), cachedEconReadout.Content, small);
         }
@@ -1009,35 +1423,75 @@ namespace ProceduralWorld
         // Virtualized: only visible rows are drawn. Newest entries shown first (LogAt(LogCount-1-i)).
         // disp is pre-formatted in EmitLog -- zero per-frame string allocation in the render loop.
         // Rows with linkId >= 0 are buttons that warp to the linked entity (false return = entity dead, no-op).
+        // Filter chips at the top: one toggle per LogKind (9 kinds). Membership test inline — no per-frame list alloc.
         void DrawLog(float x, float y, float w)
         {
             if (colony == null) return;
             EnsureStyles();
 
-            int count = colony.LogCount;
-            float rowH = RowHeight;   // shared generous row pitch (was a cramped fixed 22px) -- lines no longer smushed
-            float viewH = Screen.height - y - BottomPad;
-            float contentH = Mathf.Max(count * rowH, viewH);
+            // --- Filter chips: one small toggle per LogKind (9 total). Rendered ABOVE the scroll view. ---
+            // Chip widths are measured once (lazily after EnsureStyles sets the font) and cached in _logChipWidths.
+            // GUIContent instances are pre-allocated in the static ctor — zero per-frame alloc.
+            float chipH   = small.fontSize + 8f;
+            float chipPad = 6f;
+            if (_logChipWidthsDirty && small != null)
+            {
+                for (int k = 0; k < 9; k++) _logChipWidths[k] = small.CalcSize(_logChipContent[k]).x + 12f;
+                _logChipWidthsDirty = false;
+            }
+            float cx = x;
+            for (int k = 0; k < 9; k++)
+            {
+                float cw = _logChipWidths[k] > 0f ? _logChipWidths[k] : 60f;
+                bool wasOn = logKindEnabled[k];
+                GUI.color = wasOn ? Color.white : new Color(0.45f, 0.45f, 0.45f, 0.8f);
+                bool nowOn = GUI.Toggle(new Rect(cx, y, cw, chipH), wasOn, LogKindLabels[k], small);
+                GUI.color = Color.white;
+                logKindEnabled[k] = nowOn;
+                cx += cw + chipPad;
+            }
 
-            var viewRect = new Rect(x, y, w, viewH);
+            float chipRowH = chipH + 4f;   // reserve this many pixels below the chip strip
+            float listY    = y + chipRowH;
+            float rowH     = RowHeight;
+            float viewH    = Screen.height - listY - BottomPad;
+
+            int count = colony.LogCount;
+
+            // Count visible rows to correctly size the scroll content (no List<> alloc — just a loop count).
+            int visibleCount = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var e = colony.LogAt(count - 1 - i);
+                if (logKindEnabled[(int)e.kind]) visibleCount++;
+            }
+
+            float contentH = Mathf.Max(visibleCount * rowH, viewH);
+            var viewRect    = new Rect(x, listY, w, viewH);
             var contentRect = new Rect(0, 0, w - 16f, contentH);
 
             logScroll = GUI.BeginScrollView(viewRect, logScroll, contentRect);
 
-            // Visible-row culling: only draw rows whose screen rect overlaps the current scroll position.
-            int first = Mathf.Max(0, Mathf.FloorToInt(logScroll.y / rowH));
-            int last = Mathf.Min(count, first + Mathf.CeilToInt(viewH / rowH) + 1);
-
-            for (int i = first; i < last; i++)
+            // Visible-row culling: walk the full log top-to-bottom (newest first), skipping filtered kinds.
+            // Track a draw index 'di' (position in the filtered sequence) to compute rowRect.y.
+            // Only draw rows whose screen rect overlaps [logScroll.y .. logScroll.y+viewH].
+            float scrollTop = logScroll.y, scrollBot = logScroll.y + viewH;
+            int di = 0;
+            for (int i = 0; i < count; i++)
             {
-                // i=0 newest (top of list), i=LogCount-1 oldest (bottom)
                 var entry = colony.LogAt(count - 1 - i);
-                var rowRect = new Rect(0f, i * rowH, contentRect.width, rowH);
+                if (!logKindEnabled[(int)entry.kind]) continue;   // membership test, no alloc
 
+                float rowTop = di * rowH;
+                float rowBot = rowTop + rowH;
+                di++;
+
+                if (rowBot  < scrollTop) continue;   // above the viewport
+                if (rowTop  > scrollBot) break;       // below the viewport (rest is even further down)
+
+                var rowRect = new Rect(0f, rowTop, contentRect.width, rowH);
                 if (entry.linkId >= 0)
                 {
-                    // Clickable row: warp to linked entity. Match RADIATION/OUTLIERS -- close on a successful warp;
-                    // WarpToId returns false if the entity is dead (no-op, stay open).
                     if (GUI.Button(rowRect, entry.disp, small))
                     {
                         if (colony.WarpToId(entry.linkId)) { GUI.EndScrollView(); ToggleShow(); return; }
@@ -1089,7 +1543,7 @@ namespace ProceduralWorld
                 }
                 sb.Append("  <color=#67727f>[gen "); sb.Append(sn.gen);
                 sb.Append(", mass "); sb.Append(sn.mass.ToString("F2")); sb.Append("]</color>");
-                sb.Append("  <color=#67727f>→ fly</color>");
+                sb.Append("  <color=#9fe0ff><b>→ fly</b></color>");
                 cachedOutlierRows[k].End();
 
                 // Species extreme (max of matching avg* across CensusCached) -- its OWN clickable button row.
@@ -1119,7 +1573,7 @@ namespace ProceduralWorld
                     {
                         outlierSpGenus[k] = spGenus; outlierSpPlan[k] = spPlan;
                         spb.Append("<color=#67727f>   sp.max "); spb.Append(spExtreme.ToString("F2")); spb.Append(" (");
-                        spb.Append(spName); spb.Append(")  → fly species</color>");
+                        spb.Append(spName); spb.Append(")  </color><color=#9fe0ff><b>→ fly species</b></color>");
                     }
                 }
                 cachedOutlierSpRows[k].End();
@@ -1155,24 +1609,15 @@ namespace ProceduralWorld
                     sb.Append("<color=#9fe0ff>"); sb.Append(dimName); sb.Append("</color>  ");
                     sb.Append(sn.name ?? "—");
                     sb.Append("  <color=#67727f>"); sb.Append(rec.why); sb.Append("</color>");
-                    sb.Append("  <color=#67727f>→ fly</color>");
+                    sb.Append("  <color=#9fe0ff><b>→ fly</b></color>");
                 }
                 else
                 {
                     sb.Append("<color=#67727f>"); sb.Append(dimName); sb.Append("  ");
                     sb.Append(sn.name ?? "—");
-                    sb.Append("  lived to gen "); sb.Append(sn.gen);
-                    sb.Append(",  "); sb.Append(rec.why);
-                    // Surface when the record was set (recordedAt is a Time.time stamp; show as @Ns -- the
-                    // world-day rate is variable (fast-mode), so a raw seconds stamp is the accurate readout).
-                    sb.Append("  @"); sb.Append(rec.recordedAt.ToString("F0")); sb.Append("s");
+                    sb.Append("  gen "); sb.Append(sn.gen);
+                    sb.Append("  "); sb.Append(rec.why);
                     sb.Append("</color>");
-                }
-
-                // Dim annotation for MostFecund: note the coarse births count
-                if (k == (int)Life.OceanColony.Notable.MostFecund)
-                {
-                    sb.Append("  <color=#67727f>(coarse births count)</color>");
                 }
                 cachedNotableRows[k].End();
             }
@@ -1191,37 +1636,50 @@ namespace ProceduralWorld
             float rh = RowHeight;
 
             // -- Headers --
-            GUI.Label(new Rect(x, y, colW, body.fontSize + 6f), "<b>OUTLIERS</b>  <color=#67727f>live-population extremes (click to fly)</color>", body);
-            GUI.Label(new Rect(rightX, y, colW, body.fontSize + 6f), "<b>HALL OF FAME</b>  <color=#67727f>all-time records</color>", body);
-            float ay = y + body.fontSize + SectionGap;
-            float ry = ay;
+            float headH = body.fontSize + 6f;
+            GUI.Label(new Rect(x,      y, colW, headH), "<b>OUTLIERS</b>  <color=#67727f>live-population extremes (click to fly)</color>", body);
+            GUI.Label(new Rect(rightX, y, colW, headH), "<b>HALL OF FAME</b>  <color=#67727f>all-time records</color>", body);
+            float listTop = y + headH + SectionGap;
+            float viewH   = Screen.height - listTop - BottomPad;
 
-            // -- Left: Outlier rows --
+            // -- Left: Outlier rows (scrollable, small style) --
             var outliers = colony.Outliers;
-            var cen = colony.CensusCached;
             if (outliers != null)
             {
+                // Measure total content height: each outlier can have a sub-row, plus a spacing gap.
+                float leftContentH = 0f;
                 for (int k = 0; k < 7 && k < outliers.Length; k++)
                 {
-                    if (ay > Screen.height - 40f) break;
+                    leftContentH += rh;   // main row
+                    if (outlierSpPlan[k] >= 0) leftContentH += rh;  // sp sub-row
+                }
+                leftContentH += SectionGap;  // bottom breathing room
+
+                var leftView    = new Rect(x, listTop, colW, viewH);
+                var leftContent = new Rect(0, 0, colW - 16f, Mathf.Max(leftContentH, viewH));
+                outlierLeftScroll = GUI.BeginScrollView(leftView, outlierLeftScroll, leftContent);
+                float ay = 0f;
+
+                for (int k = 0; k < 7 && k < outliers.Length; k++)
+                {
                     var sn = outliers[k];
                     bool hasData = sn.name != null && sn.name.Length > 0;
-                    var rowRect = new Rect(x, ay, colW, rh);
+                    var rowRect = new Rect(0f, ay, leftContent.width, rh);
 
                     if (hasData && cachedOutlierRows[k] != null)
                     {
                         if (GUI.Button(rowRect, cachedOutlierRows[k].Content, small))
                         {
                             // WarpToId returns false if creature died since the scan -> just close (Outliers refresh next scan).
-                            if (colony.WarpToId(sn.id)) ToggleShow();
+                            if (colony.WarpToId(sn.id)) { GUI.EndScrollView(); ToggleShow(); return; }
                         }
                         ay += rh;
-                        // Species-extreme sub-row: now its OWN clickable button -> WarpToSpecies(genus, plan) + close.
-                        if (outlierSpPlan[k] >= 0 && cachedOutlierSpRows[k] != null && ay <= Screen.height - 40f)
+                        // Species-extreme sub-row: its OWN clickable button -> WarpToSpecies(genus, plan) + close.
+                        if (outlierSpPlan[k] >= 0 && cachedOutlierSpRows[k] != null)
                         {
-                            if (GUI.Button(new Rect(x, ay, colW, rh), cachedOutlierSpRows[k].Content, small))
+                            if (GUI.Button(new Rect(0f, ay, leftContent.width, rh), cachedOutlierSpRows[k].Content, small))
                             {
-                                if (colony.WarpToSpecies(outlierSpGenus[k], outlierSpPlan[k])) ToggleShow();
+                                if (colony.WarpToSpecies(outlierSpGenus[k], outlierSpPlan[k])) { GUI.EndScrollView(); ToggleShow(); return; }
                             }
                             ay += rh;
                         }
@@ -1232,18 +1690,24 @@ namespace ProceduralWorld
                         ay += rh;
                     }
                 }
+                GUI.EndScrollView();
             }
 
-            // -- Right: Notable rows (hall of fame) --
+            // -- Right: Notable rows (hall of fame, scrollable, small style) --
             var notables = colony.Notables;
             if (notables != null)
             {
+                float rightContentH = Mathf.Min(9, notables.Length) * rh + SectionGap;
+                var rightView    = new Rect(rightX, listTop, colW, viewH);
+                var rightContent = new Rect(0, 0, colW - 16f, Mathf.Max(rightContentH, viewH));
+                outlierRightScroll = GUI.BeginScrollView(rightView, outlierRightScroll, rightContent);
+                float ry = 0f;
+
                 for (int k = 0; k < 9 && k < notables.Length; k++)
                 {
-                    if (ry > Screen.height - 40f) break;
                     var rec = notables[k];
                     bool hasRecord = rec.why != null && rec.why.Length > 0;
-                    var rowRect = new Rect(rightX, ry, colW, rh);
+                    var rowRect = new Rect(0f, ry, rightContent.width, rh);
 
                     if (!hasRecord)
                     {
@@ -1267,7 +1731,7 @@ namespace ProceduralWorld
                                 notableRowDead[k] = true;
                                 RebuildNotableRows(lastNotableEpoch);
                             }
-                            else ToggleShow();
+                            else { GUI.EndScrollView(); ToggleShow(); return; }
                         }
                     }
                     else
@@ -1277,6 +1741,7 @@ namespace ProceduralWorld
                     }
                     ry += rh;
                 }
+                GUI.EndScrollView();
             }
         }
 
@@ -1491,8 +1956,8 @@ namespace ProceduralWorld
         }
 
         // --- MOBILITY tab (tab 8) ---
-        // Text/table only — no chart textures; no case needed in RenderActiveTab.
-        // Reads colony.Trophy (TrophyStats snapshot populated each [TROPHY] census window).
+        // Charts at the top (diet-mix stacked-area + switch% line), text tables below.
+        // Reads colony.Trophy (TrophyStats snapshot populated each [TROPHY] census window, ~8s unconditionally).
         void DrawMobility(float x, float y, float w)
         {
             if (colony == null) { GUI.Label(new Rect(x, y, w, RowHeight), "<color=#67727f>no colony</color>", small); return; }
@@ -1511,6 +1976,34 @@ namespace ProceduralWorld
             // ── SECTION: header ──────────────────────────────────────────────
             GUI.Label(new Rect(x, cy, w, head.fontSize + 6f), "<b>TROPHIC MOBILITY</b>", head);
             cy += head.fontSize + 10f;
+
+            // ── CHARTS: diet-mix stacked-area (left) + switch% line (right) ─
+            // Shift gridTop to cy so ChartRowHeight sizes charts relative to the space below the header.
+            float savedGridTop = gridTop; gridTop = cy;
+            float chartH = ChartRowHeight(2);
+            Rect dietRect   = GraphRect(x, cy, w, 0, 2, 0, 2);
+            Rect switchRect = GraphRect(x, cy, w, 1, 2, 0, 2);
+            gridTop = savedGridTop;
+
+            // Diet-mix stacked area (no hover tooltip for stacked; use Graph.Draw directly with a legend title)
+            Graph.Draw(dietRect, txMobDiet, lbl,
+                "diet mix  <color=#66d97a>photo</color> / <color=#ff9e33>vent</color> / <color=#d9b84d>bacteria</color> / <color=#b8bfd1>snow</color> / <color=#ff5959>hunt</color>  <color=#67727f>(stacked area, sums to 1)</color>");
+            // quarter-height gridlines
+            {   float labelH = lbl.fontSize + 6f;
+                var texR = new Rect(dietRect.x, dietRect.y + labelH, dietRect.width, dietRect.height - labelH);
+                var prevC = GUI.color; GUI.color = new Color(1f, 1f, 1f, 0.09f);
+                GUI.DrawTexture(new Rect(texR.x, texR.y + texR.height * 0.25f, texR.width, 1f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(texR.x, texR.y + texR.height * 0.50f, texR.width, 1f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(texR.x, texR.y + texR.height * 0.75f, texR.width, 1f), Texture2D.whiteTexture);
+                GUI.color = prevC; }
+
+            // Switch% line chart with hover
+            DrawGraphHover(switchRect, txMobSwitch,
+                "lineage crossings  <color=#9fe0ff>switch%</color>  <color=#67727f>(off-diagonal births ÷ total births per ~8s window)</color>",
+                50, (sMobSwitch, "switch%"));
+
+            cy += chartH + RowGap;
+
             GUI.Label(new Rect(x, cy, w, rh), "<color=#67727f>Are lineages switching food types?  (snapshot from last 8-second census window)</color>", small);
             cy += rh + 4f;
 
@@ -1518,29 +2011,39 @@ namespace ProceduralWorld
             GUI.Label(new Rect(x, cy, w, rh), "<b>WHO EATS WHAT</b>  <color=#67727f>(realized diet)</color>  vs  <b>BORN AS</b>  <color=#67727f>(genetic tribe)</color>", small);
             cy += rh;
 
-            // Column header
-            string col1 = "                          realized    born-as";
-            GUI.Label(new Rect(x, cy, w, rh), "<color=#67727f>" + col1 + "</color>", small);
+            // Rect-positioned columns: fixed x-offsets from x so alignment holds at any font size.
+            // c0=guild name+description, c1=realized count header, c2=born-as count header.
+            float mob_c0 = x + 6f;
+            float mob_c1 = x + w * 0.52f;   // "realized" column
+            float mob_c2 = x + w * 0.68f;   // "born-as" column
+            float mob_cw = w * 0.15f;        // width per numeric cell
+
+            // Column headers
+            GUI.Label(new Rect(mob_c1, cy, mob_cw, rh), "<color=#67727f>realized</color>", small);
+            GUI.Label(new Rect(mob_c2, cy, mob_cw, rh), "<color=#67727f>born-as</color>",  small);
             cy += rh;
 
             // drifters (photo)
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#ffe87a>drifters</color>  (photo-trophy)       <b>{t.dietPhoto,5}</b>       {t.traitPhoto,5}", small);
+            GUI.Label(new Rect(mob_c0, cy, mob_c1 - mob_c0, rh), "<color=#ffe87a>drifters</color>  (photo-trophy)",   small);
+            GUI.Label(new Rect(mob_c1, cy, mob_cw, rh), "<b>" + t.dietPhoto + "</b>",  small);
+            GUI.Label(new Rect(mob_c2, cy, mob_cw, rh), t.traitPhoto.ToString(),        small);
             cy += rh;
 
             // rifters (chemo / vent)
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#ffb366>rifters</color>   (chemo-trophy)       <b>{t.dietChemo,5}</b>       {t.traitChemo,5}", small);
+            GUI.Label(new Rect(mob_c0, cy, mob_c1 - mob_c0, rh), "<color=#ffb366>rifters</color>   (chemo-trophy)",   small);
+            GUI.Label(new Rect(mob_c1, cy, mob_cw, rh), "<b>" + t.dietChemo + "</b>",  small);
+            GUI.Label(new Rect(mob_c2, cy, mob_cw, rh), t.traitChemo.ToString(),        small);
             cy += rh;
 
             // snow (detritus)
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#c8d4e8>snow</color>      (detritus-trophy)    <b>{t.dietSnow,5}</b>       {t.traitSnow,5}", small);
+            GUI.Label(new Rect(mob_c0, cy, mob_c1 - mob_c0, rh), "<color=#c8d4e8>snow</color>      (detritus-trophy)", small);
+            GUI.Label(new Rect(mob_c1, cy, mob_cw, rh), "<b>" + t.dietSnow + "</b>",   small);
+            GUI.Label(new Rect(mob_c2, cy, mob_cw, rh), t.traitSnow.ToString(),         small);
             cy += rh;
 
-            // in-transit count
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#9fe0ff>in transit</color>  (eating off-trait):  <b>{t.inTransit}</b>", small);
+            // in-transit count (spans full width — a single-cell annotation)
+            GUI.Label(new Rect(mob_c0, cy, w, rh),
+                "<color=#9fe0ff>in transit</color>  (eating off-trait):  <b>" + t.inTransit + "</b>", small);
             cy += rh + 6f;
 
             // ── SECTION: diet mix fractions ──────────────────────────────────
@@ -1550,6 +2053,7 @@ namespace ProceduralWorld
                 $"  <color=#ffe87a>photo</color> {t.mixPhoto:P0}  " +
                 $"<color=#80cce6>deep-microbe</color> {t.mixDeep:P0}  " +
                 $"<color=#ffb366>vent</color> {t.mixChemo:P0}  " +
+                $"<color=#d9b84d>bacteria</color> {t.mixBacteria:P0}  " +
                 $"<color=#c8d4e8>snow</color> {t.mixSnow:P0}  " +
                 $"<color=#ff8080>hunting</color> {t.mixHunt:P0}", small);
             cy += rh;
@@ -1560,21 +2064,43 @@ namespace ProceduralWorld
             // ── SECTION: transition matrix ───────────────────────────────────
             GUI.Label(new Rect(x, cy, w, rh), "<b>TRANSITIONS THIS WINDOW</b>  <color=#67727f>(parent trophy → child trophy; off-diagonal = lineage crossing food types)</color>", small);
             cy += rh;
-            GUI.Label(new Rect(x, cy, w, rh), "<color=#67727f>                  → photo     → chemo    → detritus</color>", small);
+
+            // Rect-positioned matrix columns: row-label col + three data cols.
+            float mx_row = x + 6f;
+            float mx_c0  = x + w * 0.34f;   // → photo column
+            float mx_c1  = x + w * 0.50f;   // → chemo column
+            float mx_c2  = x + w * 0.66f;   // → detritus column
+            float mx_cw  = w * 0.15f;
+
+            // Column headers
+            GUI.Label(new Rect(mx_c0, cy, mx_cw, rh), "<color=#67727f>→ photo</color>",    small);
+            GUI.Label(new Rect(mx_c1, cy, mx_cw, rh), "<color=#67727f>→ chemo</color>",    small);
+            GUI.Label(new Rect(mx_c2, cy, mx_cw, rh), "<color=#67727f>→ detritus</color>", small);
             cy += rh;
 
             int t00 = t.trans[0], t01 = t.trans[1], t02 = t.trans[2];
             int t10 = t.trans[3], t11 = t.trans[4], t12 = t.trans[5];
             int t20 = t.trans[6], t21 = t.trans[7], t22 = t.trans[8];
 
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#ffe87a>photo  →</color>   {t00,6}      {t01,6}      {t02,6}", small);
+            // photo → row
+            GUI.Label(new Rect(mx_row, cy, mx_c0 - mx_row, rh), "<color=#ffe87a>photo  →</color>",    small);
+            GUI.Label(new Rect(mx_c0,  cy, mx_cw, rh), t00.ToString(), small);
+            GUI.Label(new Rect(mx_c1,  cy, mx_cw, rh), t01.ToString(), small);
+            GUI.Label(new Rect(mx_c2,  cy, mx_cw, rh), t02.ToString(), small);
             cy += rh;
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#ffb366>chemo  →</color>   {t10,6}      {t11,6}      {t12,6}", small);
+
+            // chemo → row
+            GUI.Label(new Rect(mx_row, cy, mx_c0 - mx_row, rh), "<color=#ffb366>chemo  →</color>",    small);
+            GUI.Label(new Rect(mx_c0,  cy, mx_cw, rh), t10.ToString(), small);
+            GUI.Label(new Rect(mx_c1,  cy, mx_cw, rh), t11.ToString(), small);
+            GUI.Label(new Rect(mx_c2,  cy, mx_cw, rh), t12.ToString(), small);
             cy += rh;
-            GUI.Label(new Rect(x, cy, w, rh),
-                $"  <color=#c8d4e8>detritus→</color>  {t20,6}      {t21,6}      {t22,6}", small);
+
+            // detritus → row
+            GUI.Label(new Rect(mx_row, cy, mx_c0 - mx_row, rh), "<color=#c8d4e8>detritus→</color>",   small);
+            GUI.Label(new Rect(mx_c0,  cy, mx_cw, rh), t20.ToString(), small);
+            GUI.Label(new Rect(mx_c1,  cy, mx_cw, rh), t21.ToString(), small);
+            GUI.Label(new Rect(mx_c2,  cy, mx_cw, rh), t22.ToString(), small);
             cy += rh + 4f;
 
             // ── HEADLINE: crossings ──────────────────────────────────────────
@@ -1584,6 +2110,535 @@ namespace ProceduralWorld
             GUI.Label(new Rect(x, cy, w, rh),
                 $"  crossings:  <b><color=#9fe0ff>{t.switches}</color></b>  of  {t.births}  births  <b>({pctStr})</b>" +
                 "  <color=#67727f>← headline: is there mobility?</color>", small);
+            cy += rh + 10f;
+
+            // ── SECTION: VIRUS ───────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh), "<b>VIRUS</b>  <color=#67727f>(animal-virus field; kill-the-winner; virulenceA=0 → inactive)</color>", small);
+            cy += rh;
+            var v = colony.Virus;
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  virulenceA <b>{v.virulenceA:F3}</b>   avg load <b>{v.avgLoad:F2}</b>   lysis deaths/s <b>{v.lysisPerSec:F2}</b>", small);
+            cy += rh;
+            if (v.virulenceA <= 0f)
+                GUI.Label(new Rect(x, cy, w, rh), "  <color=#67727f>off — set virulenceA > 0 to activate (byte-identical at 0)</color>", small);
+        }
+
+        // TUNE tab (tab 9): live dial tuning. Reflects OceanColony public float/int/bool fields once
+        // (cached in _tuneGroups), then reads/writes values per-frame via FieldInfo.GetValue/SetValue.
+        void BuildTuneDials()
+        {
+            _tuneGroups = new List<(string, List<TuneDial>)>();
+            string currentGroup = "General";
+            List<TuneDial> currentList = new List<TuneDial>();
+
+            var fields = typeof(Life.OceanColony).GetFields(BindingFlags.Public | BindingFlags.Instance);
+            foreach (var fi in fields)
+            {
+                var ft = fi.FieldType;
+                bool isTunable = ft == typeof(float) || ft == typeof(int) || ft == typeof(bool);
+                if (!isTunable) continue;
+
+                // Check for a Header attribute to start a new group.
+                var header = fi.GetCustomAttribute<UnityEngine.HeaderAttribute>();
+                if (header != null)
+                {
+                    if (currentList.Count > 0)
+                        _tuneGroups.Add((currentGroup, currentList));
+                    currentGroup = header.header;
+                    currentList = new List<TuneDial>();
+                }
+
+                // Determine range.
+                float minVal = 0f, maxVal = 1f;
+                if (ft == typeof(bool))
+                {
+                    minVal = 0f; maxVal = 1f; // unused for toggles but kept consistent
+                }
+                else
+                {
+                    var range = fi.GetCustomAttribute<UnityEngine.RangeAttribute>();
+                    if (range != null)
+                    {
+                        minVal = range.min; maxVal = range.max;
+                    }
+                    else if (ft == typeof(float))
+                    {
+                        float cur = colony != null ? (float)fi.GetValue(colony) : 0f;
+                        maxVal = Mathf.Max(2f * cur, 1f);
+                    }
+                    else // int
+                    {
+                        int cur = colony != null ? (int)fi.GetValue(colony) : 0;
+                        maxVal = Mathf.Max(2 * cur, 4);
+                    }
+                }
+
+                bool isBB = _boomBustFields.Contains(fi.Name);
+                string displayLabel = (isBB ? "⚠ " : "") + fi.Name;
+
+                currentList.Add(new TuneDial { field = fi, label = displayLabel, min = minVal, max = maxVal });
+            }
+            if (currentList.Count > 0)
+                _tuneGroups.Add((currentGroup, currentList));
+
+            _tuneBuilt = true;
+        }
+
+        void DrawTune(float x, float y, float w)
+        {
+            if (colony == null) { GUI.Label(new Rect(x, y, w, RowHeight), "<color=#67727f>no colony</color>", small); return; }
+            EnsureStyles();
+
+            if (!_tuneBuilt) BuildTuneDials();
+
+            // Header note.
+            float noteH = RowHeight;
+            GUI.Label(new Rect(x, y, w, noteH), "<color=#ffcc66>Live tuning — ⚠ dials can destabilize the economy; nudge in small steps.</color>", small);
+            y += noteH + RowGap;
+
+            float viewH   = Screen.height - y - BottomPad;
+            float sliderW = w * 0.45f;
+            float labelW  = w * 0.35f;
+            float valueW  = w - labelW - sliderW - ColGap * 2f;
+            float rh      = RowHeight;
+
+            // Measure total content height.
+            float contentH = 0f;
+            foreach (var (grp, dials) in _tuneGroups)
+                contentH += rh + RowGap + dials.Count * (rh + RowGap) + SectionGap;
+            contentH = Mathf.Max(contentH, viewH);
+
+            var viewRect    = new Rect(x, y, w, viewH);
+            var contentRect = new Rect(0, 0, w - 16f, contentH);
+            tuneScroll = GUI.BeginScrollView(viewRect, tuneScroll, contentRect);
+
+            float cy = 0f;
+            Color savedColor = GUI.color;
+
+            foreach (var (grp, dials) in _tuneGroups)
+            {
+                // Group header.
+                GUI.Label(new Rect(0f, cy, contentRect.width, rh), "<b>" + grp + "</b>", body);
+                cy += rh + RowGap;
+
+                foreach (var dial in dials)
+                {
+                    bool isBB = dial.label.StartsWith("⚠");
+                    if (isBB) GUI.color = new Color(1f, 0.8f, 0.4f, 1f); // warm #ffcc66-ish
+
+                    // Label column.
+                    GUI.Label(new Rect(0f, cy, labelW, rh), dial.label, small);
+
+                    var ft = dial.field.FieldType;
+                    if (ft == typeof(bool))
+                    {
+                        bool cur = (bool)dial.field.GetValue(colony);
+                        bool next = GUI.Toggle(new Rect(labelW + ColGap, cy + (rh - 16f) * 0.5f, sliderW, 16f), cur, "");
+                        if (next != cur) dial.field.SetValue(colony, next);
+                        GUI.Label(new Rect(labelW + ColGap + sliderW + ColGap, cy, valueW, rh), next ? "on" : "off", small);
+                    }
+                    else if (ft == typeof(int))
+                    {
+                        int cur = (int)dial.field.GetValue(colony);
+                        float sliderVal = GUI.HorizontalSlider(new Rect(labelW + ColGap, cy + (rh - 16f) * 0.5f, sliderW, 16f), (float)cur, dial.min, dial.max);
+                        int next = Mathf.RoundToInt(sliderVal);
+                        if (next != cur) dial.field.SetValue(colony, next);
+                        GUI.Label(new Rect(labelW + ColGap + sliderW + ColGap, cy, valueW, rh), next.ToString(), small);
+                    }
+                    else // float
+                    {
+                        float cur = (float)dial.field.GetValue(colony);
+                        float next = GUI.HorizontalSlider(new Rect(labelW + ColGap, cy + (rh - 16f) * 0.5f, sliderW, 16f), cur, dial.min, dial.max);
+                        if (!Mathf.Approximately(next, cur)) dial.field.SetValue(colony, next);
+                        GUI.Label(new Rect(labelW + ColGap + sliderW + ColGap, cy, valueW, rh), next.ToString("F4"), small);
+                    }
+
+                    if (isBB) GUI.color = savedColor;
+                    cy += rh + RowGap;
+                }
+                cy += SectionGap;
+            }
+
+            GUI.color = savedColor;
+            GUI.EndScrollView();
+        }
+
+        void DrawVirus(float x, float y, float w)
+        {
+            if (colony == null) { GUI.Label(new Rect(x, y, w, RowHeight), "<color=#67727f>no colony</color>", small); return; }
+            EnsureStyles();
+
+            float rh = RowHeight;
+            float cy = y;
+
+            // ── Header ──────────────────────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, head.fontSize + 6f), "<b>VIRAL DYNAMICS</b>", head);
+            cy += head.fontSize + 10f;
+
+            var v = colony.Virus;
+
+            // ── Inactive notice ─────────────────────────────────────────────────────
+            if (v.virulenceA <= 0f)
+            {
+                GUI.Label(new Rect(x, cy, w, rh * 2f),
+                    "<color=#67727f>virus inactive — set <b>virulenceA</b> > 0 in the TUNE tab to enable</color>", small);
+                cy += rh * 2f + RowGap;
+            }
+
+            // ── Charts ──────────────────────────────────────────────────────────────
+            // Left: avg viral load over time.  Right: lysis/sec + virulenceA (context overlay).
+            float savedGridTop = gridTop; gridTop = cy;
+            Rect loadRect  = GraphRect(x, cy, w, 0, 2, 0, 2);
+            Rect lysisRect = GraphRect(x, cy, w, 1, 2, 0, 2);
+            gridTop = savedGridTop;
+
+            DrawGraphHover(loadRect, txVirusLoad,
+                "avg viral load  <color=#cc66ff>per host cell</color>  <color=#67727f>(0 = no active hosts)</color>",
+                60, (sVirusLoad, "load"));
+
+            DrawGraphHover(lysisRect, txVirusLysis,
+                "lysis/sec  <color=#ff7373>deaths</color>  ·  virulence dial  <color=#ffc933>virulenceA</color>",
+                61, (sVirusLysis, "lysis/s"), (sVirusVirulence, "virulenceA"));
+
+            cy += ChartRowHeight(2) + RowGap;
+
+            // ── Snapshot readout ────────────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#cc66ff>avg load</color> <b>{v.avgLoad:F3}</b>   " +
+                $"<color=#ff7373>lysis/s</color> <b>{v.lysisPerSec:F3}</b>   " +
+                $"<color=#ffc933>virulenceA</color> <b>{v.virulenceA:F3}</b>   " +
+                "<color=#67727f>(snapshot from last 8s window)</color>", small);
+        }
+
+        void DrawSpeciation(float x, float y, float w)
+        {
+            if (colony == null) { GUI.Label(new Rect(x, y, w, RowHeight), "<color=#67727f>no colony</color>", small); return; }
+            EnsureStyles();
+
+            float rh = RowHeight;
+            float cy = y;
+
+            // ── Header ──────────────────────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, head.fontSize + 6f), "<b>SPECIATION</b>", head);
+            cy += head.fontSize + 10f;
+
+            if (sSpeciesClusters.vmax < 0.5f && colony.SpeciesLiveClusters == 0)
+            {
+                GUI.Label(new Rect(x, cy, w, rh * 2f),
+                    "<color=#67727f>warming up — waiting for first [BINS] census window…</color>", small);
+                return;
+            }
+
+            // ── Charts ──────────────────────────────────────────────────────────────
+            // Left: live species count (lineage-true). Right: turnover (new species vs extinctions per 8s).
+            float savedGridTop = gridTop; gridTop = cy;
+            Rect countRect = GraphRect(x, cy, w, 0, 2, 0, 2);
+            Rect churnRect = GraphRect(x, cy, w, 1, 2, 0, 2);
+            gridTop = savedGridTop;
+
+            DrawGraphHover(countRect, txSpeciesCount,
+                "species count  <color=#66e5db>established lineages</color>  <color=#67727f>(≥ minPop members; incipient buds promote in)</color>",
+                62, (sSpeciesClusters, "species"));
+
+            DrawGraphHover(churnRect, txSpeciesChurn,
+                "turnover / 8s  <color=#73d973>buds</color> / <color=#e67366>extinctions</color>",
+                63, (sSpeciesBuds, "buds"), (sSpeciesExtinct, "extinct"));
+
+            cy += ChartRowHeight(2) + RowGap;
+
+            // ── Snapshot readout ────────────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh),
+                $"  <color=#66e5db>established species</color> <b>{colony.SpeciesLiveClusters}</b>  <color=#67727f>+{colony.SpeciesIncipient} incipient</color>   " +
+                $"<color=#e6cc66>lineage fidelity</color> <b>{colony.SpeciesInheritPct:F0}%</b>   " +
+                $"<color=#73d973>buds</color> <b>{colony.SpeciesBudsWindow}</b>   " +
+                $"<color=#e67366>extinct</color> <b>{colony.SpeciesExtinctWindow}</b>   " +
+                "<color=#67727f>(last 8s — offspring inherit their parent's species; a bud = real divergence past the cosine threshold)</color>", small);
+        }
+
+        void DrawSpatial(float x, float y, float w)
+        {
+            if (colony == null) { GUI.Label(new Rect(x, y, w, RowHeight), "<color=#67727f>no colony</color>", small); return; }
+            EnsureStyles();
+
+            float rh = RowHeight;
+            float cy = y;
+
+            // ── Header ──────────────────────────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, head.fontSize + 6f), "<b>SPATIAL</b>", head);
+            cy += head.fontSize + 10f;
+
+            int n = colony.SpatialGridN;
+            if (n == 0)
+            {
+                GUI.Label(new Rect(x, cy, w, rh * 2f),
+                    "<color=#67727f>warming up — grid not yet initialised…</color>", small);
+                return;
+            }
+
+            // ── Lazy allocation ──────────────────────────────────────────────────────
+            int cells = n * n;
+            if (_spatialBufCrowd == null || _spatialBufCrowd.Length != cells)
+            {
+                _spatialBufCrowd  = new float[cells];
+                _spatialBufVirus  = new float[cells];
+                heatPx            = new Color32[cells];
+                heatCrowd = new Texture2D(n, n, TextureFormat.RGBA32, false)
+                    { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                heatVirus = new Texture2D(n, n, TextureFormat.RGBA32, false)
+                    { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                _spatialRefreshAcc = 999f;   // force immediate refresh on first draw
+
+                // Geography overlay: classify each cell once (the coastline is static). coast = a sea cell with a
+                // land 4-neighbour, drawn as a 1-cell ring on the seaward side so the continents read clearly.
+                _coastMask = new byte[cells];
+                for (int i = 0; i < cells; i++)
+                {
+                    if (!colony.IsOceanCell(i)) { _coastMask[i] = 1; continue; }   // land
+                    int ix = i % n, iz = i / n;
+                    bool coast = (ix > 0     && !colony.IsOceanCell(i - 1)) ||
+                                 (ix < n - 1 && !colony.IsOceanCell(i + 1)) ||
+                                 (iz > 0     && !colony.IsOceanCell(i - n)) ||
+                                 (iz < n - 1 && !colony.IsOceanCell(i + n));
+                    _coastMask[i] = (byte)(coast ? 2 : 0);
+                }
+
+                // Geography base (minimap palette): sample the WorldSampler once at n×n resolution.
+                // Depth-graded blue for ocean, Biome() palette for land — identical to Minimap.Build().
+                // 65k samples run once and are cached; result drives the heat-overlay blend below.
+                {
+                    var world = FindFirstObjectByType<InfiniteWorld>();
+                    if (world != null)
+                    {
+                        _geoSampler   = world.Sampler;
+                        _geoWorldSize = _geoSampler.Settings.worldSize;
+                        _geoBase = new Color32[cells];
+                        for (int i = 0; i < cells; i++)
+                        {
+                            int gix = i % n, giz = i / n;
+                            float gx = (gix + 0.5f) / n * _geoWorldSize;
+                            float gz = (giz + 0.5f) / n * _geoWorldSize;
+                            var sm = _geoSampler.Sample(gx, gz);
+                            _geoBase[i] = (sm.isWater && sm.waterLevel < 2f)
+                                ? (Color32)Color.Lerp(new Color(0.32f, 0.6f, 0.85f), new Color(0.03f, 0.12f, 0.4f), Mathf.Clamp01(sm.waterDepth))
+                                : SpatialBiome(sm.temperature, sm.moisture, sm.height);
+                        }
+                    }
+                }
+
+                // Side-view alloc: fixed-dimension, independent of plankton grid n.
+                // Allocated alongside the top-down maps so a single _spatialRefreshAcc=999 forces all three to refresh together.
+                _spatialBufSide = new float[SideNX * SideNDepth];
+                _sideHeatPx     = new Color32[SideNX * SideNDepth];
+                heatSide = new Texture2D(SideNX, SideNDepth, TextureFormat.RGBA32, false)
+                    { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+            }
+            bool hasGeo     = _coastMask != null && _coastMask.Length == cells;
+            bool hasGeoBase = _geoBase  != null && _geoBase.Length  == cells;
+
+            // ── Throttled refresh (~2 Hz) ────────────────────────────────────────────
+            _spatialRefreshAcc += Time.deltaTime;
+            if (_spatialRefreshAcc >= 0.5f)
+            {
+                _spatialRefreshAcc = 0f;
+
+                // -- Crowding heatmap --
+                if (colony.ReadPreyMass(_spatialBufCrowd))
+                {
+                    float maxVal = 0f;
+                    for (int i = 0; i < cells; i++) if (_spatialBufCrowd[i] > maxVal) maxVal = _spatialBufCrowd[i];
+                    float inv = maxVal > 1e-6f ? 1f / maxVal : 0f;
+                    for (int i = 0; i < cells; i++)
+                    {
+                        float t = _spatialBufCrowd[i] * inv;
+                        if (hasGeoBase)
+                            heatPx[i] = (hasGeo && _coastMask[i] == 1)
+                                ? _geoBase[i]                                                   // land: show biome colour unchanged
+                                : Color32.Lerp(_geoBase[i], _heatHotCol, t * 0.85f);            // ocean: geo base + warm heat overlay
+                        else
+                            heatPx[i] = hasGeo ? SpatialPixel(_coastMask[i], t) : HeatColor(t);
+                    }
+                    heatCrowd.SetPixels32(heatPx);
+                    heatCrowd.Apply();
+                }
+
+                // -- Virus load heatmap --
+                if (colony.ReadVirusLoad(_spatialBufVirus))
+                {
+                    float maxVal = 0f;
+                    for (int i = 0; i < cells; i++) if (_spatialBufVirus[i] > maxVal) maxVal = _spatialBufVirus[i];
+                    float inv = maxVal > 1e-6f ? 1f / maxVal : 0f;
+                    for (int i = 0; i < cells; i++)
+                    {
+                        float t = _spatialBufVirus[i] * inv;
+                        if (hasGeoBase)
+                            heatPx[i] = (hasGeo && _coastMask[i] == 1)
+                                ? _geoBase[i]                                                   // land: show biome colour unchanged
+                                : Color32.Lerp(_geoBase[i], _heatHotCol, t * 0.85f);            // ocean: geo base + warm heat overlay
+                        else
+                            heatPx[i] = hasGeo ? SpatialPixel(_coastMask[i], t) : HeatColor(t);
+                    }
+                    heatVirus.SetPixels32(heatPx);
+                    heatVirus.Apply();
+                }
+
+                // -- Side-view heatmap (depth × east-west, creature mass) --
+                // Surface-at-top: Unity texture row 0 = bottom, so depth bin d=0 (surface) maps to
+                // texture row (SideNDepth - 1) via texRow = SideNDepth - 1 - d.
+                if (_spatialBufSide != null && heatSide != null &&
+                    colony.ReadSideView(_spatialBufSide, SideNX, SideNDepth))
+                {
+                    float maxVal = 0f;
+                    int sideTotal = SideNX * SideNDepth;
+                    for (int i = 0; i < sideTotal; i++) if (_spatialBufSide[i] > maxVal) maxVal = _spatialBufSide[i];
+                    float inv = maxVal > 1e-6f ? 1f / maxVal : 0f;
+                    for (int d = 0; d < SideNDepth; d++)
+                    {
+                        int texRow = SideNDepth - 1 - d;   // flip: d=0 (surface) → top of displayed image
+                        for (int xi = 0; xi < SideNX; xi++)
+                            _sideHeatPx[texRow * SideNX + xi] = HeatColor(_spatialBufSide[d * SideNX + xi] * inv);
+                    }
+                    heatSide.SetPixels32(_sideHeatPx);
+                    heatSide.Apply();
+                }
+            }
+
+            // ── Layout: two equal heatmap tiles side by side ─────────────────────────
+            float tileW  = (w - 24f) * 0.5f;   // 24px gap between the two maps
+            float tileH  = tileW;               // square
+            float labelH = rh;
+
+            Rect leftLabel  = new Rect(x,               cy, tileW, labelH);
+            Rect rightLabel = new Rect(x + tileW + 24f, cy, tileW, labelH);
+            cy += labelH;
+
+            Rect leftRect  = new Rect(x,               cy, tileW, tileH);
+            Rect rightRect = new Rect(x + tileW + 24f, cy, tileW, tileH);
+
+            GUI.Label(leftLabel,  "<b>crowding</b>  <color=#67727f>(creature mass / cell)</color>",  small);
+            GUI.Label(rightLabel, "<b>virus load</b>  <color=#67727f>(avLoad / cell)</color>",       small);
+
+            if (heatCrowd != null) GUI.DrawTexture(leftRect,  heatCrowd, ScaleMode.ScaleToFit, false);
+            if (heatVirus != null) GUI.DrawTexture(rightRect, heatVirus, ScaleMode.ScaleToFit, false);
+
+            // ── Player locator + minimap view-box (both top-down tiles) ─────────────────
+            // Drawn in screen space after the textures, Repaint-only.
+            // u = world-x fraction, v = world-z fraction; GUI-y is flipped so v=0 (south) → rect bottom.
+            if (Event.current.type == EventType.Repaint && fpc != null && _geoWorldSize > 0f)
+            {
+                var   pos     = fpc.transform.position;
+                float pu      = Mathf.Repeat(pos.x / _geoWorldSize, 1f);
+                float pv      = Mathf.Repeat(pos.z / _geoWorldSize, 1f);
+
+                float heading = 0f;
+                var   cam     = Camera.main;
+                if (cam != null) { var f = cam.transform.forward; heading = Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg; }
+
+                var prevColor = GUI.color;
+                var prevMtx   = GUI.matrix;
+
+                // Draw on both tiles (left = crowding, right = virus load).
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    var   tr  = pass == 0 ? leftRect : rightRect;
+                    float mx2 = tr.x + pu * tr.width;
+                    float my2 = tr.y + (1f - pv) * tr.height;
+
+                    // Heading stem: thin vertical bar rotated to camera heading, pointing forward.
+                    GUI.color  = new Color(1f, 0.95f, 0.3f, 0.9f);
+                    GUI.matrix = prevMtx;
+                    GUIUtility.RotateAroundPivot(heading, new Vector2(mx2, my2));
+                    GUI.DrawTexture(new Rect(mx2 - 1.5f, my2 - 13f, 3f, 13f), Texture2D.whiteTexture);
+                    GUI.matrix = prevMtx;
+
+                    // Player dot (bright yellow, centred on world position).
+                    GUI.color = new Color(1f, 0.95f, 0.3f, 1f);
+                    GUI.DrawTexture(new Rect(mx2 - 4f, my2 - 4f, 8f, 8f), Texture2D.whiteTexture);
+
+                    // View-box: outlined rectangle matching the minimap's zoom crop (zoom = 0.38f).
+                    const float zoom2 = 0.38f;
+                    float vbW = zoom2 * tr.width;
+                    float vbH = zoom2 * tr.height;
+                    float vbX = mx2 - vbW * 0.5f;
+                    float vbY = my2 - vbH * 0.5f;
+                    const float bw = 1.5f;
+                    GUI.color = new Color(1f, 1f, 1f, 0.7f);
+                    GUI.DrawTexture(new Rect(vbX,             vbY,             vbW, bw),  Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(vbX,             vbY + vbH - bw,  vbW, bw),  Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(vbX,             vbY,             bw,  vbH), Texture2D.whiteTexture);
+                    GUI.DrawTexture(new Rect(vbX + vbW - bw,  vbY,             bw,  vbH), Texture2D.whiteTexture);
+                }
+
+                GUI.color  = prevColor;
+                GUI.matrix = prevMtx;
+            }
+
+            cy += tileH + 10f;
+
+            // ── Side-view heatmap: depth (vertical) × east-west (horizontal) ─────────
+            // Height is proportional to the aspect ratio of the side-view texture so pixels
+            // aren't too squashed; clamped to a readable minimum of 3 × RowHeight.
+            float sideH = Mathf.Max(rh * 3f, (float)SideNDepth / SideNX * w);
+            GUI.Label(new Rect(x, cy, w, rh),
+                "<b>side view</b>  <color=#67727f>(depth × east–west · creature mass · surface=top)</color>",
+                small);
+            cy += rh;
+            if (heatSide != null) GUI.DrawTexture(new Rect(x, cy, w, sideH), heatSide, ScaleMode.StretchToFill, false);
+            cy += sideH + 8f;
+
+            // ── Legend (below all three maps) ────────────────────────────────────────
+            GUI.Label(new Rect(x, cy, w, rh),
+                "<color=#67727f>minimap palette · heat = warm overlay · ▢ = minimap view, • = you  ·  side-view: depthSpan = pressDepth (180 m)  ·  ~2 Hz  ·  grid " + n + "×" + n + "</color>",
+                small);
+        }
+
+        // Geography overlay colours (SPATIAL): land = neutral slate, coast = light steel-blue outline.
+        static readonly Color32 _landCol    = new Color32(64,  68,  76,  255);
+        static readonly Color32 _coastCol   = new Color32(165, 200, 225, 255);
+        // Heat overlay target: deep red, blended over the geo base for ocean cells in the heatmaps.
+        static readonly Color32 _heatHotCol = new Color32(235, 60,  40,  255);
+        // One SPATIAL pixel: land/coast geography overrides the heat ramp; open sea shows the heat value.
+        static Color32 SpatialPixel(byte mask, float t) => mask == 1 ? _landCol : mask == 2 ? _coastCol : HeatColor(t);
+
+        // Heat ramp: 0 → dark blue, 0.5 → yellow-green, 1 → red.  Piecewise lerp; no GC; static so OnGUI can call it.
+        static Color32 HeatColor(float t)
+        {
+            t = t < 0f ? 0f : t > 1f ? 1f : t;
+            if (t < 0.5f)
+            {
+                float s = t * 2f;   // 0..1 over first half
+                // dark blue (10,16,40) → yellow-green (180,220,40)
+                return new Color32(
+                    (byte)Mathf.RoundToInt(10  + s * 170f),
+                    (byte)Mathf.RoundToInt(16  + s * 204f),
+                    (byte)40,
+                    255);
+            }
+            else
+            {
+                float s = (t - 0.5f) * 2f;   // 0..1 over second half
+                // yellow-green (180,220,40) → red (230,60,40)
+                return new Color32(
+                    (byte)Mathf.RoundToInt(180 + s *  50f),
+                    (byte)Mathf.RoundToInt(220 - s * 160f),
+                    (byte)40,
+                    255);
+            }
+        }
+
+        // Biome palette for the SPATIAL geo base — verbatim copy of Minimap.Biome (private static there).
+        // Returns the land biome colour for a given temperature / moisture / height sample.
+        static Color32 SpatialBiome(float t, float m, float h)
+        {
+            Color c;
+            if      (h > 95f)   c = new Color(0.95f, 0.95f, 0.97f);
+            else if (t < 0.34f) c = new Color(0.78f, 0.80f, 0.82f);
+            else if (t > 0.66f) c = m < 0.33f ? new Color(0.82f, 0.73f, 0.46f)
+                                    : m > 0.60f ? new Color(0.13f, 0.42f, 0.14f)
+                                                : new Color(0.62f, 0.60f, 0.30f);
+            else                c = m < 0.35f ? new Color(0.55f, 0.62f, 0.34f)
+                                    : m > 0.60f ? new Color(0.24f, 0.48f, 0.24f)
+                                                : new Color(0.40f, 0.58f, 0.30f);
+            return (Color32)c;
         }
 
         // Rebuild ECONOMY readout CachedText (supply-vs-demand + CapRatios). Called on epoch edge.

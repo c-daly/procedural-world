@@ -674,9 +674,9 @@ MonoBehaviour:
     mountainHeight: 255
     ridgeScale: 68
     ridgeHeight: 145
-    seaLevel: 0.46
+    seaLevel: 0.65
     beachHeight: 1.2
-    waterDepthScale: 250
+    waterDepthScale: 95
     oceanPoleTemp: 0.12
     oceanEquatorTemp: 0.82
     deepOceanTemp: 0.1
@@ -913,6 +913,8 @@ MonoBehaviour:
   predGain: 3
   predLethality: 0.5
   predHalf: 1.5
+  predConserve: 1
+  predKillBoost: 0
   nicheCapFrac:
   - 0.6
   - 0.12
@@ -948,6 +950,8 @@ MonoBehaviour:
   deepSpeed: 0.6
   deepBlend: 180
   ventEnergy: 8
+  ventDirectShare: 0.4
+  ventMatYield: 0.08
   riftSpeed: 2
   snowYield: 0.6
   lagTau: 8
@@ -965,6 +969,8 @@ MonoBehaviour:
   escapeAgility: 0
   huntAgility: 0
   reachFromSpeed: 0
+  sessileFromGene: 0
+  tropismGain: 0
   formSelectionStrength: 0
   sigma: 0.5
   nicheMeanBlend: 0.1
@@ -979,7 +985,26 @@ MonoBehaviour:
   binMinWidthParts: 4
   binMinWidthBuild: 0.5
   binMinWidthGait: 0.8
-  speciesThreshold: 0.8
+  speciesThreshold: 0.9
+  genusThreshold: 0.8
+  familyThreshold: 0.7
+  orderThreshold: 0.6
+  classThreshold: 0.5
+  phylumThreshold: 0.4
+  kingdomThreshold: 0.3
+  speciesGeneWeight: 2.5
+  speciesMinPop: 8
+  virulenceA: 0.04
+  vSeedRate: 0.05
+  avHalf: 2
+  avDensHalf: 8
+  avBurst: 0.5
+  avDecay: 0.12
+  avLoadCap: 50
+  trackRate: 0.1
+  lysisP: 2
+  trophyWeight: 2
+  avDisperse: 0.1
   nearRadius: 55
   maxAvatars: 55
   pickRadius: 55
