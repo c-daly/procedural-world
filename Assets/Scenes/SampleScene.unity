@@ -829,8 +829,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 1f1d95712805703478fd4050867aaec1, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ProceduralWorld.AnalyticsRuntimeProbe
-  col: {fileID: 0}
-  reportTimer: 0
 --- !u!4 &918643582
 Transform:
   m_ObjectHideFlags: 0
@@ -1006,7 +1004,7 @@ MonoBehaviour:
   trophyWeight: 2
   avDisperse: 0.1
   nearRadius: 55
-  maxAvatars: 55
+  maxAvatars: 150
   pickRadius: 55
   fieldTickEvery: 3
   creatureTickEvery: 4
