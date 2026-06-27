@@ -1257,6 +1257,7 @@ namespace ProceduralWorld.Life
         bool IColonyView.BirthRateLog => birthRateLog;
         float IColonyView.WorldDays => atmo != null ? atmo.WorldDays : 0f;
         bool IColonyView.AnalyticsWanted => AnalyticsWanted;
+        float IColonyView.LifeBucketSeconds => LifeBucketSeconds;
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
@@ -1392,13 +1393,7 @@ namespace ProceduralWorld.Life
             else if (cause == 3) { ageDiedSince++; ageDiedTotal++; }
             else if (cause == 4) { lysisDiedSince++; lysisDiedTotal++; }
             else starvedTotal++;
-            float age = Time.time - c.bornTime;
-            lifeSum += age; lifeCount++;
-            {
-                int b = age > 0f ? (int)(age / LifeBucketSeconds) : 0;
-                while (lifeHist.Count <= b) lifeHist.Add(new int[5]);
-                lifeHist[b][Mathf.Clamp(cause, 0, 4)]++;
-            }
+            _analytics.RecordDeath(cause, Time.time - c.bornTime);
             // C4: gated O(1) enqueue -- only when the analytics screen is open; DrainNotableDeaths (Phase 4) flips alive flags on the sample edge.
             if (AnalyticsWanted && notableDeaths.Count < DeathQCap) notableDeaths.Add(c.id);
         }
@@ -1481,7 +1476,6 @@ namespace ProceduralWorld.Life
         public float birthSpikeFactor = 3f;    // WARN when the rate jumps >= this x the previous interval...
         public float birthSpikeFloor = 200f;   // ...and is above this absolute births/s (ignore low-rate noise)
         public bool birthRateLog = true;        // also emit a steady [BIRTHS] line each interval
-        double lifeSum; int lifeCount; readonly List<int[]> lifeHist = new List<int[]>();   // per-cause lifespan histogram: lifeHist[b] is int[5] indexed by death cause (0=starve/1=hunted/2=pressure/3=age/4=lysis); bucket b covers [b*5, (b+1)*5) s; grows to fit any age
         HashSet<string> knownGenera;   // scan-owned: genus emergence/extinction tracking (M4 single-writer)
         readonly HashSet<int> _genMilestonesHit = new HashSet<int>();  // scan-owned: tracks which gen-N milestones have been announced
 
@@ -2523,9 +2517,9 @@ namespace ProceduralWorld.Life
         public int PredDiedTotal => predDiedTotal;
         public int CrushDiedTotal => crushDiedTotal;
         public int AgeDiedTotal => ageDiedTotal;
-        public float AvgLifespan => lifeCount > 0 ? (float)(lifeSum / lifeCount) : 0f;
+        public float AvgLifespan => _analytics.AvgLifespan;
         /// <summary>Per-cause lifespan histogram. Each entry is int[5] indexed by death cause (0=starve/1=hunted/2=pressure/3=age/4=lysis); bucket b covers [b*5, (b+1)*5) seconds. Grows to cover the full observed range. Readers must not mutate.</summary>
-        public System.Collections.Generic.IReadOnlyList<int[]> LifeHistogram => lifeHist;
+        public System.Collections.Generic.IReadOnlyList<int[]> LifeHistogram => _analytics.LifeHistogram;
         /// <summary>Width of each lifespan histogram bucket in seconds.</summary>
         public const float LifeBucketSeconds = 5f;
         /// <summary>Display names for the 5 death causes (indexed 0..4 = starve/hunted/pressure/old age/lysis).</summary>

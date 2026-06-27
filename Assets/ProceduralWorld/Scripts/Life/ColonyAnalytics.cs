@@ -16,6 +16,7 @@ namespace ProceduralWorld.Life
         bool BirthRateLog { get; }
         float WorldDays { get; }
         bool AnalyticsWanted { get; }
+        float LifeBucketSeconds { get; }
     }
 
     // The colony's observation / analytics unit: read-only computation over sim state, drawing NO simulation
@@ -91,5 +92,19 @@ namespace ProceduralWorld.Life
             LogKind k = cat == 1 ? LogKind.Bloom : cat == 2 ? LogKind.Death : cat == 3 ? LogKind.Crash : LogKind.Info;
             EmitLog(k, cat, msg);
         }
+
+        // --- lifespan histogram (relocated from OceanColony SP2.3; observation-only, fed by RecordDeath
+        // signal from the death hot path; never read by selection) ---
+        double _lifeSum; int _lifeCount;
+        readonly List<int[]> _lifeHist = new List<int[]>();   // _lifeHist[b] is int[5] by cause (0=starve/1=hunted/2=pressure/3=age/4=lysis); bucket b covers [b*W,(b+1)*W) s
+        public void RecordDeath(int cause, float age)
+        {
+            _lifeSum += age; _lifeCount++;
+            int b = age > 0f ? (int)(age / _view.LifeBucketSeconds) : 0;
+            while (_lifeHist.Count <= b) _lifeHist.Add(new int[5]);
+            _lifeHist[b][Mathf.Clamp(cause, 0, 4)]++;
+        }
+        public float AvgLifespan => _lifeCount > 0 ? (float)(_lifeSum / _lifeCount) : 0f;
+        public IReadOnlyList<int[]> LifeHistogram => _lifeHist;
     }
 }
