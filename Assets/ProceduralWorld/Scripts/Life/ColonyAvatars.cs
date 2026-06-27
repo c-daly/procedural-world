@@ -264,6 +264,7 @@ namespace ProceduralWorld.Life
         // The plankton made visible: a drifting green haze of motes in the surface layer around the player.
         void BuildHaze()
         {
+            if (_root == null) return;
             var go = new GameObject("PlanktonHaze");
             go.transform.SetParent(_root, false);
             _haze = go.AddComponent<ParticleSystem>();
