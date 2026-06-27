@@ -141,5 +141,17 @@ namespace ProceduralWorld.Life
             Debug.Log($"[WARP] -> plant {name} at ({dst.x:F0},{dst.z:F0}) band {band}");
             return true;
         }
+
+        // Warp to an arbitrary world XZ, KEEPING the current altitude — the SPATIAL map is top-down, so a
+        // click sets XZ only. No facing change. Same PlaceAt primitive as the creature/plant warps.
+        public bool WarpToPosition(float worldX, float worldZ)
+        {
+            var fpc = Fpc;
+            if (fpc == null) return false;
+            Vector3 cur = fpc.transform.position;
+            PlaceAt(fpc.transform, new Vector3(worldX, cur.y, worldZ));   // keep current y
+            Debug.Log($"[WARP] -> map ({worldX:F0},{worldZ:F0}) y{cur.y:F0}");
+            return true;
+        }
     }
 }

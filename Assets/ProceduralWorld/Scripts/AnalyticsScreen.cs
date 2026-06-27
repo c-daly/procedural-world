@@ -2572,6 +2572,23 @@ namespace ProceduralWorld
                 GUI.matrix = prevMtx;
             }
 
+            // Click-to-warp: clicking either top-down tile flies you to that world XZ at your current altitude.
+            // Inverse of the player-locator mapping above (u = world-x fraction, v = world-z fraction, GUI-y flipped).
+            var spEv = Event.current;
+            if (spEv.type == EventType.MouseDown && spEv.button == 0 && _geoWorldSize > 0f && colony != null)
+            {
+                Rect hit = leftRect.Contains(spEv.mousePosition)  ? leftRect
+                         : rightRect.Contains(spEv.mousePosition) ? rightRect
+                         : default;
+                if (hit.width > 0f)
+                {
+                    float u =       (spEv.mousePosition.x - hit.x) / hit.width;
+                    float v = 1f -  (spEv.mousePosition.y - hit.y) / hit.height;
+                    colony.WarpToPosition(u * _geoWorldSize, v * _geoWorldSize);
+                    spEv.Use();   // consume so the click doesn't fall through to other tab controls
+                }
+            }
+
             cy += tileH + 10f;
 
             // ── Side-view heatmap: depth (vertical) × east-west (horizontal) ─────────

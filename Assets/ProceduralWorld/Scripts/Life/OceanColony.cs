@@ -2850,6 +2850,8 @@ namespace ProceduralWorld.Life
 
         public bool WarpToSpecies(string genus, int plan)            => _warper.WarpToSpecies(genus, plan);
 
+        public bool WarpToPosition(float worldX, float worldZ)       => _warper.WarpToPosition(worldX, worldZ);
+
         // Extract the genus word for a creature, preferring the emergent taxonomy genus; falls back to the first
         // token of Narrative.Name for creatures whose plan/genus is not yet assigned.
         string GenusNameOf(Ent c)
