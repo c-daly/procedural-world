@@ -1255,6 +1255,8 @@ namespace ProceduralWorld.Life
         float IColonyView.BirthSpikeFactor => birthSpikeFactor;
         float IColonyView.BirthSpikeFloor => birthSpikeFloor;
         bool IColonyView.BirthRateLog => birthRateLog;
+        float IColonyView.WorldDays => atmo != null ? atmo.WorldDays : 0f;
+        bool IColonyView.AnalyticsWanted => AnalyticsWanted;
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
@@ -1467,9 +1469,8 @@ namespace ProceduralWorld.Life
             else Add(child, c.pos + new Vector3(Rand(3f), Rand(2f), Rand(3f)), c.energy, chemo, ce, c.gen + 1, cv, c.plan);
         }
 
-        // --- event stream (the EVENTS tab reads this) ---
-        public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
-        public readonly List<GEvent> Events = new List<GEvent>();
+        // --- event stream: GEvent + the legacy Events list moved into ColonyAnalytics (SP2.2; the field was
+        // grep-confirmed dead -- written only by the old Emit shim, read by nothing). ---
         int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince, lysisDiedSince;
         // prevD/prevR/prevPop/knownGenera are SCAN-OWNED (read+written only in ScanPopulation, M4 single-writer).
         // prevD/prevR initialized -1 so a zero population at first scan fires no false extinct.
@@ -1599,7 +1600,7 @@ namespace ProceduralWorld.Life
                 string why = BuildNotableWhy((Notable)k, c, bestVal[k]);
                 _notables[k].why = why;
                 NotableEpoch++;
-                EmitLog(LogKind.Record, 2, why, linkId: c.id);
+                _analytics.EmitLog(LogKind.Record, 2, why, linkId: c.id);
             }
         }
 
@@ -1661,35 +1662,10 @@ namespace ProceduralWorld.Life
         readonly List<int> notableDeaths = new List<int>();
         const int DeathQCap = 4096;
 
-        // --- ring-buffer log (design §3, §6 tab7, M4) ---
-        public const int LogCap = 400;
-        readonly LogEntry[] logBuf = new LogEntry[LogCap]; int logHead, logCount;
-        public int LogCount => logCount;
-        // LogAt(0)=oldest .. LogAt(LogCount-1)=newest
-        public LogEntry LogAt(int i) { int k = (logHead - logCount + i + LogCap * 2) % LogCap; return logBuf[k]; }
-        public void EmitLog(LogKind kind, int sev, string msg, int linkId = -1)
-        {
-            float day = atmo != null ? atmo.WorldDays : 0f;
-            string col = LogColor(kind, sev);
-            var le = new LogEntry { t = Time.time, day = day, kind = kind, sev = sev, linkId = linkId,
-                disp = $"<color=#67727f>day {day:F1}</color>  <color=#{col}>{kind.ToString().ToUpper()}</color>  {msg}" };
-            logBuf[logHead] = le; logHead = (logHead + 1) % LogCap; if (logCount < LogCap) logCount++;
-        }
-        static string LogColor(LogKind k, int sev) => k switch {
-            LogKind.Crash or LogKind.Extinct => "ff8080", LogKind.Bloom or LogKind.Emerge => "8cffa6",
-            LogKind.Record => "9fe0ff", LogKind.Milestone => "ffd966", LogKind.Death => "ff9e4d", _ => "cdd6e0" };
-
-        // Emit: legacy event stream writer + shim that routes into the ring buffer (M4 single-writer;
-        // no new detectors yet -- the shim is the only path, so no double-emit).
-        void Emit(string msg, int cat)
-        {
-            Events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (Events.Count > 120) Events.RemoveAt(0);
-            // FIX 8: the ring-buffer EmitLog (only the analytics screen reads it; ~8s/event $"...") is gated
-            // on AnalyticsWanted -> zero cost when the screen is closed. The legacy Events stream stays fed.
-            if (!AnalyticsWanted) return;
-            LogKind k = cat == 1 ? LogKind.Bloom : cat == 2 ? LogKind.Death : cat == 3 ? LogKind.Crash : LogKind.Info;
-            EmitLog(k, cat, msg);
-        }
+        // --- ring-buffer event log: relocated into ColonyAnalytics (SP2.2). These forward so AnalyticsScreen
+        // reads the same data; EmitLog/Emit/LogColor + the ring now live in ColonyAnalytics. ---
+        public int LogCount => _analytics.LogCount;
+        public LogEntry LogAt(int i) => _analytics.LogAt(i);
 
         Snapshot _snap;
         public Snapshot Snap => _snap;
@@ -1914,14 +1890,14 @@ namespace ProceduralWorld.Life
             if (prevPop >= 0)
             {
                 if (curPop >= prevPop * 1.5f && curPop > 200)
-                    EmitLog(LogKind.Bloom,  1, $"population bloom: {prevPop} → {curPop}");
+                    _analytics.EmitLog(LogKind.Bloom,  1, $"population bloom: {prevPop} → {curPop}");
                 else if (prevPop > 100 && curPop <= prevPop * 0.6f)
-                    EmitLog(LogKind.Crash,  3, $"population crash: {prevPop} → {curPop}");
+                    _analytics.EmitLog(LogKind.Crash,  3, $"population crash: {prevPop} → {curPop}");
             }
 
             // Guild extinction (drifters / rifters) -- once only per extinction event
-            if (prevD > 0 && curD == 0) EmitLog(LogKind.Extinct, 3, "the surface drifters are extinct");
-            if (prevR > 0 && curR == 0) EmitLog(LogKind.Extinct, 3, "the vent rifters are extinct");
+            if (prevD > 0 && curD == 0) _analytics.EmitLog(LogKind.Extinct, 3, "the surface drifters are extinct");
+            if (prevR > 0 && curR == 0) _analytics.EmitLog(LogKind.Extinct, 3, "the vent rifters are extinct");
 
             // Genus emerge / extinct from the fresh CensusCached (single-writer, M4)
             if (CensusCached != null)
@@ -1934,7 +1910,7 @@ namespace ProceduralWorld.Life
                     {
                         if (!knownGenera.Contains(g2))
                         {
-                            EmitLog(LogKind.Emerge, 1, $"{g2} has emerged");
+                            _analytics.EmitLog(LogKind.Emerge, 1, $"{g2} has emerged");
                             // FIX 3: snap a representative of the newly-emerged genus into FirstOfGenus.
                             // Find any live creature whose genus matches (genus name prefix before the space in Narrative.Name).
                             // We compare against CensusCached species whose genus matches g2.
@@ -1971,11 +1947,11 @@ namespace ProceduralWorld.Life
                                 SnapInto(ref _notables[fogIdx].snap, rep);
                                 _notables[fogIdx].why = BuildNotableWhy(Notable.FirstOfGenus, rep, 1f);
                                 NotableEpoch++;
-                                EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
+                                _analytics.EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
                             }
                         }
                     }
-                    foreach (var g2 in knownGenera) if (!genera.Contains(g2))      EmitLog(LogKind.Extinct, 3, $"{g2} has died out");
+                    foreach (var g2 in knownGenera) if (!genera.Contains(g2))      _analytics.EmitLog(LogKind.Extinct, 3, $"{g2} has died out");
                 }
                 else
                 {
@@ -2011,7 +1987,7 @@ namespace ProceduralWorld.Life
                             SnapInto(ref _notables[fogIdx].snap, rep);
                             _notables[fogIdx].why = BuildNotableWhy(Notable.FirstOfGenus, rep, 1f);
                             NotableEpoch++;
-                            EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
+                            _analytics.EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
                         }
                     }
                 }
@@ -2033,7 +2009,7 @@ namespace ProceduralWorld.Life
                     string fpWhy = BuildNotableWhy(Notable.FirstPredator, fpBest, fpMax);
                     _notables[(int)Notable.FirstPredator].why = fpWhy;
                     NotableEpoch++;
-                    EmitLog(LogKind.Milestone, 2, fpWhy, linkId: fpBest.id);
+                    _analytics.EmitLog(LogKind.Milestone, 2, fpWhy, linkId: fpBest.id);
                 }
             }
 
@@ -2047,7 +2023,7 @@ namespace ProceduralWorld.Life
                     if (topGen >= ms && !_genMilestonesHit.Contains(ms))
                     {
                         _genMilestonesHit.Add(ms);
-                        EmitLog(LogKind.Milestone, 2, $"generation {ms} reached (top gen {topGen})");
+                        _analytics.EmitLog(LogKind.Milestone, 2, $"generation {ms} reached (top gen {topGen})");
                     }
                 }
             }
@@ -2440,7 +2416,7 @@ namespace ProceduralWorld.Life
                 if (predDiedSince > 0) m += $"  ·  {predDiedSince} to hunters";
                 if (crushDiedSince > 0) m += $"  ·  {crushDiedSince} lost to pressure";
                 if (ageDiedSince > 0) m += $"  ·  {ageDiedSince} to old age";
-                Emit(m, predDiedSince > 0 ? 2 : 0);
+                _analytics.Emit(m, predDiedSince > 0 ? 2 : 0);
             }
             bornSince = diedSince = predDiedSince = crushDiedSince = ageDiedSince = 0;
 

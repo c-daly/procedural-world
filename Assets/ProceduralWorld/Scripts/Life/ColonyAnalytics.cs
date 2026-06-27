@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ProceduralWorld.Life
@@ -13,6 +14,8 @@ namespace ProceduralWorld.Life
         float BirthSpikeFactor { get; }
         float BirthSpikeFloor { get; }
         bool BirthRateLog { get; }
+        float WorldDays { get; }
+        bool AnalyticsWanted { get; }
     }
 
     // The colony's observation / analytics unit: read-only computation over sim state, drawing NO simulation
@@ -58,6 +61,35 @@ namespace ProceduralWorld.Life
             }
             _prevBirthRate = rate;
             _bornPhotoI = _bornChemoI = _bornDetrI = 0;
+        }
+
+        // --- ring-buffer event log (relocated from OceanColony SP2.2; observation-only, AnalyticsWanted-gated;
+        // read only by AnalyticsScreen via LogAt/LogCount -- never by the sim/selection) ---
+        public const int LogCap = 400;
+        readonly LogEntry[] _logBuf = new LogEntry[LogCap]; int _logHead, _logCount;
+        public int LogCount => _logCount;
+        // LogAt(0)=oldest .. LogAt(LogCount-1)=newest
+        public LogEntry LogAt(int i) { int k = (_logHead - _logCount + i + LogCap * 2) % LogCap; return _logBuf[k]; }
+        public void EmitLog(LogKind kind, int sev, string msg, int linkId = -1)
+        {
+            float day = _view.WorldDays;
+            string col = LogColor(kind, sev);
+            var le = new LogEntry { t = Time.time, day = day, kind = kind, sev = sev, linkId = linkId,
+                disp = $"<color=#67727f>day {day:F1}</color>  <color=#{col}>{kind.ToString().ToUpper()}</color>  {msg}" };
+            _logBuf[_logHead] = le; _logHead = (_logHead + 1) % LogCap; if (_logCount < LogCap) _logCount++;
+        }
+        static string LogColor(LogKind k, int sev) => k switch {
+            LogKind.Crash or LogKind.Extinct => "ff8080", LogKind.Bloom or LogKind.Emerge => "8cffa6",
+            LogKind.Record => "9fe0ff", LogKind.Milestone => "ffd966", LogKind.Death => "ff9e4d", _ => "cdd6e0" };
+
+        // Emit: legacy event-stream writer + shim that routes into the ring buffer (M4 single-writer).
+        readonly List<GEvent> _events = new List<GEvent>();
+        public void Emit(string msg, int cat)
+        {
+            _events.Add(new GEvent { t = Time.time, msg = msg, cat = cat }); if (_events.Count > 120) _events.RemoveAt(0);
+            if (!_view.AnalyticsWanted) return;
+            LogKind k = cat == 1 ? LogKind.Bloom : cat == 2 ? LogKind.Death : cat == 3 ? LogKind.Crash : LogKind.Info;
+            EmitLog(k, cat, msg);
         }
     }
 }

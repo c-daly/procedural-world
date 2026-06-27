@@ -39,6 +39,8 @@ namespace ProceduralWorld.Life
     public enum LogKind { Info, Birth, Death, Bloom, Crash, Emerge, Extinct, Record, Milestone }
     public struct LogEntry { public float t, day; public LogKind kind; public int sev, linkId; public string disp; }
 
+    public struct GEvent { public float t; public string msg; public int cat; }   // cat: 0 info, 1 good, 2 predation, 3 bad
+
     // --- MorphAgg: per-guild accumulator for ratio-of-averages (design §5, M6) ---
     // All fields are sums; the computed properties divide once at the end of the scan.
     public struct MorphAgg
