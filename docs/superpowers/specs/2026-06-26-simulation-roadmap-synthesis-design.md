@@ -231,6 +231,77 @@ systems into a single `Genotype.Reproduce(rng)`. High value, but it is the one p
 silently break — **it gets its own determinism-locked session**, after A0/A1 land, not folded into any
 biology epoch.
 
+### A-DI — Dependency Injection / Inversion of Control (the wiring principle)
+
+Decomposition pays off only if the extracted units **depend on interfaces and receive their
+collaborators**, never reaching back into the monolith or `new`-ing concrete dependencies in the hot
+path. Grounded in this build's constraints (IL2CPP/AOT, a deterministic `FixedUpdate` loop, two-phase
+seeded init), the decision is **manual constructor injection against interfaces, wired once at the
+`OceanColony` composition root — no reflection DI container.**
+
+- **`OceanColony` is the single composition root and becomes a thin driver.** In `Start()`, *after*
+  `rng = new System.Random(seed)`, build the graph in explicit dependency order (load-bearing — `rng`
+  must exist before any unit that draws): `rng` → fields → stateless `TraitMath`/`Genotype` →
+  `PopulationSim(rng, navRng, fields, clock)` → `SwimmerAvatarFactory` →
+  `ColonyAvatars(transform, this, factory)` → `ColonyAnalytics(view)`. Collaborators live in `readonly`
+  fields, **resolved once, never re-resolved per frame**: `FixedUpdate → _sim.Step(dt)`,
+  `Update → _avatars.Sync(...)`.
+- **This is genuine IoC and is container-agnostic.** One root, a shallow static graph of ~8 plain
+  classes resolved once: a 15–30 line hand-wired `Start()` gives full IoC with zero reflection, zero
+  package, zero per-frame cost. It forecloses nothing — the day a real trigger appears (a *second*
+  composition root, or per-scene scoped sim lifetimes), a **VContainer** `LifetimeScope` (source-gen,
+  AOT-safe) can wrap the **identical** constructors with no class rewrite. **`Microsoft.Extensions.DependencyInjection`
+  is rejected for this build** — it activates via runtime reflection (`ActivatorUtilities`), the exact
+  thing IL2CPP strips.
+- **Interface seams (each a one-job boundary, all AOT-trivial):** `IAvatarHost` (sim→avatar nav;
+  exists) · `IAvatarFactory`/`IAvatar` (pulls GameObject/physics out of `ColonyAvatars.Sync` so the
+  membership logic tests with no GameObjects) · `IClock` (wraps `Time.fixedDeltaTime`/`Time.time`; the
+  driven step + the headless aging clock) · `IColonyView`/`ICensusSource` (read-only view for analytics
+  — also the future agent-observation substrate, §8.1).
+- **RNG is injected by concrete reference, not behind an abstraction.** `PopulationSim` takes the
+  seeded `System.Random` (and the independent `navRng`) as named ctor params — the determinism contract
+  *is* that exact draw-order algorithm. An `IRandom` is not introduced to swap implementations; if ever
+  added, its only production impl wraps `System.Random` verbatim and exists solely as a recording spy
+  for tests. (Reconciles with Invariant 2.)
+
+### A-Test — Testing (first-class pillar; keystone = the golden-master determinism test)
+
+The project has **no unit tests today**; verification is a manual, seed-locked, eyeball `[LIFE]` diff —
+trustworthy but not automated, re-run by hand every commit. This pillar makes the *existing* invariant
+executable, then deepens it as the DI seams land. The real prerequisite is **not DI — it is that no
+`.asmdef` exists** (the code is one predefined `Assembly-CSharp`; a test assembly can't reference that).
+Unity Test Framework 1.7.0 is already installed.
+
+- **Pillar 0 — assemblies first.** Land a runtime `ProceduralWorld.Life.asmdef` + an EditMode/PlayMode
+  `ProceduralWorld.Life.Tests.asmdef` referencing it, with
+  `[assembly: InternalsVisibleTo("ProceduralWorld.Life.Tests")]` so tests see `internal`
+  `Ent`/`ColonyAvatars`. Verify byte-identical (it regroups compilation, not draw-order).
+- **Keystone — golden-master determinism test (automates the manual `[LIFE]` diff).** Capture once,
+  from a known-good run, the stripped `[LIFE]` census prefix at seed `20260621` over a **fixed tick
+  budget**, commit it as human-readable golden text + a SHA256; the test asserts hash-equality (dumping
+  the actual on mismatch). The `[LIFE]` line is already deterministically formatted and is the existing
+  invariant — strip from `' | fps '` (the only nondeterministic tail). **v1 is PlayMode** (the sim
+  can't boot in EditMode: `FindFirstObjectByType` vents/sampler/atmo, `Time.time`, an async
+  `OceanField`, `Camera.main`): load `SampleScene`, pin `Time.fixedDeltaTime=0.02`, gate capture until
+  `CurrentsReady` (`:2849`), run N `FixedUpdate`s, capture/strip/hash/compare. **From here every A0/A1
+  extraction commit is guarded by a one-command automated regression, not a hand-run editor session.**
+- **Graduation to headless EditMode rides with the `PopulationSim` extraction (A1)** — driving
+  `Step(dt)` headlessly requires injecting a `_simTime` clock (replacing the `Time.time` aging reads), a
+  synchronous/deterministic currents provider (replacing the `Task.Run` `OceanField`), atmo values, the
+  seeded RNG, and vent/sampler data — ~70–80% of the carve-out. The *same* golden then runs with no
+  scene/physics/camera as a fast CI gate.
+- **Unit + interaction tests (enabled by the A-DI seams, EditMode, zero GameObjects):** pure
+  `TraitMath`/`Genotype` (`Cosine`, `Palatability`, `InvestSum`/`TrophyOf`, `MutateEff` draw-order vs a
+  recording RNG spy); `ColonyAvatars.Sync` membership lifecycle (add / `1.15×` hysteresis / cap / cull +
+  the `e.pos` write-back) via fake `IAvatarFactory`/`IAvatarHost`; `ColonyAnalytics`/`Census` against a
+  fake `IColonyView` (proving analytics can't write the sim). A per-`Ent` pop-state hash is parked as a
+  future deeper signal (brittle to float formatting).
+
+> **Gate additions:** **A0** — asmdef split byte-identical; the golden-master PlayMode test committed
+> (golden + SHA256) and green; thereafter it (not the eyeball diff) is the extraction oracle.
+> **A1** — the golden-master runs headless in EditMode against `PopulationSim.Step(dt)×N` with the
+> identical golden.
+
 ---
 
 ## 6. Track S — The faithful-world spine (biology)

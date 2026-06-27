@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Extract the near-field LOD avatar subsystem out of the 3,137-line `OceanColony` God-class into a dedicated `ColonyAvatars` class behind a tiny host interface — behavior-preserving (byte-identical) — establishing the responsibility-based decomposition pattern (real types, not partial classes) the rest of the engineering track follows.
+**Goal:** Extract the near-field LOD avatar subsystem out of the 3,137-line `OceanColony` God-class into a dedicated `ColonyAvatars` class behind a tiny host interface — behavior-preserving (byte-identical) — establishing the three patterns the rest of the engineering track follows: **responsibility-based decomposition** (real types, not partial classes), **IoC/DI** (constructor injection against interfaces, wired at the `OceanColony` composition root), and **automated testing** (a golden-master determinism test that replaces the manual seed-locked diff, plus DI seams that make the extracted logic unit-testable).
 
 **Architecture:** `ColonyAvatars` owns the `avatars` dictionary, the visual body construction (`MakeAvatar`/`Tint`/materials/skinned-loft), the plankton haze, and the hunt-kill flash. `OceanColony` keeps the entity list and becomes the avatar subsystem's **host** via `IAvatarHost` (`FoodHeading`/`CurrentVel`/`SeaY`), calling `_avatars.Sync(...)` each `Update`, and `_avatars.Has(id)` / `_avatars.HuntFlashAt(pos)` from `FarTick`. The `Ent` record moves to its own file as the seed of the eventual `ColonyState`. **Determinism is preserved structurally:** the avatar subsystem draws no value from the simulation `rng`, so it cannot perturb draw-order; the only two simulation couplings — the physics→data `e.pos` write-back and the `FarTick` `Move`-gate — are relocated verbatim.
 
@@ -15,39 +15,114 @@
 - **Verification conditions must match the baseline exactly:** `OceanColony.seed = 20260621`; the F3 **analytics screen CLOSED** (the `[SPECIES]` line branches on `AnalyticsWanted`); the **camera not moved** during capture (avatar membership depends on camera proximity); identical play duration.
 - **Edit while STOPPED**, then `check_compile_errors`, then `play_game`. Read perf via `get_worst_gc_frames`/`get_worst_cpu_frames`, never the fps HUD.
 - **One task = one commit.** Render Forward-only. **No git attribution trailers** in commit messages (Co-Authored-By, "Generated with", etc.).
+- **The Task-0 golden-master PlayMode test is the regression oracle for every task below.** Where a later task's "Verify byte-identical" step describes a manual `play_game` → strip-at-`' | fps '` → compare flow, that is now superseded by **run `GoldenMasterDeterminismTests` → green**; the manual MCP diff remains only a fast optional smoke check.
+- **IoC/DI = manual constructor injection against interfaces** (no reflection container — IL2CPP/AOT-safe). `OceanColony` is the composition root; extracted units take collaborators by constructor and are resolved once, never per frame.
 
 ---
 
-### Task 0: Capture the pre-refactor baseline
+### Task 0: Stand up the test assembly + the golden-master determinism test (PlayMode)
 
-**Files:** none (capture only).
+**Why this replaces a manual baseline:** instead of capturing the `[LIFE]` prefix to a `.log` for a human to eyeball-diff, this captures the **same** stripped prefix as an **automated PlayMode test** that every later task (and all of A0/A1) re-runs in one command. It is the keystone of the spec's A-Test pillar, and from here it — not an eyeball diff — is the extraction oracle.
 
-**Interfaces:**
-- Produces: a saved reference file `docs/superpowers/specs/colony-avatars-baseline.log` containing the stripped `[LIFE]` prefix sequence that Tasks 1–3 must reproduce byte-for-byte.
+**Files:**
+- Create: `Assets/ProceduralWorld/ProceduralWorld.Life.asmdef` (runtime asmdef wrapping the `ProceduralWorld` scripts — none exists today; a Unity test assembly **cannot** reference the predefined `Assembly-CSharp`, so this split is the real prerequisite).
+- Create: `Assets/ProceduralWorld/Tests/ProceduralWorld.Life.Tests.asmdef` (EditMode+PlayMode; references `ProceduralWorld.Life`, `UnityEngine.TestRunner`, `UnityEditor.TestRunner`; `"defineConstraints": ["UNITY_INCLUDE_TESTS"]`).
+- Create: `Assets/ProceduralWorld/Tests/GoldenMasterDeterminismTests.cs`
+- Create (committed once, from a known-good run): `Assets/ProceduralWorld/Tests/Golden/life-census.seed20260621.golden.txt`
+- Modify: one runtime file to add `[assembly: InternalsVisibleTo("ProceduralWorld.Life.Tests")]`.
 
-- [ ] **Step 1: Ensure a clean, stopped, seeded scene**
+**Interfaces / determinism:** drives only real `FixedUpdate`s; reads only the `[LIFE]` log; draws no sim `rng`. The committed golden is the regression oracle for Tasks 1–5.
 
-In the Unity editor: confirm the game is **stopped**, the `OceanColony` component's `seed` field is `20260621`, and the F3 analytics screen is **closed**. Do not move the camera once play begins.
+- [ ] **Step 1: Add the runtime asmdef.** Create `ProceduralWorld.Life.asmdef` covering `Assets/ProceduralWorld/Scripts`. **Highest-risk step:** the code is currently the predefined `Assembly-CSharp`, so wrapping it forces every cross-reference (URP, Unity modules, InputSystem) to resolve as explicit assembly references — expect a compile-error pass. Run `check_compile_errors` and add the missing assembly references until clean. This regroups compilation, **not** runtime draw-order.
 
-- [ ] **Step 2: Compile-clean check**
+- [ ] **Step 2: Add the test asmdef + `InternalsVisibleTo`.** Create the Tests asmdef. Add to one runtime file (e.g. top of `Ent.cs` from Task 1, or a new `AssemblyInfo.cs`): `using System.Runtime.CompilerServices; [assembly: InternalsVisibleTo("ProceduralWorld.Life.Tests")]`. Keep the asmdef name and this string in sync (a rename silently breaks internal visibility).
 
-Run `check_compile_errors`.
-Expected: no errors.
+- [ ] **Step 3: Expose the readiness flag.** Ensure `OceanColony.CurrentsReady` (the existing currents-ready flag, ~`:2849`) is `public` (add `public bool CurrentsReady => ...` if it is not). `seed` is already a public field.
 
-- [ ] **Step 3: Play and capture ~6 census windows**
+- [ ] **Step 4: Write the PlayMode golden-master test.**
 
-Run `play_game`, let it run ~50 seconds (≥6× the 8 s `Log()` cadence), then `get_unity_logs`. Filter to lines containing the substring `[LIFE]` **and** `' | fps '` (this selects the periodic census line, excludes the startup founder line). For each, **truncate at the first occurrence of `' | fps '`** (keep the prefix). Run `stop_game`.
+```csharp
+using System.Collections;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
+using NUnit.Framework;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 
-- [ ] **Step 4: Save the baseline**
+namespace ProceduralWorld.Life.Tests
+{
+    public class GoldenMasterDeterminismTests
+    {
+        const int CaptureLines = 6;            // ~6 Log() epochs past seeding; fixed-tick-counted, so deterministic
+        const string GoldenPath = "Assets/ProceduralWorld/Tests/Golden/life-census.seed20260621.golden.txt";
 
-Write the truncated prefix lines (in order) to `docs/superpowers/specs/colony-baseline.log`. This is the reference for Tasks 1–3. Sanity check: the `D {n}` token in `ds` (`OceanColony.cs:2655`) should be near the documented `D≈355`.
+        readonly List<string> _life = new();
+        void OnLog(string msg, string stack, LogType t)
+        {
+            if (!msg.StartsWith("[LIFE]")) return;
+            int cut = msg.IndexOf(" | fps ");           // strip the only nondeterministic tail
+            _life.Add(cut >= 0 ? msg.Substring(0, cut) : msg);
+        }
 
-- [ ] **Step 5: Commit the baseline**
+        [UnityTest]
+        public IEnumerator Life_census_is_byte_identical_at_seed_20260621()
+        {
+            Time.fixedDeltaTime = 0.02f;                 // pin the physics clock the sim rides on
+            Application.logMessageReceived += OnLog;
+            yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
+
+            var colony = Object.FindFirstObjectByType<OceanColony>();
+            Assert.IsNotNull(colony, "SampleScene must contain an OceanColony.");
+            Assert.AreEqual(20260621, colony.seed, "Golden master is pinned to seed 20260621.");
+
+            // Gate on CurrentsReady so the async OceanField (Start line 352) is active from a deterministic
+            // tick before we trust any captured [LIFE] line.
+            while (!colony.CurrentsReady) yield return new WaitForFixedUpdate();
+            _life.Clear();                               // discard anything emitted pre-currents
+            while (_life.Count < CaptureLines) yield return new WaitForFixedUpdate();
+
+            Application.logMessageReceived -= OnLog;
+            string actual = string.Join("\n", _life.GetRange(0, CaptureLines));
+
+            string goldenFull = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), GoldenPath);
+            if (!System.IO.File.Exists(goldenFull))      // first run: capture the oracle, then commit it
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(goldenFull));
+                System.IO.File.WriteAllText(goldenFull, actual);
+                Assert.Inconclusive("Golden captured. Inspect, confirm D~355, and commit it.");
+                yield break;
+            }
+            string golden = System.IO.File.ReadAllText(goldenFull).Replace("\r\n", "\n");
+            if (golden != actual)                        // dump actual next to golden for a human diff
+                System.IO.File.WriteAllText(goldenFull + ".actual", actual);
+            Assert.AreEqual(Sha(golden), Sha(actual),
+                "Stripped [LIFE] census diverged from the golden master. See " + GoldenPath + ".actual");
+        }
+
+        static string Sha(string s)
+        {
+            using var sha = SHA256.Create();
+            return System.Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(s)));
+        }
+    }
+}
+```
+
+- [ ] **Step 5: Capture & commit the golden.** Open **Test Runner → PlayMode**, run once (writes the `.txt`, asserts Inconclusive). Inspect it; confirm the `D {n}` token is near `D≈355`. Re-run: it must now pass green.
 
 ```bash
-git add docs/superpowers/specs/colony-baseline.log
-git commit -m "test: capture pre-extraction [LIFE] baseline for ColonyAvatars work"
+git add Assets/ProceduralWorld/ProceduralWorld.Life.asmdef \
+        Assets/ProceduralWorld/Tests/ProceduralWorld.Life.Tests.asmdef \
+        Assets/ProceduralWorld/Tests/GoldenMasterDeterminismTests.cs \
+        Assets/ProceduralWorld/Tests/Golden/
+git commit -m "test: golden-master [LIFE] determinism test (seed 20260621) + Life/Tests asmdefs"
 ```
+
+- [ ] **Step 6 (optional thin step seam):** add `public void StepOnce(float dt)` on `OceanColony` wrapping the existing `FarTick(dt)`/`SampleBirthRate`/`SampleAnalytics`/`Log()` body of `FixedUpdate` (`:837-841`), so a coroutine can drive ticks directly. This thin seam can land now; the fully-driven **headless EditMode** golden-master graduates **with** the A1 `PopulationSim` carve-out (it needs the sim-clock / synchronous-currents / atmo / RNG / vent injection — ~70–80% of that extraction).
+
+> **Golden maintenance (document for the team):** a *legitimate* behavior change (any biology epoch that alters the `[LIFE]` census) requires deleting the golden, re-running (capture-once Inconclusive path), inspecting, and re-committing it — a real intended change must be *re-blessed*, never met by deleting the test.
 
 ---
 
@@ -110,7 +185,7 @@ Expected: no errors (every `Ent` reference resolves to the new top-level type in
 
 - [ ] **Step 4: Verify byte-identical**
 
-`play_game` (seed 20260621, analytics closed, camera still) ~50 s → `get_unity_logs` → filter `[LIFE]` + `' | fps '`, truncate at `' | fps '` → compare to `docs/superpowers/specs/colony-baseline.log`.
+`play_game` (seed 20260621, analytics closed, camera still) ~50 s → `get_unity_logs` → filter `[LIFE]` + `' | fps '`, truncate at `' | fps '` → run `GoldenMasterDeterminismTests` (the Task-0 golden master), expect green.
 Expected: **identical** line sequence. `stop_game`.
 
 - [ ] **Step 5: Commit**
@@ -381,7 +456,7 @@ Expected: no errors. (`ColonyAvatars` is defined but not referenced; `OceanColon
 
 - [ ] **Step 3: Verify byte-identical**
 
-`play_game` (seed 20260621, analytics closed, camera still) ~50 s → capture/strip `[LIFE]` → compare to `docs/superpowers/specs/colony-baseline.log`.
+`play_game` (seed 20260621, analytics closed, camera still) ~50 s → capture/strip `[LIFE]` → run `GoldenMasterDeterminismTests` (the Task-0 golden master), expect green.
 Expected: **identical** (a new, unreferenced file changes no behavior). `stop_game`.
 
 - [ ] **Step 4: Commit**
@@ -510,7 +585,7 @@ Expected: no errors. If "name does not exist" appears, a stray `avatars`/`haze`/
 
 - [ ] **Step 9: Verify byte-identical (the load-bearing check)**
 
-`play_game` (seed 20260621, analytics closed, **camera not moved**) ~50 s → capture/strip `[LIFE]` → compare to `docs/superpowers/specs/colony-baseline.log`.
+`play_game` (seed 20260621, analytics closed, **camera not moved**) ~50 s → capture/strip `[LIFE]` → run `GoldenMasterDeterminismTests` (the Task-0 golden master), expect green.
 Expected: **identical** line sequence. The avatar subsystem draws no sim RNG, and the `e.pos` write-back, the `Move`-gate, and the hunt-flash were relocated verbatim, so the census must be unchanged.
 If it differs: the most likely cause is a changed avatar-set membership or a dropped `e.pos` write-back — re-check Step 4's `Sync` body against the original loop line-for-line. `stop_game`.
 
@@ -523,6 +598,170 @@ If it differs: the most likely cause is a changed avatar-set membership or a dro
 ```bash
 git add Assets/ProceduralWorld/Scripts/Life/OceanColony.cs
 git commit -m "refactor: move the near-field avatar subsystem out of OceanColony into ColonyAvatars"
+```
+
+---
+
+### Task 4: Introduce `IAvatarFactory` + `IAvatar` so `Sync` is unit-testable (byte-identical)
+
+**Goal:** pull GameObject/physics construction (`SwimmerBuilder.Develop`, `CreatePrimitive`, `CreatureSkin`, `Object.Destroy`, `_skinnedCount`) out of `ColonyAvatars`, behind a factory, so the **membership lifecycle** in `Sync` (add / keep-hysteresis / cap / cull + the `e.pos` write-back) runs with no real GameObjects. Pure relocation of construction — same operations, new home — verified by the Task 0 golden master.
+
+**Files:** Modify `Assets/ProceduralWorld/Scripts/Life/ColonyAvatars.cs`; modify `OceanColony.Start` (the `new ColonyAvatars(...)` call).
+
+**Interfaces:**
+
+```csharp
+// A near-field body handle: exactly what Sync touches on an avatar (no GameObject leaks to Sync).
+public interface IAvatar
+{
+    bool IsAlive { get; }                    // was: sw != null
+    Vector3 Center { get; }                  // was: SwimCenter(sw)
+    void ClampBelowSurface(float seaY);      // was: the per-rigidbody over-surface push-down loop
+    Vector3 DesiredHeading { set; }          // was: sw.desiredHeading = ...
+    Vector3 WaterVel { set; }                // was: sw.waterVel = ...
+}
+public interface IAvatarFactory
+{
+    IAvatar Make(Ent e);                     // was: MakeAvatar(e)
+    void Destroy(IAvatar a);                 // was: skin-return + _skinnedCount-- + Object.Destroy(sw.gameObject)
+}
+```
+
+- [ ] **Step 1:** Add `SwimmerAvatar : IAvatar` wrapping a `Swimmer` — `IsAlive` = the underlying `Swimmer != null`; `Center` = the `SwimCenter` centroid; `ClampBelowSurface` = the existing per-rigidbody push-down loop from `Sync`; `DesiredHeading`/`WaterVel` set the `Swimmer` fields.
+
+- [ ] **Step 2:** Add `SwimmerAvatarFactory : IAvatarFactory` holding `readonly Transform _root` + `int _skinnedCount`. `Make` = the verbatim body of the old `MakeAvatar` (Develop, name, parent, guild/hunter tint, `CreatureSkin.Build` under `MaxSkins`, `Tint`) returning `new SwimmerAvatar(sw)`. `Destroy` = the cull body (skin return, `_skinnedCount--`, `Object.Destroy(go)`). Move `MakeAvatar`/`Tint`/`ThicknessOf`/`CreatureMat`/`ID_*`/`_skinnedCount`/`MaxSkins` into the factory.
+
+- [ ] **Step 3:** `ColonyAvatars` ctor becomes `ColonyAvatars(Transform root, IAvatarHost host, IAvatarFactory factory)`; store `_factory`. Change the dictionary to `Dictionary<int, IAvatar>`. In `Sync`: `_factory.Make(e)` replaces `MakeAvatar(e)`; the physics→data write-back block becomes —
+
+```csharp
+if (a.IsAlive) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); }
+```
+
+— and the cull loop calls `_factory.Destroy(a)`. Haze + hunt-flash stay in `ColonyAvatars`.
+
+- [ ] **Step 4:** In `OceanColony.Start`: `var avatarFactory = new SwimmerAvatarFactory(transform); _avatars = new ColonyAvatars(transform, this, avatarFactory);`
+
+- [ ] **Step 5:** `check_compile_errors`, run `GoldenMasterDeterminismTests` (must be **green** — proves the construction relocation is byte-neutral), perf sanity (`get_worst_gc_frames`), commit:
+
+```bash
+git add Assets/ProceduralWorld/Scripts/Life/ColonyAvatars.cs Assets/ProceduralWorld/Scripts/Life/OceanColony.cs
+git commit -m "refactor: IAvatarFactory/IAvatar seam — Sync membership testable without GameObjects"
+```
+
+---
+
+### Task 5: EditMode unit test — `ColonyAvatars.Sync` add/cull lifecycle via fakes
+
+**Goal:** the first true unit test of extracted sim logic — membership against plain `Ent` lists, a fake factory, a fake host, stub avatars. Zero GameObjects, zero physics, EditMode.
+
+**Files:** Create `Assets/ProceduralWorld/Tests/ColonyAvatarsSyncTests.cs` (in the Tests asmdef from Task 0).
+
+> **Ctor caveat:** `ColonyAvatars`'s ctor calls `BuildHaze()`, which instantiates a `ParticleSystem` and cannot run with a `null` root. Before this task, make `BuildHaze()` null-`root`-safe (`if (_root == null) return;`) or inject a no-op haze, so the ctor runs headless.
+
+```csharp
+using System.Collections.Generic;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace ProceduralWorld.Life.Tests
+{
+    class FakeAvatar : IAvatar
+    {
+        public bool Destroyed;
+        public Vector3 center, lastHeading, lastWaterVel;
+        public bool IsAlive => !Destroyed;
+        public Vector3 Center => center;
+        public void ClampBelowSurface(float seaY) { }
+        public Vector3 DesiredHeading { set => lastHeading = value; }
+        public Vector3 WaterVel { set => lastWaterVel = value; }
+    }
+    class FakeFactory : IAvatarFactory
+    {
+        public int made, destroyed;
+        public readonly List<FakeAvatar> live = new();
+        public IAvatar Make(Ent e) { made++; var a = new FakeAvatar { center = e.pos }; live.Add(a); return a; }
+        public void Destroy(IAvatar a) { destroyed++; ((FakeAvatar)a).Destroyed = true; live.Remove((FakeAvatar)a); }
+    }
+    class FakeHost : IAvatarHost
+    {
+        public Vector3 FoodHeading(Ent e) => Vector3.forward;
+        public Vector3 CurrentVel(Vector3 pos) => Vector3.zero;
+        public float SeaY => 100f;
+    }
+
+    public class ColonyAvatarsSyncTests
+    {
+        static Ent At(int id, Vector3 p) => new Ent { id = id, pos = p, genome = null, eff = new float[1] };
+
+        [Test]
+        public void Adds_within_nearRadius_and_culls_out_of_range()
+        {
+            var f = new FakeFactory();
+            var av = new ColonyAvatars(null, new FakeHost(), f);
+            var inR  = At(1, new Vector3(0, 0, 5));     // inside addR (nearRadius=10)
+            var farR = At(2, new Vector3(0, 0, 50));    // outside keepR (1.15x)
+            var pop = new List<Ent> { inR, farR };
+
+            av.Sync(pop, Vector3.zero, 10f, 8, null);
+            Assert.AreEqual(1, f.made);                 // only the in-range entity gets a body
+            Assert.IsTrue(av.Has(1)); Assert.IsFalse(av.Has(2));
+
+            inR.pos = new Vector3(0, 0, 14f);           // drifts past keepR (11.5) -> culls
+            av.Sync(pop, Vector3.zero, 10f, 8, null);
+            Assert.AreEqual(1, f.destroyed);
+            Assert.IsFalse(av.Has(1));
+        }
+
+        [Test]
+        public void Hysteresis_keeps_body_between_addR_and_keepR()
+        {
+            var f = new FakeFactory();
+            var av = new ColonyAvatars(null, new FakeHost(), f);
+            var e = At(1, new Vector3(0, 0, 5));
+            var pop = new List<Ent> { e };
+            av.Sync(pop, Vector3.zero, 10f, 8, null);   // added inside addR
+            e.pos = new Vector3(0, 0, 10.8f);           // between addR(10) and keepR(11.5)
+            av.Sync(pop, Vector3.zero, 10f, 8, null);
+            Assert.AreEqual(0, f.destroyed);            // kept by hysteresis (no churn at the view edge)
+            Assert.IsTrue(av.Has(1));
+        }
+
+        [Test]
+        public void MaxAvatars_cap_is_respected()
+        {
+            var f = new FakeFactory();
+            var av = new ColonyAvatars(null, new FakeHost(), f);
+            var pop = new List<Ent>();
+            for (int i = 0; i < 20; i++) pop.Add(At(i, new Vector3(0, 0, i * 0.1f)));
+            av.Sync(pop, Vector3.zero, 10f, 5, null);
+            Assert.LessOrEqual(av.Count, 5);
+        }
+
+        [Test]
+        public void Pos_written_back_from_avatar_center_then_orphan_culled()
+        {
+            var f = new FakeFactory();
+            var av = new ColonyAvatars(null, new FakeHost(), f);
+            var e = At(1, new Vector3(0, 0, 5));
+            var pop = new List<Ent> { e };
+            av.Sync(pop, Vector3.zero, 10f, 8, null);
+            f.live[0].center = new Vector3(1, 2, 3);    // "physics" moved the body
+            av.Sync(pop, Vector3.zero, 10f, 8, null);
+            Assert.AreEqual(new Vector3(1, 2, 3), e.pos); // e.pos write-back from a.Center
+            pop.Clear();                                  // entity died / removed from population
+            av.Sync(pop, Vector3.zero, 10f, 8, null);
+            Assert.AreEqual(1, f.destroyed);              // orphan reaped
+        }
+    }
+}
+```
+
+- [ ] **Step 1:** Write the test file above. Adjust the exact hysteresis boundary numbers to the real `keepR = nearRadius*1.15` once running.
+- [ ] **Step 2:** `check_compile_errors`, run the EditMode tests **green**, commit:
+
+```bash
+git add Assets/ProceduralWorld/Scripts/Life/ColonyAvatars.cs Assets/ProceduralWorld/Tests/ColonyAvatarsSyncTests.cs
+git commit -m "test: EditMode unit tests for ColonyAvatars.Sync lifecycle (fakes, no GameObjects)"
 ```
 
 ---
