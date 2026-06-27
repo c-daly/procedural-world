@@ -14,7 +14,7 @@ namespace ProceduralWorld.Life
     // where it overwrites the cached speed with the real thing. See 2026-06-21-lod-life-design.md.
     //
     // Two tribes, two niches, survival is the only score -- exactly as before, just off the rigidbodies.
-    public class OceanColony : MonoBehaviour, IAvatarHost, IWarpHost
+    public class OceanColony : MonoBehaviour, IAvatarHost, IWarpHost, IInspectorHost
     {
         [Header("Population")]
         public int sites = 6, driftPerSite = 4, riftPerSite = 3, maxCount = 5000, seed = 20260621;
@@ -307,7 +307,7 @@ namespace ProceduralWorld.Life
 
         [Header("Inspector")]
         public float pickRadius = 55f;          // hold Left Alt + point near a creature to inspect it
-        Ent picked; bool inspecting; FirstPersonController fpc; GUIStyle inspStyle;
+        ColonyInspector _inspector;
 
         void Start()
         {
@@ -325,7 +325,6 @@ namespace ProceduralWorld.Life
             _worldSize = sampler.Settings.worldSize;
             Shader.SetGlobalFloat("_SeaLevelY", seaY);   // feeds CreatureLit's depth-fade water-depth term
             atmo = FindFirstObjectByType<Atmosphere>();
-            fpc = FindFirstObjectByType<FirstPersonController>();    // disabled while inspecting so the mouse is a pointer
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f,
                 sampler.Settings.equatorZ, sampler.Settings.poleDistance, plantBands, seaY, sampler) { baseGrowth = planktonGrowth };
@@ -374,6 +373,7 @@ namespace ProceduralWorld.Life
             var avatarFactory = new SwimmerAvatarFactory(transform);
             _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
             _warper = new Warper(this);   // observer-mobility: teleport-to-target (finds the FPC itself)
+            _inspector = new ColonyInspector(this);   // on-screen creature inspector (finds the FPC itself)
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
@@ -855,101 +855,10 @@ namespace ProceduralWorld.Life
             if (!seeded) return;
             if (viewer == null) { var cam = Camera.main; if (cam == null) return; viewer = cam.transform; }
             _avatars.Sync(pop, viewer.position, nearRadius, maxAvatars, plankton);
-            UpdateInspector();
+            _inspector.Tick();
         }
 
-        // Hold Left Alt: free the cursor (disable the FPC) and turn the mouse into a pointer that picks
-        // the nearest creature on screen, showing its name, generation, and full evolved trait profile.
-        void UpdateInspector()
-        {
-            var kb = Keyboard.current; var ms = Mouse.current;
-            if (kb == null || ms == null) return;
-            if (kb.leftAltKey.wasPressedThisFrame)   // toggle inspect mode (frees the cursor)
-            {
-                inspecting = !inspecting;
-                if (fpc != null) fpc.enabled = !inspecting;
-                Cursor.lockState = inspecting ? CursorLockMode.None : CursorLockMode.Locked;
-                Cursor.visible = inspecting;
-                if (!inspecting) picked = null;
-            }
-            if (inspecting)
-            {
-                if (ms.leftButton.wasPressedThisFrame)
-                    picked = PickNearest(ms.position.ReadValue());   // on a creature -> select; empty water -> null (deselect)
-                else if (picked != null && !StillPickable(picked)) picked = null;   // selection died or swam out of range
-            }
-
-            // glow the selected creature's body (clears the previously-highlighted one)
-            _avatars.SetHighlight((inspecting && picked != null) ? picked.id : -1);
-        }
-
-        bool StillPickable(Ent e)
-        {
-            if (e == null || viewer == null) return false;
-            if ((e.pos - viewer.position).sqrMagnitude >= nearRadius * nearRadius) return false;
-            for (int i = 0; i < pop.Count; i++) if (pop[i] == e) return true;
-            return false;
-        }
-
-        Ent PickNearest(Vector2 screenPos)
-        {
-            var cam = Camera.main; if (cam == null) return null;
-            Vector3 center = viewer != null ? viewer.position : cam.transform.position;
-            float r2 = nearRadius * nearRadius, pr = Mathf.Max(pickRadius, 130f), bestD = pr * pr; Ent best = null;
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var e = pop[i];
-                if (!_avatars.Has(e.id)) continue;          // only pick VISIBLE creatures (those with a body), not data-only records
-                if ((e.pos - center).sqrMagnitude >= r2) continue;
-                Vector3 sp = cam.WorldToScreenPoint(e.pos);
-                if (sp.z <= 0f) continue;
-                float dd = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
-                if (dd < bestD) { bestD = dd; best = e; }
-            }
-            return best;
-        }
-
-        void OnGUI()
-        {
-            if (!inspecting) return;
-            GUI.depth = -100;   // draw the inspect modal above the other HUD panels
-            int fs = Mathf.Clamp(Mathf.RoundToInt(Screen.height / 30f), 24, 46);
-            if (inspStyle == null || inspStyle.fontSize != fs)
-            {
-                inspStyle = new GUIStyle(GUI.skin.box) { richText = true, alignment = TextAnchor.UpperLeft, fontSize = fs, padding = new RectOffset(14, 14, 12, 12) };
-                inspStyle.normal.textColor = Color.white;
-            }
-            GUI.Label(new Rect(12, Screen.height - 30, 680, 26), "<b>INSPECT</b>  click a creature to select · click water to clear · Alt toggles / flies", inspStyle);
-            if (picked == null) return;
-            var cam = Camera.main; if (cam == null) return;
-            Vector3 sp = cam.WorldToScreenPoint(picked.pos);
-            if (sp.z <= 0f) return;                  // selected creature is behind the camera
-            float guiY = Screen.height - sp.y;       // GUI space (y down)
-            float box = Mathf.Clamp(1200f / sp.z, 30f, 180f);   // approx on-screen size, for panel placement (body is highlighted via the shader)
-            var e = picked;
-            string diet = e.carnivory > 0.66f ? "apex predator" : e.carnivory > 0.25f ? "omnivore" : "grazer";
-            string body =
-                $"<b>{FullNameOf(e)}</b>\n" +
-                $"gen {e.gen}   {(e.vent ? "rifter" : "drifter")} · {diet}   energy {e.energy:F1}   mass {e.mass:F2}   hull {(e.integrity * 100f):F0}%\n" +
-                $"density {e.density:F1} ({(e.density < 3.4f ? "buoyant" : e.density > 5f ? "dense" : "neutral")})\n" +
-                $"{Narrative.Describe(e.eff, e.vent)}\n" +
-                $"met {e.eff[F_Met]:F2}  feed {e.eff[F_Feed]:F2}  loco {e.eff[F_Loco]:F2}  det {e.eff[F_Detritus]:F2}\n" +
-                $"mouth {e.mouth:F2}  bulk {e.bulk:F2}  mass {e.mass:F2}  parts {e.parts}\n" +
-                $"crack {e.eff[F_Crack]:F2}  detox {e.eff[F_Detox]:F2}  press {e.eff[F_Press]:F2}\n" +
-                $"baro {e.eff[F_Baro]:F2}  carnivory {e.carnivory:F2}\n" +
-                $"senses ({SeesBy(e)}) — eye {e.eff[F_Sense]:F2} nose {e.eff[F_Smell]:F2} line {e.eff[F_Lateral]:F2} spark {e.eff[F_Electro]:F2}";
-            var content = new GUIContent(body);
-            Vector2 sz = inspStyle.CalcSize(content);
-            // Place the panel in the roomy quadrant AWAY from the creature (never over it); solid opaque backing so it reads over the busy 3D scene.
-            float gx = sp.x < Screen.width * 0.5f ? sp.x + box * 0.5f + 12f : sp.x - box * 0.5f - 12f - sz.x;
-            gx = Mathf.Clamp(gx, 6f, Screen.width - sz.x - 6f);
-            float gy = guiY < Screen.height * 0.5f ? guiY + 12f : guiY - 12f - sz.y;
-            gy = Mathf.Clamp(gy, 6f, Screen.height - sz.y - 6f);
-            var insPrev = GUI.color; GUI.color = new Color(0.04f, 0.06f, 0.09f, 0.98f);
-            GUI.DrawTexture(new Rect(gx - 4f, gy - 4f, sz.x + 8f, sz.y + 8f), Texture2D.whiteTexture);   // opaque backing -> readable over the scene
-            GUI.color = insPrev;
-            GUI.Label(new Rect(gx, gy, sz.x, sz.y), content, inspStyle);
-        }
+        void OnGUI() => _inspector?.DrawGUI();
 
 
         int _planktonRow;
@@ -1347,6 +1256,16 @@ namespace ProceduralWorld.Life
                 }
             return false;
         }
+
+        // --- IInspectorHost: the on-screen inspector reads population + viewer + naming through this seam ---
+        List<Ent> IInspectorHost.Pop => pop;
+        Transform IInspectorHost.Viewer => viewer;
+        float IInspectorHost.NearRadius => nearRadius;
+        float IInspectorHost.PickRadius => pickRadius;
+        bool IInspectorHost.HasAvatar(int id) => _avatars.Has(id);
+        void IInspectorHost.SetHighlight(int id) => _avatars.SetHighlight(id);
+        string IInspectorHost.FullNameOf(Ent e) => FullNameOf(e);
+        string IInspectorHost.SeesBy(Ent e) => SeesBy(e);
 
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
