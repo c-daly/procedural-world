@@ -337,6 +337,8 @@ namespace ProceduralWorld.Life
         void Start()
         {
             rng = new System.Random(seed);
+            navRng = new System.Random(99173);    // determinism: reset per run (static/persistent state otherwise carries across editor play sessions)
+            BodyGenome.ResetGeneRng();             // determinism: reset per run (static field persists under fast-enter-play-mode / disabled domain reload)
             binHysteresisStatic    = binHysteresis;   // Leg C: mirror serialized dial into static so Narrative.PlanCode can read it
             binMarginPartsStatic   = binMarginParts;
             binMarginBuildStatic   = binMarginBuild;
@@ -1522,7 +1524,7 @@ namespace ProceduralWorld.Life
         // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.
         // Separate RNG for the proportional hunt-vs-graze heading choice, so it does NOT consume the
         // shared `rng` stream that drives seeded selection/mutation (preserves that draw order).
-        readonly System.Random navRng = new System.Random(99173);
+        System.Random navRng = new System.Random(99173);
         Vector3 FoodHeading(Ent c)
         {
             int troph = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt

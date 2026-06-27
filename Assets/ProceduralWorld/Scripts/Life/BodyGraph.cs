@@ -68,7 +68,10 @@ namespace ProceduralWorld.Life
         static float J(System.Random r, float a) => (float)(r.NextDouble() - 0.5) * 2f * a;
         // P1: dedicated stream for INERT plant-gene jitter. Using a separate Random (not the shared `r`) keeps the
         // active swim/structure mutation stream byte-identical while sessility/tropism still drift heritably.
-        static readonly System.Random _geneRng = new System.Random(0x50A17);
+        static System.Random _geneRng = new System.Random(0x50A17);
+        // Reset per-run so the plant-gene jitter stream is reproducible across play sessions (static state
+        // otherwise persists under fast-enter-play-mode / disabled domain reload).
+        public static void ResetGeneRng() => _geneRng = new System.Random(0x50A17);
 
         // ---- a random initial creature: a core segment + a few parts, kept small ----
         public static BodyGenome Random(System.Random r)
