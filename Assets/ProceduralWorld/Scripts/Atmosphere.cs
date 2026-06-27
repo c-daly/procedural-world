@@ -168,18 +168,13 @@ namespace ProceduralWorld
         void Update()
         {
             float dt = Time.deltaTime;
-            var kb = Keyboard.current;
-            bool fast = kb != null && kb.tKey.isPressed;
-            if (autoAdvance) timeOfDay = Mathf.Repeat(timeOfDay + dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f), 1f);
 
             // Weather EMERGES from the climate (humidity + drifting pressure) at the player's spot; it's
             // only held manually when autoWeather is off (for testing).
-            worldTimeDays += dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f);
 
             // Seasons: advance through the year and push the phase to the terrain shader (which slides
             // the snow line) and into the felt temperature - opposite in each hemisphere.
             float equatorZ = sampler != null ? sampler.Settings.equatorZ : 0f;
-            CurrentSeason = Mathf.Repeat(worldTimeDays / Mathf.Max(yearLengthDays, 0.01f), 1f);
             Shader.SetGlobalFloat("_SeasonPhase", CurrentSeason);
             Shader.SetGlobalFloat("_SeasonAmp", seasonAmplitude);
             Shader.SetGlobalFloat("_EquatorZ", equatorZ);
@@ -203,6 +198,19 @@ namespace ProceduralWorld
             float seasonWarmth = Mathf.Sin(CurrentSeason * 6.2831853f) * seasonAmplitude * hemi;
             float diurnal = sunHeight * diurnalSwing * Mathf.Lerp(1f, 0.4f, cloudiness);
             CurrentTemperature = Mathf.Clamp01(climateTemp + seasonWarmth + diurnal - (cloudiness * weatherChill * 0.45f + rain * weatherChill));
+        }
+
+        // The canonical day/season clock advances on the DETERMINISTIC fixed timestep, so the sim's sun
+        // forcing (FarTick -> plankton.SetSun) is frame-rate-independent and seed-reproducible. Visuals
+        // (sun rotation, sky, weather) read these in Update() and stay smooth.
+        void FixedUpdate()
+        {
+            float dt = Time.fixedDeltaTime;
+            var kb = Keyboard.current;
+            bool fast = kb != null && kb.tKey.isPressed;
+            if (autoAdvance) timeOfDay = Mathf.Repeat(timeOfDay + dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f), 1f);
+            worldTimeDays += dt / Mathf.Max(dayLengthSeconds, 1f) * (fast ? 80f : 1f);
+            CurrentSeason = Mathf.Repeat(worldTimeDays / Mathf.Max(yearLengthDays, 0.01f), 1f);
         }
 
         /// <summary>Testing: jump the weather clock to a given day so a chosen front is overhead.</summary>
