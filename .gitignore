@@ -54,3 +54,23 @@ docs/**/*.png
 
 # Tooling caches
 .serena/
+
+# --- Third-party Unity Asset Store packs (stripped from history 2026-06-27; re-import locally, do not commit) ---
+/[Aa]ssets/TerrainDemoScene_URP/
+/[Aa]ssets/TerrainDemoScene_URP.meta
+/[Aa]ssets/Art/
+/[Aa]ssets/Art.meta
+/[Aa]ssets/StarterAssets/
+/[Aa]ssets/StarterAssets.meta
+/[Aa]ssets/PalmTreePack/
+/[Aa]ssets/PalmTreePack.meta
+/[Aa]ssets/NatureStarterKit2/
+/[Aa]ssets/NatureStarterKit2.meta
+/[Aa]ssets/Mountain Terrain rocks and tree/
+/[Aa]ssets/Mountain Terrain rocks and tree.meta
+/[Aa]ssets/Hipernt/
+/[Aa]ssets/Hipernt.meta
+/[Aa]ssets/Wolf/
+/[Aa]ssets/Wolf.meta
+/[Aa]ssets/_TerrainAutoUpgrade/
+/[Aa]ssets/_TerrainAutoUpgrade.meta
