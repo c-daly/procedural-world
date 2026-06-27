@@ -12,112 +12,77 @@ namespace ProceduralWorld.Life
         float SeaY { get; }
     }
 
-    // Owns the near-field LOD: which entities have a visible physics Swimmer body, building/culling them,
-    // writing their physics position back into the data record, plus the ambient plankton haze and the
-    // hunt-kill flash. Extracted from OceanColony 2026-06-26. Draws NO simulation rng -> cannot perturb
-    // seeded draw-order; the only sim couplings are the e.pos write-back (here, in Sync) and the
-    // FarTick Move-gate (OceanColony reads Has()).
-    internal class ColonyAvatars
+    // A near-field body handle: exactly what Sync touches on an avatar (no GameObject leaks to Sync).
+    internal interface IAvatar
+    {
+        bool IsAlive { get; }                    // was: sw != null
+        Vector3 Center { get; }                  // was: SwimCenter(sw)
+        void ClampBelowSurface(float seaY);      // was: the per-rigidbody over-surface push-down loop
+        Vector3 DesiredHeading { set; }          // was: sw.desiredHeading = ...
+        Vector3 WaterVel { set; }                // was: sw.waterVel = ...
+    }
+
+    internal interface IAvatarFactory
+    {
+        IAvatar Make(Ent e);       // was: MakeAvatar(e)
+        void Destroy(IAvatar a);   // was: skin-return + _skinnedCount-- + Object.Destroy(sw.gameObject)
+    }
+
+    // Wraps a Swimmer for the IAvatar seam; the internal Sw property lets ApplyHighlight (same file)
+    // access renderers without leaking Swimmer through the interface.
+    internal class SwimmerAvatar : IAvatar
+    {
+        readonly Swimmer _sw;
+        internal Swimmer Sw => _sw;
+
+        public SwimmerAvatar(Swimmer sw) { _sw = sw; }
+
+        public bool IsAlive => _sw != null;
+
+        public Vector3 Center
+        {
+            get
+            {
+                if (_sw == null) return Vector3.zero;
+                Vector3 c = Vector3.zero; int n = 0;
+                for (int i = 0; i < _sw.drags.Count; i++) if (_sw.drags[i].rb != null) { c += _sw.drags[i].rb.position; n++; }
+                return n > 0 ? c / n : _sw.transform.position;
+            }
+        }
+
+        public void ClampBelowSurface(float seaY)
+        {
+            if (_sw == null) return;
+            float over = Center.y - (seaY - 1.5f);
+            if (over <= 0f) return;
+            for (int k = 0; k < _sw.drags.Count; k++)
+            {
+                var prb = _sw.drags[k].rb;
+                if (prb == null) continue;
+                prb.position -= new Vector3(0f, over, 0f);
+                var pv = prb.linearVelocity;
+                if (pv.y > 0f) { pv.y = 0f; prb.linearVelocity = pv; }
+            }
+        }
+
+        public Vector3 DesiredHeading { set { if (_sw != null) _sw.desiredHeading = value; } }
+        public Vector3 WaterVel { set { if (_sw != null) _sw.waterVel = value; } }
+    }
+
+    // Owns all GameObject/physics construction for near-field swimmers; holds _skinnedCount so
+    // the skinned-body budget survives avatar rebuilds without touching ColonyAvatars or Sync.
+    internal class SwimmerAvatarFactory : IAvatarFactory
     {
         readonly Transform _root;
-        readonly IAvatarHost _host;
-        readonly Dictionary<int, Swimmer> _avatars = new();
-        readonly HashSet<int> _nearIds = new();
-        readonly List<int> _toCull = new();
-        ParticleSystem _haze;
+        int _skinnedCount;
+        const int MaxSkins = 18;   // cap concurrent skinned-loft bodies; the rest stay phase-1 ellipsoids
 
         static readonly int ID_GuildColor = Shader.PropertyToID("_GuildColor");
         static readonly int ID_Thickness  = Shader.PropertyToID("_Thickness");
-        static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
-        int _highlightedId = -1;
-        int _skinnedCount; const int MaxSkins = 18;   // cap concurrent skinned-loft bodies; the rest stay phase-1 ellipsoids
 
-        // --- hunt-kill flash: a brief red pop at a NEAR-FIELD predation kill so kills read as events ---
-        HuntFlash[] _flashPool; int _flashNext; const int FlashPoolN = 24;
+        public SwimmerAvatarFactory(Transform root) { _root = root; }
 
-        public ColonyAvatars(Transform root, IAvatarHost host)
-        {
-            _root = root; _host = host;
-            BuildHaze();
-        }
-
-        public bool Has(int id) => _avatars.ContainsKey(id);
-        public bool TryGet(int id, out Swimmer sw) => _avatars.TryGetValue(id, out sw);
-        public int Count => _avatars.Count;
-
-        // Near-field LOD sweep (was OceanColony.Update's LOD loop): add bodies within nearRadius (hysteresis),
-        // drive physics->data position write-back + navigation, cull out-of-range/dead bodies, update the haze.
-        public void Sync(List<Ent> pop, Vector3 center, float nearRadius, int maxAvatars, PlanktonField plankton)
-        {
-            float seaY = _host.SeaY;
-            float addR2 = nearRadius * nearRadius, keepR2 = (nearRadius * 1.15f) * (nearRadius * 1.15f);   // hysteresis: add within nearRadius, keep until 1.15x -> no rebuild churn at the view edge
-
-            _nearIds.Clear();
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var e = pop[i];
-                float d2 = (e.pos - center).sqrMagnitude;
-                if (d2 >= keepR2) continue;
-                _nearIds.Add(e.id);
-                if (_avatars.TryGetValue(e.id, out var sw)) { if (sw != null) { e.pos = SwimCenter(sw); float over = e.pos.y - (seaY - 1.5f); if (over > 0f) { for (int k = 0; k < sw.drags.Count; k++) { var prb = sw.drags[k].rb; if (prb == null) continue; prb.position -= new Vector3(0f, over, 0f); var pv = prb.linearVelocity; if (pv.y > 0f) { pv.y = 0f; prb.linearVelocity = pv; } } e.pos.y = seaY - 1.5f; } sw.desiredHeading = _host.FoodHeading(e); sw.waterVel = _host.CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
-                else if (d2 < addR2 && _avatars.Count < maxAvatars) _avatars[e.id] = MakeAvatar(e);
-            }
-
-            // Always reap avatars whose entity is no longer in range OR has died (orphans).
-            _toCull.Clear();
-            foreach (var kv in _avatars) if (!_nearIds.Contains(kv.Key)) _toCull.Add(kv.Key);
-            for (int i = 0; i < _toCull.Count; i++)
-            {
-                var id = _toCull[i]; var sw = _avatars[id];
-                if (sw != null) { var smr = sw.GetComponentInChildren<SkinnedMeshRenderer>(); if (smr != null) { CreatureSkin.Return(smr.sharedMesh); _skinnedCount--; } Object.Destroy(sw.gameObject); }
-                _avatars.Remove(id);
-            }
-
-            // plankton haze around the player -- thicker where the bloom is richer
-            if (_haze != null && plankton != null)
-            {
-                _haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
-                int hband = plankton.BandOf(seaY - center.y);
-                var em = _haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z, hband) * 700f;
-                float tg = plankton.ToughAt(center.x, center.z, hband), tx = plankton.ToxicAt(center.x, center.z, hband);
-                Color hc = new Color(0.42f, 0.85f, 0.5f, 0.5f);                  // soft green
-                hc = Color.Lerp(hc, new Color(0.60f, 0.66f, 0.72f, 0.55f), tg);  // grey = tough
-                hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
-                var hm = _haze.main; hm.startColor = hc;
-            }
-        }
-
-        // a swimmer's true position is the centroid of its articulated parts (the root holds no rigidbody)
-        Vector3 SwimCenter(Swimmer sw)
-        {
-            Vector3 c = Vector3.zero; int n = 0;
-            for (int i = 0; i < sw.drags.Count; i++) if (sw.drags[i].rb != null) { c += sw.drags[i].rb.position; n++; }
-            return n > 0 ? c / n : sw.transform.position;
-        }
-
-        public void HuntFlashAt(Vector3 pos)
-        {
-            if (_flashPool == null)   // lazy build a small round-robin pool of unlit-red spheres
-            {
-                _flashPool = new HuntFlash[FlashPoolN];
-                var sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Universal Render Pipeline/Lit");
-                var mat = new Material(sh) { color = new Color(1f, 0.18f, 0.12f) };
-                for (int i = 0; i < FlashPoolN; i++)
-                {
-                    var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                    go.name = "HuntFlash";
-                    var cl = go.GetComponent<Collider>(); if (cl != null) Object.Destroy(cl);   // visual only, no physics
-                    go.GetComponent<Renderer>().sharedMaterial = mat;
-                    go.transform.SetParent(_root, false);
-                    go.SetActive(false);
-                    _flashPool[i] = go.AddComponent<HuntFlash>();
-                }
-            }
-            _flashPool[_flashNext].Pop(pos);
-            _flashNext = (_flashNext + 1) % FlashPoolN;
-        }
-
-        Swimmer MakeAvatar(Ent e)
+        public IAvatar Make(Ent e)
         {
             var go = SwimmerBuilder.Develop(e.genome, e.pos, 1f, out var sw);   // size is intrinsic to the (now larger) parts -> no extra mass-scaling; mass stays visible
             int troph = TraitSchema.TrophyOf(e.eff);
@@ -132,7 +97,19 @@ namespace ProceduralWorld.Life
                 foreach (var mr in go.GetComponentsInChildren<MeshRenderer>()) mr.enabled = false;   // smooth skinned body replaces the phase-1 ellipsoids (cap bounds the cost; the rest stay ellipsoids)
             }
             Tint(go, col);
-            return sw;
+            return new SwimmerAvatar(sw);
+        }
+
+        public void Destroy(IAvatar a)
+        {
+            if (!(a is SwimmerAvatar sa)) return;
+            var sw = sa.Sw;
+            if (sw != null)
+            {
+                var smr = sw.GetComponentInChildren<SkinnedMeshRenderer>();
+                if (smr != null) { CreatureSkin.Return(smr.sharedMesh); _skinnedCount--; }
+                Object.Destroy(sw.gameObject);
+            }
         }
 
         static Material _creatureMat;
@@ -167,6 +144,102 @@ namespace ProceduralWorld.Life
             float footprint = Mathf.Max(0.001f, 0.5f * (Mathf.Abs(s.x) + Mathf.Abs(s.z)));
             return Mathf.Clamp01(Mathf.InverseLerp(0.12f, 0.6f, Mathf.Abs(s.y) / footprint));
         }
+    }
+
+    // Owns the near-field LOD: which entities have a visible physics Swimmer body, building/culling them,
+    // writing their physics position back into the data record, plus the ambient plankton haze and the
+    // hunt-kill flash. Extracted from OceanColony 2026-06-26. Draws NO simulation rng -> cannot perturb
+    // seeded draw-order; the only sim couplings are the e.pos write-back (here, in Sync) and the
+    // FarTick Move-gate (OceanColony reads Has()).
+    internal class ColonyAvatars
+    {
+        readonly Transform _root;
+        readonly IAvatarHost _host;
+        readonly IAvatarFactory _factory;
+        readonly Dictionary<int, IAvatar> _avatars = new();
+        readonly HashSet<int> _nearIds = new();
+        readonly List<int> _toCull = new();
+        ParticleSystem _haze;
+
+        static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
+        int _highlightedId = -1;
+
+        // --- hunt-kill flash: a brief red pop at a NEAR-FIELD predation kill so kills read as events ---
+        HuntFlash[] _flashPool; int _flashNext; const int FlashPoolN = 24;
+
+        public ColonyAvatars(Transform root, IAvatarHost host, IAvatarFactory factory)
+        {
+            _root = root; _host = host; _factory = factory;
+            BuildHaze();
+        }
+
+        public bool Has(int id) => _avatars.ContainsKey(id);
+        public bool TryGet(int id, out IAvatar a) => _avatars.TryGetValue(id, out a);
+        public int Count => _avatars.Count;
+
+        // Near-field LOD sweep (was OceanColony.Update's LOD loop): add bodies within nearRadius (hysteresis),
+        // drive physics->data position write-back + navigation, cull out-of-range/dead bodies, update the haze.
+        public void Sync(List<Ent> pop, Vector3 center, float nearRadius, int maxAvatars, PlanktonField plankton)
+        {
+            float seaY = _host.SeaY;
+            float addR2 = nearRadius * nearRadius, keepR2 = (nearRadius * 1.15f) * (nearRadius * 1.15f);   // hysteresis: add within nearRadius, keep until 1.15x -> no rebuild churn at the view edge
+
+            _nearIds.Clear();
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var e = pop[i];
+                float d2 = (e.pos - center).sqrMagnitude;
+                if (d2 >= keepR2) continue;
+                _nearIds.Add(e.id);
+                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
+                else if (d2 < addR2 && _avatars.Count < maxAvatars) _avatars[e.id] = _factory.Make(e);
+            }
+
+            // Always reap avatars whose entity is no longer in range OR has died (orphans).
+            _toCull.Clear();
+            foreach (var kv in _avatars) if (!_nearIds.Contains(kv.Key)) _toCull.Add(kv.Key);
+            for (int i = 0; i < _toCull.Count; i++)
+            {
+                var id = _toCull[i]; var a = _avatars[id];
+                _factory.Destroy(a);
+                _avatars.Remove(id);
+            }
+
+            // plankton haze around the player -- thicker where the bloom is richer
+            if (_haze != null && plankton != null)
+            {
+                _haze.transform.position = new Vector3(center.x, seaY - 4f, center.z);
+                int hband = plankton.BandOf(seaY - center.y);
+                var em = _haze.emission; em.rateOverTime = plankton.DensityAt(center.x, center.z, hband) * 700f;
+                float tg = plankton.ToughAt(center.x, center.z, hband), tx = plankton.ToxicAt(center.x, center.z, hband);
+                Color hc = new Color(0.42f, 0.85f, 0.5f, 0.5f);                  // soft green
+                hc = Color.Lerp(hc, new Color(0.60f, 0.66f, 0.72f, 0.55f), tg);  // grey = tough
+                hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
+                var hm = _haze.main; hm.startColor = hc;
+            }
+        }
+
+        public void HuntFlashAt(Vector3 pos)
+        {
+            if (_flashPool == null)   // lazy build a small round-robin pool of unlit-red spheres
+            {
+                _flashPool = new HuntFlash[FlashPoolN];
+                var sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Universal Render Pipeline/Lit");
+                var mat = new Material(sh) { color = new Color(1f, 0.18f, 0.12f) };
+                for (int i = 0; i < FlashPoolN; i++)
+                {
+                    var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    go.name = "HuntFlash";
+                    var cl = go.GetComponent<Collider>(); if (cl != null) Object.Destroy(cl);   // visual only, no physics
+                    go.GetComponent<Renderer>().sharedMaterial = mat;
+                    go.transform.SetParent(_root, false);
+                    go.SetActive(false);
+                    _flashPool[i] = go.AddComponent<HuntFlash>();
+                }
+            }
+            _flashPool[_flashNext].Pop(pos);
+            _flashNext = (_flashNext + 1) % FlashPoolN;
+        }
 
         public void SetHighlight(int curId)
         {
@@ -177,9 +250,9 @@ namespace ProceduralWorld.Life
         void ApplyHighlight(int id, float v)
         {
             if (id < 0) return;
-            if (!_avatars.TryGetValue(id, out var sw) || sw == null) return;
+            if (!_avatars.TryGetValue(id, out var a) || !(a is SwimmerAvatar sa) || !sa.IsAlive) return;
             var mpb = new MaterialPropertyBlock();
-            foreach (var r in sw.GetComponentsInChildren<Renderer>())
+            foreach (var r in sa.Sw.GetComponentsInChildren<Renderer>())
             {
                 r.GetPropertyBlock(mpb);
                 mpb.SetFloat(ID_Highlight, v);

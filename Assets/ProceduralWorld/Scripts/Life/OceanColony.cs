@@ -370,7 +370,8 @@ namespace ProceduralWorld.Life
                 plantSpecies.Add(new PlantSpeciesState(pg, peff, pfv) { name = "Phyton-seed" });
                 Debug.Log($"[PLANTSCAFFOLD] species {plantSpecies.Count} | P_Count {PlanktonField.P_Count} | formVec.len {pfv.Length} | assert OK");
             }
-            _avatars = new ColonyAvatars(transform, this);   // owns the near-field bodies + haze (builds the haze)
+            var avatarFactory = new SwimmerAvatarFactory(transform);
+            _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
             // Seeding deferred (OceanFood places vents in its own Start; component order isn't guaranteed).
         }
 
