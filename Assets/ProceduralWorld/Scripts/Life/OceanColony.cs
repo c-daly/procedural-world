@@ -181,10 +181,7 @@ namespace ProceduralWorld.Life
         // Leg B state: running accumulators reset each Log() tick; refreshed means + niche optima
         float meanRawFit = 1f;          // population mean of raw_i (Gaussian fitness); initialized 1 so formFit=1 before first refresh
         int[] nichePop;                 // count per trophy guild (size 3: photo/chemo/detritus)
-        // OBSERVATION-ONLY (byte-neutral): parent->child trophy transition counts this 8s window. [row=parent c.troph,
-        // col=child ct]. Diagonal = inherited trophy; off-diagonal = a lineage switching food type (trophic mobility).
-        // Incremented once per birth in Reproduce (no new TrophyOf call); zeroed after the [TROPHY] emit each window.
-        readonly int[,] trophTrans = new int[3, 3];
+        // trophTrans matrix relocated to ColonyAnalytics (SP2.6); fed via _analytics.RecordTrophTransition in Reproduce.
 
         // --- VIRUS snapshot (read by AnalyticsScreen MOBILITY tab; pure copy, byte-neutral to sim) ---
         public struct VirusStats
@@ -211,22 +208,8 @@ namespace ProceduralWorld.Life
         /// <summary>Species that went extinct (lineage emptied) this 8s window.</summary>
         public int SpeciesExtinctWindow { get; private set; }
 
-        // --- MOBILITY snapshot (read by AnalyticsScreen MOBILITY tab; pure copy, byte-neutral to sim) ---
-        public struct TrophyStats
-        {
-            public int dietPhoto, dietChemo, dietSnow;     // realized-diet guild counts (who actually eats what this window)
-            public int traitPhoto, traitChemo, traitSnow;  // trait/tribe guild counts (genetic trophy; "born as")
-            public int inTransit;                          // creatures whose realized diet-guild != their trait trophy
-            public float mixPhoto, mixDeep, mixChemo, mixSnow, mixHunt, mixBacteria;  // population intake-fraction by source (sums to ~1)
-            // purity = 1 - meanMix where meanMix is the per-creature mean Herfindahl mixotrophy index
-            // (meanMix = 0 → pure specialists; higher → broader diets).  purity 1.0 = pure specialists; lower = generalists.
-            public float purity;
-            public int[] trans;   // length 9, row-major 3×3 parent-trophy -> child-trophy (0=photo,1=chemo,2=detritus); alloc once
-            public int switches;  // off-diagonal sum this window (= lineage crossings)
-            public int births;    // denominator = sum of all trans[] entries (total births recorded in trophTrans this window)
-        }
-        /// <summary>Latest [TROPHY] window snapshot; updated each census pass. Read by AnalyticsScreen MOBILITY tab.</summary>
-        public TrophyStats Trophy;
+        // --- MOBILITY snapshot (TrophyStats struct + Trophy field relocated to ColonyAnalytics, SP2.6;
+        // exposed below via the Trophy/TrophyEpoch pass-throughs so AnalyticsScreen keeps reading the same data) ---
         // T_niche[troph*2 + carnBand, component]: morphospace optimum per (trophy, carn/herb) x 4-component FormVec
         // Exogenous anchors (fix H1): photic=broad/low-fineness, vent=compact/dense, detritus=slender/mid, hunter=streamlined
         float[,] T_niche;              // [6 niches, 4 components]: niche optima in FormVec space
@@ -1465,7 +1448,7 @@ namespace ProceduralWorld.Life
             }
             float cv = Mathf.Clamp01(c.carnivory + Rand(carnivoryMut));   // tendency toward predation drifts; climbs only if hunting pays
             int ct = TraitSchema.TrophyOf(ce);   // the CHILD's evolved energy base decides where it belongs
-            trophTrans[c.troph, ct]++;   // OBSERVATION-ONLY (byte-neutral): parent->child trophy transition (both already computed; no new TrophyOf)
+            _analytics.RecordTrophTransition(c.troph, ct);   // OBSERVATION-ONLY (byte-neutral): parent->child trophy transition (both already computed; no new TrophyOf)
             _analytics.RecordBirth(ct);   // birth-rate watch, by child trophy
             bool chemo = ct == 1;   // a chemotroph belongs at a vent (deep); used for the vent-seeking flag
             float pressure = chemo
@@ -1558,9 +1541,12 @@ namespace ProceduralWorld.Life
             }
             return true;
         }
+        // --- MOBILITY snapshot pass-throughs (state relocated to ColonyAnalytics, SP2.6) ---
+        /// <summary>Latest [TROPHY] window snapshot; updated each census pass. Read by AnalyticsScreen MOBILITY tab.</summary>
+        public TrophyStats Trophy => _analytics.Trophy;
         /// <summary>Incremented every time Trophy is updated (every ~8s Log() window, unconditionally).
         /// AnalyticsScreen tracks this separately so it can push mobility series regardless of F3 open state.</summary>
-        public int TrophyEpoch { get; private set; }
+        public int TrophyEpoch => _analytics.TrophyEpoch;
 
         // --- Outliers / Notables / NotableEpoch moved into ColonyAnalytics (SP2.5, with the scan gateway).
         // These forward so AnalyticsScreen keeps reading the same analytics-owned instances. The notable-death
@@ -1772,28 +1758,9 @@ namespace ProceduralWorld.Life
                 float fHnt = (float)(srcSum[(int)Src.Hunt]        / sd);
                 float fBac = (float)(srcSum[(int)Src.Bacteria]    / sd);
                 float meanMix = mixCount > 0 ? (float)(mixSum / mixCount) : 0f;
-                int t00 = trophTrans[0,0], t01 = trophTrans[0,1], t02 = trophTrans[0,2];
-                int t10 = trophTrans[1,0], t11 = trophTrans[1,1], t12 = trophTrans[1,2];
-                int t20 = trophTrans[2,0], t21 = trophTrans[2,1], t22 = trophTrans[2,2];
-                int births = t00+t01+t02+t10+t11+t12+t20+t21+t22;
-                int offDiag = t01+t02+t10+t12+t20+t21;
-                float offPct = births > 0 ? offDiag * 100f / births : 0f;
-                // --- MOBILITY snapshot copy (OBSERVATION-ONLY, byte-neutral): populate Trophy BEFORE the log and BEFORE Array.Clear ---
-                if (Trophy.trans == null) Trophy.trans = new int[9];   // alloc once; reused every window
-                Trophy.dietPhoto = dietPhoto; Trophy.dietChemo = dietChemo; Trophy.dietSnow = dietSnow;
-                Trophy.traitPhoto = traitPhoto; Trophy.traitChemo = traitChemo; Trophy.traitSnow = traitSnow;
-                Trophy.inTransit = dietGap;
-                Trophy.mixPhoto = fPho; Trophy.mixDeep = fDeep; Trophy.mixChemo = fChm; Trophy.mixSnow = fSno; Trophy.mixHunt = fHnt; Trophy.mixBacteria = fBac;
-                Trophy.purity = 1f - meanMix;   // 1.0 = pure specialists; lower = broader diets (meanMix is Herfindahl mixotrophy index)
-                Trophy.trans[0] = t00; Trophy.trans[1] = t01; Trophy.trans[2] = t02;
-                Trophy.trans[3] = t10; Trophy.trans[4] = t11; Trophy.trans[5] = t12;
-                Trophy.trans[6] = t20; Trophy.trans[7] = t21; Trophy.trans[8] = t22;
-                Trophy.switches = offDiag;
-                Trophy.births = births;   // denominator = sum of all trophTrans entries this window
-                TrophyEpoch++;            // signal AnalyticsScreen: new snapshot ready (runs regardless of AnalyticsWanted)
-                // --- end snapshot ---
-                Debug.Log($"[TROPHY] diet D{dietPhoto} R{dietChemo} S{dietSnow} (trait D{traitPhoto} R{traitChemo} S{traitSnow}) inTransit {dietGap} | mix photo{fPho:F2} deep{fDeep:F2} bac{fBac:F2} vent{fChm:F2} snow{fSno:F2} hunt{fHnt:F2} | mixIdx {meanMix:F2} | trans P->[p{t00} c{t01} d{t02}] C->[p{t10} c{t11} d{t12}] D->[p{t20} c{t21} d{t22}] | switches {offDiag} ({offPct:F0}% of births)");
-                System.Array.Clear(trophTrans, 0, trophTrans.Length);   // per-8s-window: reset the transition matrix
+                // Trophy build + [TROPHY] emit + matrix clear relocated to ColonyAnalytics (SP2.6); the mix-fraction
+                // math above feeds the publish. TrophyEpoch bumps unconditionally inside (signal regardless of AnalyticsWanted).
+                _analytics.PublishTrophy(dietPhoto, dietChemo, dietSnow, traitPhoto, traitChemo, traitSnow, dietGap, fPho, fDeep, fChm, fSno, fHnt, fBac, meanMix);
             }
             // [VIRUS] OBSERVATION-ONLY (byte-neutral to sim — reads arrays, never writes selection state).
             // Computed unconditionally each 8s window; meaningful only when virulenceA>0, safe to print always.

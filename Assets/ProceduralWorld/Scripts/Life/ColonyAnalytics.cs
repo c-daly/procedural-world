@@ -143,6 +143,35 @@ namespace ProceduralWorld.Life
         public float AvgLifespan => _lifeCount > 0 ? (float)(_lifeSum / _lifeCount) : 0f;
         public IReadOnlyList<int[]> LifeHistogram => _lifeHist;
 
+        // --- trophic-mobility (relocated SP2.6; observation-only, byte-neutral; TrophyEpoch bumps unconditionally) ---
+        readonly int[,] trophTrans = new int[3, 3];   // [row=parent c.troph, col=child ct] this 8s window
+        public TrophyStats Trophy;
+        public int TrophyEpoch { get; private set; }
+        public void RecordTrophTransition(int parent, int child) { trophTrans[parent, child]++; }
+        public void PublishTrophy(int dietPhoto, int dietChemo, int dietSnow, int traitPhoto, int traitChemo, int traitSnow,
+                                  int inTransit, float fPho, float fDeep, float fChm, float fSno, float fHnt, float fBac, float meanMix)
+        {
+            int t00 = trophTrans[0,0], t01 = trophTrans[0,1], t02 = trophTrans[0,2];
+            int t10 = trophTrans[1,0], t11 = trophTrans[1,1], t12 = trophTrans[1,2];
+            int t20 = trophTrans[2,0], t21 = trophTrans[2,1], t22 = trophTrans[2,2];
+            int births = t00+t01+t02+t10+t11+t12+t20+t21+t22;
+            int offDiag = t01+t02+t10+t12+t20+t21;
+            float offPct = births > 0 ? offDiag * 100f / births : 0f;
+            if (Trophy.trans == null) Trophy.trans = new int[9];
+            Trophy.dietPhoto = dietPhoto; Trophy.dietChemo = dietChemo; Trophy.dietSnow = dietSnow;
+            Trophy.traitPhoto = traitPhoto; Trophy.traitChemo = traitChemo; Trophy.traitSnow = traitSnow;
+            Trophy.inTransit = inTransit;
+            Trophy.mixPhoto = fPho; Trophy.mixDeep = fDeep; Trophy.mixChemo = fChm; Trophy.mixSnow = fSno; Trophy.mixHunt = fHnt; Trophy.mixBacteria = fBac;
+            Trophy.purity = 1f - meanMix;
+            Trophy.trans[0] = t00; Trophy.trans[1] = t01; Trophy.trans[2] = t02;
+            Trophy.trans[3] = t10; Trophy.trans[4] = t11; Trophy.trans[5] = t12;
+            Trophy.trans[6] = t20; Trophy.trans[7] = t21; Trophy.trans[8] = t22;
+            Trophy.switches = offDiag; Trophy.births = births;
+            TrophyEpoch++;
+            UnityEngine.Debug.Log($"[TROPHY] diet D{dietPhoto} R{dietChemo} S{dietSnow} (trait D{traitPhoto} R{traitChemo} S{traitSnow}) inTransit {inTransit} | mix photo{fPho:F2} deep{fDeep:F2} bac{fBac:F2} vent{fChm:F2} snow{fSno:F2} hunt{fHnt:F2} | mixIdx {meanMix:F2} | trans P->[p{t00} c{t01} d{t02}] C->[p{t10} c{t11} d{t12}] D->[p{t20} c{t21} d{t22}] | switches {offDiag} ({offPct:F0}% of births)");
+            System.Array.Clear(trophTrans, 0, trophTrans.Length);
+        }
+
         // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance. Moved out
         // of OceanColony 2026-06-29 (SP2.4); reads Ents + taxonomy through the read-only seam (_view). Pure
         // read: no RNG, no Ent mutation, accumulation order/field order/sort preserved -> byte-identical [LIFE]

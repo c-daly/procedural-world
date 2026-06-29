@@ -82,6 +82,22 @@ namespace ProceduralWorld.Life
         public MorphAgg[] guild;      // length 4: [0]=overall [1]=drift [2]=rift [3]=detritivore
     }
 
+    // --- MOBILITY snapshot (read by AnalyticsScreen MOBILITY tab; pure copy, byte-neutral to sim) ---
+    // Relocated out of OceanColony 2026-06-29 (ColonyAnalytics phase-2 SP2.6) with the trophy publish.
+    public struct TrophyStats
+    {
+        public int dietPhoto, dietChemo, dietSnow;     // realized-diet guild counts (who actually eats what this window)
+        public int traitPhoto, traitChemo, traitSnow;  // trait/tribe guild counts (genetic trophy; "born as")
+        public int inTransit;                          // creatures whose realized diet-guild != their trait trophy
+        public float mixPhoto, mixDeep, mixChemo, mixSnow, mixHunt, mixBacteria;  // population intake-fraction by source (sums to ~1)
+        // purity = 1 - meanMix where meanMix is the per-creature mean Herfindahl mixotrophy index
+        // (meanMix = 0 → pure specialists; higher → broader diets).  purity 1.0 = pure specialists; lower = generalists.
+        public float purity;
+        public int[] trans;   // length 9, row-major 3×3 parent-trophy -> child-trophy (0=photo,1=chemo,2=detritus); alloc once
+        public int switches;  // off-diagonal sum this window (= lineage crossings)
+        public int births;    // denominator = sum of all trans[] entries (total births recorded in trophTrans this window)
+    }
+
     // MorphLink: one row of the morph->function map. All values interpolated from live public dials
     // so the display can never desync from behavior (invariant §14.3, design §11 M2).
     public struct MorphLink
