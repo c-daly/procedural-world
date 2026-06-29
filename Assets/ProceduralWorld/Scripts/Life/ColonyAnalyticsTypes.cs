@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -103,5 +104,39 @@ namespace ProceduralWorld.Life
         public float[] avgEff; public float avgMass, avgEnergy, avgDensity, avgSpeed, avgGen, avgCarn;
         public float avgFineness, avgPropArea, avgAsymmetry, avgSwimProxy;   // Leg C morpho averages (for Area-3 Morphology view)
         public float avgMouth, avgBulk, avgArea, avgParts, avgAge;           // Area-3 Phase 3.1: backs Lifespan extreme (H5) + DetailTip
+    }
+
+    // Read-only, non-escaping view over one Ent (ColonyAnalytics phase-2 SP2.4). A readonly ref struct
+    // cannot be boxed, stored in a field/array, or captured -- so neither the view nor the Ent ref can
+    // escape the call frame: callers may READ but never mutate or retain. Eff is a span over the live
+    // eff[] (no copy). Field set = the Census-builder subset; SP2.5 widens it for the scan loop.
+    // internal (not public): Ent is internal, so a public ctor taking an Ent would be inconsistent-accessibility.
+    internal readonly ref struct EntView
+    {
+        readonly Ent _e;
+        public EntView(Ent e) { _e = e; }
+        public int    Plan       => _e.plan;
+        public ReadOnlySpan<float> Eff => _e.eff;
+        // Legacy-Narrative bridge: Narrative.Name/Describe take float[] (not ReadOnlySpan). The moved Census
+        // builder passes this live eff[] straight through to those UNCHANGED APIs -> byte-identical naming.
+        // Read-only by contract (the builder never writes it); internal so only same-assembly builders reach it.
+        // (Minimal byte-identical fix for the span/array signature wrinkle, SP2.4 Task 0.)
+        internal float[] EffArray => _e.eff;
+        public float  Carnivory  => _e.carnivory;
+        public bool   Vent       => _e.vent;
+        public float  Mass       => _e.mass;
+        public float  Energy     => _e.energy;
+        public float  Density    => _e.density;
+        public float  Speed      => _e.speed;
+        public int    Gen        => _e.gen;       // Ent.gen is int -> getter typed int (byte-identical int->float promotion in the sum)
+        public float  Fineness   => _e.fineness;
+        public float  PropArea   => _e.propArea;
+        public float  Asymmetry  => _e.asymmetry;
+        public float  SwimProxy  => _e.swimProxy;
+        public float  Mouth      => _e.mouth;
+        public float  Bulk       => _e.bulk;
+        public float  Area       => _e.area;
+        public int    Parts      => _e.parts;     // Ent.parts is int -> getter typed int
+        public float  BornTime   => _e.bornTime;
     }
 }

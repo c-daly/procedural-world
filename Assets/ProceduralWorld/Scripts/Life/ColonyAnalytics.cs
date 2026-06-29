@@ -17,6 +17,19 @@ namespace ProceduralWorld.Life
         float WorldDays { get; }
         bool AnalyticsWanted { get; }
         float LifeBucketSeconds { get; }
+
+        // --- read-only Ent/census seam (SP2.4): zero-alloc cursor + taxonomy + plankton-census reads ---
+        int EntCount { get; }
+        EntView ViewAt(int i);
+        string GenusOf(int plan);
+        string SpeciesEpithetOf(int plan);
+        bool   EstablishedOf(int plan);
+        int     PlanktonBands { get; }
+        int     PlanktonCells { get; }
+        bool    PlanktonIsOcean(int ci);
+        UnityEngine.Vector2 PlanktonCellCenter(int ci);
+        float[] PlanktonStrainEffCopy(int ci, int band);
+        float   PlanktonDensityAt(float x, float y, int band);
     }
 
     // The colony's observation / analytics unit: read-only computation over sim state, drawing NO simulation

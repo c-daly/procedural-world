@@ -1259,6 +1259,19 @@ namespace ProceduralWorld.Life
         bool IColonyView.AnalyticsWanted => AnalyticsWanted;
         float IColonyView.LifeBucketSeconds => LifeBucketSeconds;
 
+        // --- read-only Ent/census seam (SP2.4): the analytics unit reads Ents + taxonomy + plankton through here ---
+        int IColonyView.EntCount => pop.Count;
+        EntView IColonyView.ViewAt(int i) => new EntView(pop[i]);
+        string IColonyView.GenusOf(int plan) => _taxonomy.GenusOf(plan);
+        string IColonyView.SpeciesEpithetOf(int plan) => _taxonomy.SpeciesEpithetOf(plan);
+        bool   IColonyView.EstablishedOf(int plan) => _taxonomy.EstablishedOf(plan);
+        int    IColonyView.PlanktonBands => plankton != null ? plankton.Bands : 0;
+        int    IColonyView.PlanktonCells => plankton != null ? plankton.Cells : 0;
+        bool   IColonyView.PlanktonIsOcean(int ci) => plankton.IsOcean(ci);
+        Vector2 IColonyView.PlanktonCellCenter(int ci) => plankton.CellCenter(ci);
+        float[] IColonyView.PlanktonStrainEffCopy(int ci, int band) => plankton.StrainEffCopy(ci, band);
+        float   IColonyView.PlanktonDensityAt(float x, float y, int band) => plankton.DensityAt(x, y, band);
+
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
         // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.
