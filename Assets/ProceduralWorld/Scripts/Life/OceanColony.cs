@@ -824,7 +824,7 @@ namespace ProceduralWorld.Life
             }
             FarTick(dt);
             _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
-            SampleAnalytics(dt);   // analytics epoch clock (M5); gated by AnalyticsWanted, phase 2 fills real scan
+            _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted, AFTER FarTick, BEFORE Log
             logTimer += dt;
             if (logTimer >= 8f) { logTimer = 0f; RecomputeBinQuantiles(); Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
         }
@@ -1429,8 +1429,9 @@ namespace ProceduralWorld.Life
             else if (cause == 4) { lysisDiedSince++; lysisDiedTotal++; }
             else starvedTotal++;
             _analytics.RecordDeath(cause, Time.time - c.bornTime);
-            // C4: gated O(1) enqueue -- only when the analytics screen is open; DrainNotableDeaths (Phase 4) flips alive flags on the sample edge.
-            if (AnalyticsWanted && notableDeaths.Count < DeathQCap) notableDeaths.Add(c.id);
+            // C4 (FIX 7): gated O(1) signal -- only when the analytics screen is open. ColonyAnalytics owns the
+            // queue + DrainNotableDeaths (flips alive flags on the 0.5s sample edge). Gate stays here = zero cost when closed.
+            if (AnalyticsWanted) _analytics.RecordNotableDeath(c.id);
         }
 
         void Reproduce(Ent c)
@@ -1502,24 +1503,20 @@ namespace ProceduralWorld.Life
         // --- event stream: GEvent + the legacy Events list moved into ColonyAnalytics (SP2.2; the field was
         // grep-confirmed dead -- written only by the old Emit shim, read by nothing). ---
         int bornSince, diedSince, predDiedSince, crushDiedSince, ageDiedSince, lysisDiedSince;
-        // prevD/prevR/prevPop/knownGenera are SCAN-OWNED (read+written only in ScanPopulation, M4 single-writer).
-        // prevD/prevR initialized -1 so a zero population at first scan fires no false extinct.
-        int prevD = -1, prevR = -1, prevPop = -1;
+        // prevD/prevR/prevPop/knownGenera + the gen-milestone set are SCAN-OWNED and moved into ColonyAnalytics
+        // (SP2.5). The 7 death/birth totals below STAY sim-owned (the scan reads them through IColonyView).
         int bornTotal, diedTotal, starvedTotal, predDiedTotal, crushDiedTotal, ageDiedTotal, lysisDiedTotal;
         // birth-rate watch (per-interval births by child trophy + sudden-spike alarm)
         public float birthRateInterval = 1f;   // sample births/sec this often
         public float birthSpikeFactor = 3f;    // WARN when the rate jumps >= this x the previous interval...
         public float birthSpikeFloor = 200f;   // ...and is above this absolute births/s (ignore low-rate noise)
         public bool birthRateLog = true;        // also emit a steady [BIRTHS] line each interval
-        HashSet<string> knownGenera;   // scan-owned: genus emergence/extinction tracking (M4 single-writer)
-        readonly HashSet<int> _genMilestonesHit = new HashSet<int>();  // scan-owned: tracks which gen-N milestones have been announced
 
-        // Analytics gate + epoch clock (design §14.6, M5). AnalyticsWanted is set by the screen on open/close.
-        // When false, the hot-loop death enqueue costs nothing. AnalyticsEpoch ticks up each sample edge;
-        // the screen reacts to changes so it never needs its own timer.
+        // Analytics gate (design §14.6, M5). AnalyticsWanted is set by the screen on open/close; when false the
+        // hot-loop death signal costs nothing. The epoch clock + scan timer now live in ColonyAnalytics;
+        // AnalyticsEpoch forwards so the screen still reacts to each 0.5s edge without its own timer.
         public bool AnalyticsWanted { get; set; }
-        public int AnalyticsEpoch { get; private set; }
-        float analyticsTimer;
+        public int AnalyticsEpoch => _analytics.AnalyticsEpoch;
 
         // --- Spatial heatmap accessors (byte-neutral; expose existing per-cell arrays to AnalyticsScreen) ---
         /// <summary>Side length N of the square plankton grid (N×N cells). 0 until Start completes.</summary>
@@ -1565,153 +1562,35 @@ namespace ProceduralWorld.Life
         /// AnalyticsScreen tracks this separately so it can push mobility series regardless of F3 open state.</summary>
         public int TrophyEpoch { get; private set; }
 
-        // --- Outliers: current-population extremes, one per OutDim (design §5, §6 tab5, §11 C5) ---
-        // Refreshed in ScanPopulation's O(N) pass. eff buffers pooled once at init (no per-sample Clone).
-        EntSnap[] _outliers;
-        public EntSnap[] Outliers => _outliers;
-
-        void EnsureOutliers()
-        {
-            if (_outliers != null) return;
-            _outliers = new EntSnap[7];
-            for (int k = 0; k < 7; k++)
-                _outliers[k].eff = new float[F_Count];   // pool once; SnapInto copies in place
-        }
-
-        // --- Notables: persistent all-time records (design §5, §9, §11 C3) ---
-        // Records snapshot by value; warp by id at click time (M1).
-        // MostFecund is coarse (births count; documented in why -- C3).
-        // NotableEpoch bumps only when a record changes (screen's rebuild trigger).
-        NotableRec[] _notables;
-        public NotableRec[] Notables => _notables;
-        public int NotableEpoch { get; private set; }
-
-        void EnsureNotables()
-        {
-            if (_notables != null) return;
-            _notables = new NotableRec[9];
-            for (int k = 0; k < 9; k++)
-                _notables[k].snap.eff = new float[F_Count];   // pool once; SnapInto copies in place
-        }
-
-        // FIX 7: MostFecund tiebreak -- equal births resolved by higher generation, then older age.
-        // Returns true if candidate `a` should displace the current best `b` at an equal births count.
-        bool FecundBeats(Ent a, Ent b)
-        {
-            if (a.gen != b.gen) return a.gen > b.gen;
-            return (Time.time - a.bornTime) > (Time.time - b.bornTime);   // older (earlier bornTime) wins
-        }
-        // Same tiebreak against a stored EntSnap record (gen then age; older bornTime wins).
-        bool FecundBeatsSnap(Ent a, EntSnap rec)
-        {
-            if (a.gen != rec.gen) return a.gen > rec.gen;
-            return a.bornTime < rec.bornTime;   // earlier birth -> older -> wins
-        }
-
-        // Check living candidates against stored Notable records; snap + EmitLog on a new record.
-        // Indices 0..6 map to Oldest..ApexHunter (loop-tracked). 7=FirstOfGenus, 8=FirstPredator are
-        // event-driven (set elsewhere; skipped here so we don't overwrite them).
-        void CheckAndSnapNotables(Ent[] best, float[] bestVal)
-        {
-            for (int k = 0; k <= 6; k++)
-            {
-                if (best[k] == null) continue;
-                var c = best[k];
-                if (bestVal[k] > _notables[k].score) { /* strict improvement: snap */ }
-                else if (k == (int)Notable.MostFecund && bestVal[k] == _notables[k].score &&
-                         c.id != _notables[k].snap.id && FecundBeatsSnap(c, _notables[k].snap))
-                { /* FIX 7: equal births but candidate wins on gen-then-age tiebreak: snap */ }
-                else continue;   // no improvement (or same record holder)
-
-                _notables[k].score      = bestVal[k];
-                _notables[k].recordedAt = Time.time;
-                SnapInto(ref _notables[k].snap, c);
-                string why = BuildNotableWhy((Notable)k, c, bestVal[k]);
-                _notables[k].why = why;
-                NotableEpoch++;
-                _analytics.EmitLog(LogKind.Record, 2, why, linkId: c.id);
-            }
-        }
-
-        // Build the human-readable RECORD line for a Notable dimension.
-        string BuildNotableWhy(Notable dim, Ent c, float score)
-        {
-            string nm = _notables[(int)dim].snap.name;   // name already written by SnapInto above
-            return dim switch {
-                Notable.Oldest      => $"new oldest: {nm}  age {score:F1}s  gen {c.gen}",
-                Notable.Fastest     => $"new fastest: {nm}  swimProxy {score:F2}  mass {c.mass:F2}",
-                Notable.Biggest     => $"new biggest: {nm}  mass {score:F2}  bulk {c.bulk:F2}",
-                Notable.MostArmored => $"new most armored: {nm}  bulk {score:F2}  mass {c.mass:F2}",
-                Notable.MostFecund  => $"new most fecund: {nm}  births {(int)score} (coarse count)  gen {c.gen}",
-                Notable.Deepest     => $"new deepest: {nm}  depth {score:F0}m  vent {c.vent}",
-                Notable.ApexHunter  => $"new apex hunter: {nm}  carnivory {score:F2}  mass {c.mass:F2}",
-                Notable.FirstOfGenus   => $"first of genus: {nm}",
-                Notable.FirstPredator  => $"first predator: {nm}  carnivory {score:F2}",
-                _ => $"record: {nm}  score {score:F2}"
-            };
-        }
-
-        // Copy creature scalars + eff into an existing EntSnap slot (no allocation on steady state).
-        // Rebuilds name only when the creature's identity changes (id differs).
-        void SnapInto(ref EntSnap dst, Ent c)
-        {
-            dst.parts      = c.parts;
-            dst.gen        = c.gen;
-            dst.births     = c.births;
-            dst.alive      = true;
-            dst.vent       = c.vent;
-            dst.pos        = c.pos;
-            dst.energy     = c.energy;
-            dst.mass       = c.mass;
-            dst.area       = c.area;
-            dst.carnivory  = c.carnivory;
-            dst.density    = c.density;
-            dst.mouth      = c.mouth;
-            dst.bulk       = c.bulk;
-            dst.fineness   = c.fineness;
-            dst.girth      = c.girth;
-            dst.propArea   = c.propArea;
-            dst.asymmetry  = c.asymmetry;
-            dst.compactness = c.compactness;
-            dst.swimProxy  = c.swimProxy;
-            dst.agility    = c.agility;
-            dst.bornTime   = c.bornTime;   // FIX 2: capture birth time so age can be computed at display time
-            if (dst.eff != null && c.eff != null)
-                System.Array.Copy(c.eff, dst.eff, F_Count);
-            // rebuild name only on identity change (avoid per-sample name allocation)
-            if (dst.id != c.id)
-            {
-                dst.name = FullNameOf(c);
-                dst.id   = c.id;
-            }
-        }
-
-        // Death id queue: hot loop enqueues only an int (O(1), gated). DrainNotableDeaths (Phase 4)
-        // flips alive flags on the sample edge. Cap at DeathQCap; overflow is caught by WarpToId's false return (M1).
-        readonly List<int> notableDeaths = new List<int>();
-        const int DeathQCap = 4096;
+        // --- Outliers / Notables / NotableEpoch moved into ColonyAnalytics (SP2.5, with the scan gateway).
+        // These forward so AnalyticsScreen keeps reading the same analytics-owned instances. The notable-death
+        // queue + DrainNotableDeaths + the records' snap helpers all live in the unit now (RecordDeath signals
+        // via _analytics.RecordNotableDeath). ---
+        public EntSnap[] Outliers => _analytics.Outliers;
+        public NotableRec[] Notables => _analytics.Notables;
+        public int NotableEpoch => _analytics.NotableEpoch;
 
         // --- ring-buffer event log: relocated into ColonyAnalytics (SP2.2). These forward so AnalyticsScreen
         // reads the same data; EmitLog/Emit/LogColor + the ring now live in ColonyAnalytics. ---
         public int LogCount => _analytics.LogCount;
         public LogEntry LogAt(int i) => _analytics.LogAt(i);
 
-        Snapshot _snap;
-        public Snapshot Snap => _snap;
-        public List<Species> CensusCached { get; private set; }
-        public List<PlantSpecies> PlantCensusCached { get; private set; }
+        // Snap / Census caches now owned by ColonyAnalytics (SP2.5); forward so AnalyticsScreen + the
+        // IWarpHost.TryPlantStandPoint plant-warp keep reading the same instances.
+        public Snapshot Snap => _analytics.Snap;
+        public List<Species> CensusCached => _analytics.CensusCached;
+        public List<PlantSpecies> PlantCensusCached => _analytics.PlantCensusCached;
 
         // PLANTS analytics accessors (Task 5.2, design §3, §5).
-        // PlantBands: filled in ScanPopulation (one PerBand() call per 0.5s scan; sparse O(cells/512)).
-        // PlantBandCount/VentBiomass: O(1) property reads.
-        public PlanktonField.BandStats[] PlantBands { get; private set; }
+        // PlantBands: filled by the analytics scan (one PerBand() call per 0.5s scan; sparse O(cells/512)).
+        // PlantBandCount/VentBiomass: O(1) property reads, kept sim-side (not part of the scan).
+        public PlanktonField.BandStats[] PlantBands => _analytics.PlantBands;
         public int PlantBandCount => plankton != null ? plankton.Bands : 0;
         public float VentBiomass => ventMat != null ? ventMat.AvgBiomass() : 0f;
 
-        // CapRatios: per-guild intake/metabolism ratios (drift/rift/snow) from the [CAP] log computation
-        // (design §6 tab6, Area-1 validation). Computed in ScanPopulation from the same data the [CAP] log
-        // prints. Returns {-1,-1,-1} sentinel before the first scan (screen shows "—" for each -1).
-        public float[] CapRatios { get; private set; } = { -1f, -1f, -1f };
+        // CapRatios: per-guild intake/metabolism ratios (drift/rift/snow), computed by the analytics scan.
+        // Forwards the analytics-owned {-1,-1,-1}-seeded array (screen shows "—" for each -1).
+        public float[] CapRatios => _analytics.CapRatios;
 
         // BirthRate by child guild (births/sec, sampled each birthRateInterval ~1s). Exposed so the analytics
         // screen can push a birth-composition trend chart without touching the sim counters. -1f sentinel until
@@ -1720,454 +1599,15 @@ namespace ProceduralWorld.Life
         public float BirthRateVent   => _analytics.BirthRateVent;
         public float BirthRateSnow   => _analytics.BirthRateSnow;
 
-        // Last-sample totals for computing per-0.5s deltas (colony-side, single clock, M5).
-        int _lastBornSnap, _lastDiedSnap, _lastStarvedSnap, _lastPredSnap, _lastCrushSnap, _lastAgeSnap, _lastLysisSnap;
+        // The analytics scan gateway (ScanPopulation + SnapInto + CheckAndSnapNotables + BuildNotableWhy +
+        // FecundBeats(Snap) + EnsureOutliers/EnsureNotables + DrainNotableDeaths + the detectors + the
+        // cache/state it owns) moved WHOLE into ColonyAnalytics as Scan() (SP2.5, 2026-06-29). The single
+        // O(N) Ent pass is preserved byte-identically, reading the sim through the read-only IColonyView seam.
 
-        // --- DrainNotableDeaths: flip alive=false on recorded Notables for queued dead ids (design §11 C4) ---
-        // Called at the TOP of ScanPopulation (before re-evaluating records). O(deaths×9) once/sample.
-        // Queue overflow past DeathQCap is caught by WarpToId's false return (M1).
-        void DrainNotableDeaths()
-        {
-            if (_notables == null) { notableDeaths.Clear(); return; }
-            for (int di = 0; di < notableDeaths.Count; di++)
-            {
-                int deadId = notableDeaths[di];
-                for (int k = 0; k < 9; k++)
-                {
-                    if (_notables[k].snap.id == deadId)
-                        _notables[k].snap.alive = false;
-                }
-            }
-            notableDeaths.Clear();
-        }
-
-        // ONE manual O(N) pass over pop -- zero LINQ, zero closures (design §8, M6).
-        // Accumulates 4 guild MorphAggs + avgEff sums; divides once at the end.
-        // Also refreshes Outliers[7] and Notables[9] (design §5, §11 C5/C3).
-        void ScanPopulation()
-        {
-            // Phase 4.3: drain the notable-death queue FIRST (before re-evaluating records)
-            DrainNotableDeaths();
-
-            int n = pop.Count;
-            // ensure avgEff buffer is allocated
-            if (_snap.avgEff == null || _snap.avgEff.Length != F_Count)
-                _snap.avgEff = new float[F_Count];
-            // ensure guild array is allocated
-            if (_snap.guild == null || _snap.guild.Length != 4)
-                _snap.guild = new MorphAgg[4];
-
-            // ensure Outliers slots are pooled
-            EnsureOutliers();
-            // ensure Notables slots are pooled
-            EnsureNotables();
-
-            // zero the aggregators
-            System.Array.Clear(_snap.avgEff, 0, F_Count);
-            for (int g = 0; g < 4; g++) _snap.guild[g] = default;
-
-            // counts
-            int popCount = 0, driftCount = 0, riftCount = 0, detrCount = 0;
-
-            // [CAP] intake/burn accumulators (Task 5.4 CapRatios, same math as the Log() [CAP] line)
-            float dIntake = 0f, dBurn = 0f, rIntake = 0f, rBurn = 0f, snIntake = 0f, snBurn = 0f;
-
-            // Outlier tracking: best Ent per OutDim (index matches OutDim enum)
-            // 0=Speed, 1=Mass, 2=Bulk, 3=Mouth, 4=Lifespan, 5=Generation, 6=Carnivory
-            Ent[] bestOutlier  = new Ent[7];
-            float[] bestOutVal = new float[7];
-            for (int k = 0; k < 7; k++) bestOutVal[k] = float.MinValue;
-
-            // Notable tracking: best living candidate per Notable dim (0..6 only; 7/8 are event-driven)
-            // 0=Oldest, 1=Fastest, 2=Biggest, 3=MostArmored, 4=MostFecund, 5=Deepest, 6=ApexHunter
-            Ent[] bestNotable  = new Ent[9];
-            float[] bestNotVal = new float[9];
-            for (int k = 0; k < 9; k++) bestNotVal[k] = float.MinValue;
-
-            // ONE loop, manual, no LINQ/closures
-            for (int i = 0; i < n; i++)
-            {
-                var c = pop[i];
-                int troph = TrophyOf(c);   // 0=photo, 1=chemo, 2=detritus
-                float invest = InvestSum(c.eff);
-
-                // --- Outlier argmax per dimension ---
-                float cSpeed = c.swimProxy;
-                if (cSpeed       > bestOutVal[0]) { bestOutVal[0] = cSpeed;      bestOutlier[0] = c; }
-                if (c.mass       > bestOutVal[1]) { bestOutVal[1] = c.mass;      bestOutlier[1] = c; }
-                if (c.bulk       > bestOutVal[2]) { bestOutVal[2] = c.bulk;      bestOutlier[2] = c; }
-                if (c.mouth      > bestOutVal[3]) { bestOutVal[3] = c.mouth;     bestOutlier[3] = c; }
-                float cAge = Time.time - c.bornTime;
-                if (cAge         > bestOutVal[4]) { bestOutVal[4] = cAge;        bestOutlier[4] = c; }
-                if (c.gen        > bestOutVal[5]) { bestOutVal[5] = c.gen;       bestOutlier[5] = c; }
-                if (c.carnivory  > bestOutVal[6]) { bestOutVal[6] = c.carnivory; bestOutlier[6] = c; }
-
-                // --- Notable argmax per dimension (living candidates 0..6) ---
-                if (cAge         > bestNotVal[0]) { bestNotVal[0] = cAge;        bestNotable[0] = c; }  // Oldest
-                if (cSpeed       > bestNotVal[1]) { bestNotVal[1] = cSpeed;      bestNotable[1] = c; }  // Fastest
-                if (c.mass       > bestNotVal[2]) { bestNotVal[2] = c.mass;      bestNotable[2] = c; }  // Biggest
-                if (c.bulk       > bestNotVal[3]) { bestNotVal[3] = c.bulk;      bestNotable[3] = c; }  // MostArmored
-                // MostFecund (coarse births count, C3) with tiebreak: births, then higher gen, then older age
-                if (c.births > bestNotVal[4] ||
-                    (c.births == bestNotVal[4] && bestNotable[4] != null && FecundBeats(c, bestNotable[4])))
-                { bestNotVal[4] = c.births; bestNotable[4] = c; }
-                float cDepth = seaY - c.pos.y;
-                if (cDepth       > bestNotVal[5]) { bestNotVal[5] = cDepth;      bestNotable[5] = c; }  // Deepest
-                if (c.carnivory  > bestNotVal[6]) { bestNotVal[6] = c.carnivory; bestNotable[6] = c; }  // ApexHunter
-
-                // overall guild [0]
-                ref var all = ref _snap.guild[0];
-                all.count++;
-                all.sumMass      += c.mass;
-                all.sumBulk      += c.bulk;
-                all.sumMouth     += c.mouth;
-                all.sumArea      += c.area;
-                all.sumParts     += c.parts;
-                all.sumEnergy    += c.energy;
-                all.sumCarnivory += c.carnivory;
-                all.sumFineness  += c.fineness;
-                all.sumPropArea  += c.propArea;
-                all.sumAsymmetry += c.asymmetry;
-                all.sumSwimProxy += c.swimProxy;
-                all.sumDensity   += c.density;
-                all.sumInvest    += invest;
-
-                // avgEff sum (all guilds)
-                for (int fi = 0; fi < F_Count; fi++) _snap.avgEff[fi] += c.eff[fi];
-
-                // per-guild accumulators [1]=drift [2]=rift [3]=detritivore
-                int gi = troph == 0 ? 1 : troph == 1 ? 2 : 3;
-                ref var guild = ref _snap.guild[gi];
-                guild.count++;
-                guild.sumMass      += c.mass;
-                guild.sumBulk      += c.bulk;
-                guild.sumMouth     += c.mouth;
-                guild.sumArea      += c.area;
-                guild.sumParts     += c.parts;
-                guild.sumEnergy    += c.energy;
-                guild.sumCarnivory += c.carnivory;
-                guild.sumFineness  += c.fineness;
-                guild.sumPropArea  += c.propArea;
-                guild.sumAsymmetry += c.asymmetry;
-                guild.sumSwimProxy += c.swimProxy;
-                guild.sumDensity   += c.density;
-                guild.sumInvest    += invest;
-
-                popCount++;
-                if (troph == 0) { driftCount++; dIntake += c.intakeThisTick; dBurn += c.burnThisTick; }
-                else if (troph == 1) { riftCount++; rIntake += c.intakeThisTick; rBurn += c.burnThisTick; }
-                else { detrCount++; snIntake += c.intakeThisTick; snBurn += c.burnThisTick; }
-            }
-
-            // CapRatios: per-guild intake/metabolism ratios (area-1 validation, ~1.0 at equilibrium)
-            if (CapRatios == null || CapRatios.Length != 3) CapRatios = new float[3];
-            CapRatios[0] = driftCount > 0 ? dIntake / Mathf.Max(dBurn, 1e-4f) : -1f;
-            CapRatios[1] = riftCount  > 0 ? rIntake / Mathf.Max(rBurn,  1e-4f) : -1f;
-            CapRatios[2] = detrCount  > 0 ? snIntake / Mathf.Max(snBurn, 1e-4f) : -1f;
-
-            // --- Snap Outliers into pooled slots (SnapInto copies in place, no Clone) ---
-            for (int k = 0; k < 7; k++)
-                if (bestOutlier[k] != null) SnapInto(ref _outliers[k], bestOutlier[k]);
-
-            // --- Compare Notable candidates to stored records; snap + EmitLog on a beat ---
-            CheckAndSnapNotables(bestNotable, bestNotVal);
-
-            // divide avgEff once (ratio-of-averages, M6)
-            if (popCount > 0)
-                for (int fi = 0; fi < F_Count; fi++) _snap.avgEff[fi] /= popCount;
-
-            // counts
-            _snap.pop         = popCount;
-            _snap.drifters    = driftCount;
-            _snap.rifters     = riftCount;
-            _snap.detritivores = detrCount;
-
-            // per-0.5s deltas on the single colony clock (M5 -- moved from the screen)
-            _snap.bornDelta      = Mathf.Max(0, bornTotal      - _lastBornSnap);
-            _snap.diedDelta      = Mathf.Max(0, diedTotal      - _lastDiedSnap);
-            _snap.starvedDelta   = Mathf.Max(0, starvedTotal   - _lastStarvedSnap);
-            _snap.predDiedDelta  = Mathf.Max(0, predDiedTotal  - _lastPredSnap);
-            _snap.crushDiedDelta = Mathf.Max(0, crushDiedTotal - _lastCrushSnap);
-            _snap.ageDiedDelta   = Mathf.Max(0, ageDiedTotal   - _lastAgeSnap);
-            _snap.lysisDiedDelta = Mathf.Max(0, lysisDiedTotal - _lastLysisSnap);
-            _lastBornSnap      = bornTotal;
-            _lastDiedSnap      = diedTotal;
-            _lastStarvedSnap   = starvedTotal;
-            _lastPredSnap      = predDiedTotal;
-            _lastCrushSnap     = crushDiedTotal;
-            _lastAgeSnap       = ageDiedTotal;
-            _lastLysisSnap     = lysisDiedTotal;
-
-            // cache Census and PlantCensus (screen reads, never re-runs during the frame)
-            CensusCached      = _analytics.Census();
-            PlantCensusCached = _analytics.PlantCensus();
-
-            // PLANTS analytics: sparse per-band aggregates (Task 5.2; PlanktonField.PerBand is O(cells/512))
-            if (plankton != null) PlantBands = plankton.PerBand();
-
-            // build the morph->function map from live FarTick fields (M2; no hardcoded coefficients)
-            BuildMorphFunction();
-
-            // --- Event detectors (M4 single-writer): spike/crash/milestone/emerge/extinct ---
-            // All writers live HERE (the 0.5s scan edge), not in Log() (8s timer).
-            // prevPop/prevD/prevR/knownGenera are read+written exclusively in ScanPopulation.
-            int curPop = _snap.pop;
-            int curD   = _snap.drifters;
-            int curR   = _snap.rifters;
-
-            // Population spike and crash
-            if (prevPop >= 0)
-            {
-                if (curPop >= prevPop * 1.5f && curPop > 200)
-                    _analytics.EmitLog(LogKind.Bloom,  1, $"population bloom: {prevPop} → {curPop}");
-                else if (prevPop > 100 && curPop <= prevPop * 0.6f)
-                    _analytics.EmitLog(LogKind.Crash,  3, $"population crash: {prevPop} → {curPop}");
-            }
-
-            // Guild extinction (drifters / rifters) -- once only per extinction event
-            if (prevD > 0 && curD == 0) _analytics.EmitLog(LogKind.Extinct, 3, "the surface drifters are extinct");
-            if (prevR > 0 && curR == 0) _analytics.EmitLog(LogKind.Extinct, 3, "the vent rifters are extinct");
-
-            // Genus emerge / extinct from the fresh CensusCached (single-writer, M4)
-            if (CensusCached != null)
-            {
-                var genera = new HashSet<string>();
-                foreach (var sp in CensusCached) genera.Add(sp.genus);
-                if (knownGenera != null)
-                {
-                    foreach (var g2 in genera)
-                    {
-                        if (!knownGenera.Contains(g2))
-                        {
-                            _analytics.EmitLog(LogKind.Emerge, 1, $"{g2} has emerged");
-                            // FIX 3: snap a representative of the newly-emerged genus into FirstOfGenus.
-                            // Find any live creature whose genus matches (genus name prefix before the space in Narrative.Name).
-                            // We compare against CensusCached species whose genus matches g2.
-                            EnsureNotables();
-                            Ent rep = null;
-                            if (CensusCached != null)
-                            {
-                                // Collect the plan codes for species of this genus so we can match quickly.
-                                var genusPlans = new HashSet<int>();
-                                foreach (var sp in CensusCached)
-                                    if (sp.genus == g2) genusPlans.Add(sp.plan);
-                                if (genusPlans.Count > 0)
-                                {
-                                    for (int pi = 0; pi < pop.Count; pi++)
-                                    {
-                                        if (genusPlans.Contains(pop[pi].plan)) { rep = pop[pi]; break; }
-                                    }
-                                }
-                            }
-                            // Fallback: match by name prefix if plan lookup found nothing.
-                            if (rep == null)
-                            {
-                                for (int pi = 0; pi < pop.Count; pi++)
-                                {
-                                    string nm = FullNameOf(pop[pi]);
-                                    if (nm != null && nm.StartsWith(g2)) { rep = pop[pi]; break; }
-                                }
-                            }
-                            if (rep != null)
-                            {
-                                int fogIdx = (int)Notable.FirstOfGenus;
-                                _notables[fogIdx].score      = 1f;
-                                _notables[fogIdx].recordedAt = Time.time;
-                                SnapInto(ref _notables[fogIdx].snap, rep);
-                                _notables[fogIdx].why = BuildNotableWhy(Notable.FirstOfGenus, rep, 1f);
-                                NotableEpoch++;
-                                _analytics.EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
-                            }
-                        }
-                    }
-                    foreach (var g2 in knownGenera) if (!genera.Contains(g2))      _analytics.EmitLog(LogKind.Extinct, 3, $"{g2} has died out");
-                }
-                else
-                {
-                    // FIX 6: FIRST scan -- before silently seeding knownGenera, snap a representative of the
-                    // MOST-POPULOUS founder genus into FirstOfGenus so the slot isn't permanently "—".
-                    EnsureNotables();
-                    string topGenus = null; int topCount = -1;
-                    var genusCount = new Dictionary<string, int>();
-                    foreach (var sp in CensusCached)
-                    {
-                        genusCount.TryGetValue(sp.genus, out int cnt);
-                        cnt += sp.count; genusCount[sp.genus] = cnt;
-                        if (cnt > topCount) { topCount = cnt; topGenus = sp.genus; }
-                    }
-                    if (topGenus != null)
-                    {
-                        var genusPlans = new HashSet<int>();
-                        foreach (var sp in CensusCached) if (sp.genus == topGenus) genusPlans.Add(sp.plan);
-                        Ent rep = null;
-                        for (int pi = 0; pi < pop.Count; pi++)
-                            if (genusPlans.Contains(pop[pi].plan)) { rep = pop[pi]; break; }
-                        if (rep == null)   // fallback: name-prefix match
-                            for (int pi = 0; pi < pop.Count; pi++)
-                            {
-                                string nm = FullNameOf(pop[pi]);
-                                if (nm != null && nm.StartsWith(topGenus)) { rep = pop[pi]; break; }
-                            }
-                        if (rep != null)
-                        {
-                            int fogIdx = (int)Notable.FirstOfGenus;
-                            _notables[fogIdx].score      = 1f;
-                            _notables[fogIdx].recordedAt = Time.time;
-                            SnapInto(ref _notables[fogIdx].snap, rep);
-                            _notables[fogIdx].why = BuildNotableWhy(Notable.FirstOfGenus, rep, 1f);
-                            NotableEpoch++;
-                            _analytics.EmitLog(LogKind.Record, 2, _notables[fogIdx].why, linkId: rep.id);
-                        }
-                    }
-                }
-                knownGenera = genera;
-            }
-
-            // First-predator milestone (once; fired when the apex-hunter Notable is first set)
-            if (_notables != null && _notables[(int)Notable.FirstPredator].score <= 0f &&
-                _outliers != null && _outliers[(int)OutDim.Carnivory].carnivory > 0.3f)
-            {
-                Ent fpBest = null; float fpMax = 0f;
-                for (int i = 0; i < pop.Count; i++)
-                    if (pop[i].carnivory > fpMax) { fpMax = pop[i].carnivory; fpBest = pop[i]; }
-                if (fpBest != null && fpMax > 0.3f)
-                {
-                    _notables[(int)Notable.FirstPredator].score      = fpMax;
-                    _notables[(int)Notable.FirstPredator].recordedAt = Time.time;
-                    SnapInto(ref _notables[(int)Notable.FirstPredator].snap, fpBest);
-                    string fpWhy = BuildNotableWhy(Notable.FirstPredator, fpBest, fpMax);
-                    _notables[(int)Notable.FirstPredator].why = fpWhy;
-                    NotableEpoch++;
-                    _analytics.EmitLog(LogKind.Milestone, 2, fpWhy, linkId: fpBest.id);
-                }
-            }
-
-            // Gen-N milestones (10 / 25 / 50 / 100 / 250 / 500 / 1000) fired once each
-            if (_outliers != null && _outliers[(int)OutDim.Generation].gen > 0)
-            {
-                int topGen = _outliers[(int)OutDim.Generation].gen;
-                int[] milestones = { 10, 25, 50, 100, 250, 500, 1000 };
-                foreach (int ms in milestones)
-                {
-                    if (topGen >= ms && !_genMilestonesHit.Contains(ms))
-                    {
-                        _genMilestonesHit.Add(ms);
-                        _analytics.EmitLog(LogKind.Milestone, 2, $"generation {ms} reached (top gen {topGen})");
-                    }
-                }
-            }
-
-            // Update scan-owned prev counters
-            prevPop = curPop;
-            prevD   = curD;
-            prevR   = curR;
-        }
-
-        MorphLink[] _morphFunction = new MorphLink[6];
-        public MorphLink[] MorphFunction => _morphFunction;
-
-        // Build each MorphLink by interpolating live public dials against Snap means (M2: no hardcoded magic numbers).
-        // Called at the end of ScanPopulation (O(1) -- reads fields + Snap aggregates only).
-        void BuildMorphFunction()
-        {
-            var g = _snap.guild[0];   // overall guild aggregates
-            float avgMouth   = g.AvgMouth;
-            float avgBulk    = g.AvgBulk;
-            float avgArea    = g.AvgArea;
-            float avgDensity = g.count > 0 ? g.Density : neutralDensity;   // REAL aggregated Ent.density (matches FarTick buoyancy physics; was a mass/area proxy)
-            float avgMass    = g.AvgMass;
-            float avgSwimP   = g.AvgSwimProxy;
-
-            // pressure labels: derive from per-0.5s delta ratios in Snap
-            float predRate   = _snap.pop > 0 ? (float)_snap.predDiedDelta  / Mathf.Max(_snap.pop, 1) : 0f;
-            float starvRate  = _snap.pop > 0 ? (float)_snap.starvedDelta   / Mathf.Max(_snap.pop, 1) : 0f;
-            float crushRate2 = _snap.pop > 0 ? (float)_snap.crushDiedDelta / Mathf.Max(_snap.pop, 1) : 0f;
-            float bornRate   = _snap.pop > 0 ? (float)_snap.bornDelta      / Mathf.Max(_snap.pop, 1) : 0f;
-
-            // 0: mouth -> feeding efficiency
-            float feedVal = Mathf.Clamp(avgMouth / Mathf.Max(mouthRef, 1e-3f), 0f, mouthCapMax) * (1f + effBenefit * _snap.avgEff[F_Feed]);
-            _morphFunction[0] = new MorphLink {
-                trait    = "mouth",
-                function = "feeding efficiency",
-                funcVal  = feedVal,
-                morph    = $"mouth {avgMouth:F2} -> clamp(mouth/{mouthRef:F2},0,{mouthCapMax:F1})*(1+{effBenefit:F2}*feedEff)",
-                morphVal = avgMouth,
-                pressure = starvRate > 0.02f ? $"starvation pressure {starvRate * 100f:F1}%/step" : "stable",
-                lo = 0f, hi = mouthCapMax
-            };
-
-            // 1: bulk -> predation defense (defense = 1 + sizeDefense*bulk)
-            float defVal = 1f + sizeDefense * avgBulk;
-            _morphFunction[1] = new MorphLink {
-                trait    = "bulk",
-                function = "predation defense",
-                funcVal  = defVal,
-                morph    = $"bulk {avgBulk:F2} -> 1+{sizeDefense:F1}*bulk",
-                morphVal = avgBulk,
-                pressure = predRate > 0.01f ? $"predation pressure {predRate * 100f:F1}%/step" : "low predation",
-                lo = 1f, hi = 1f + sizeDefense * 5f
-            };
-
-            // 2: area -> lift/drag (propulsive area: propArea fraction of body area)
-            float liftVal = avgArea * g.AvgPropArea;
-            _morphFunction[2] = new MorphLink {
-                trait    = "area",
-                function = "lift / drag",
-                funcVal  = liftVal,
-                morph    = $"area {avgArea:F2} -> area*propArea({g.AvgPropArea:F2})",
-                morphVal = avgArea,
-                pressure = bornRate > 0.05f ? $"reproductive pressure {bornRate * 100f:F1}%/step" : "neutral",
-                lo = 0f, hi = Mathf.Max(liftVal * 2f, 0.5f)
-            };
-
-            // 3: density -> buoyancy ((neutralDensity - density) * buoyancyForce)
-            float buoyVal = (neutralDensity - avgDensity) * buoyancyForce;
-            _morphFunction[3] = new MorphLink {
-                trait    = "density",
-                function = "buoyancy",
-                funcVal  = buoyVal,
-                morph    = $"density {avgDensity:F2} -> ({neutralDensity:F1}-density)*{buoyancyForce:F1}",
-                morphVal = avgDensity,
-                pressure = crushRate2 > 0.005f ? $"crush pressure {crushRate2 * 100f:F1}%/step" : "stable",
-                lo = -buoyancyForce * 3f, hi = buoyancyForce * 3f
-            };
-
-            // 4: mass -> metabolic burn (metabolicRate * mass)
-            float burnVal = metabolicRate * avgMass;
-            _morphFunction[4] = new MorphLink {
-                trait    = "mass",
-                function = "metabolic burn",
-                funcVal  = burnVal,
-                morph    = $"mass {avgMass:F2} -> {metabolicRate:F2}*mass",
-                morphVal = avgMass,
-                pressure = starvRate > 0.02f ? $"starvation pressure {starvRate * 100f:F1}%/step" : "stable",
-                lo = 0f, hi = metabolicRate * 10f
-            };
-
-            // 5: loco -> cruise speed (modeled) (driftSpeed * (1 + effBenefit * swimProxy), M3)
-            float cruiseVal = driftSpeed * (1f + effBenefit * avgSwimP);
-            _morphFunction[5] = new MorphLink {
-                trait    = "loco",
-                function = "cruise speed (modeled)",
-                funcVal  = cruiseVal,
-                morph    = $"swimProxy {avgSwimP:F2} -> {driftSpeed:F1}*(1+{effBenefit:F2}*swimProxy)",
-                morphVal = avgSwimP,
-                pressure = starvRate > 0.02f ? $"foraging range pressure {starvRate * 100f:F1}%/step" : "stable",
-                lo = 0f, hi = speedCeil
-            };
-        }
-
-        // Single sample clock (M5, Task 1.6 + Task 2.2): 0.5s timer, gated by AnalyticsWanted.
-        // Calls ScanPopulation (one O(N) pass) and bumps AnalyticsEpoch so the screen reacts.
-        void SampleAnalytics(float dt)
-        {
-            if (!AnalyticsWanted) return;
-            analyticsTimer += dt;
-            if (analyticsTimer < 0.5f) return;
-            analyticsTimer = 0f;
-            ScanPopulation();
-            AnalyticsEpoch++;
-        }
+        // MorphFunction is built + owned by ColonyAnalytics now (BuildMorphFunction runs at the end of its
+        // Scan); forward so AnalyticsScreen's MORPH tab reads the same array. The 0.5s scan clock + the
+        // AnalyticsEpoch bump moved to ColonyAnalytics.Tick (called from FixedUpdate after FarTick).
+        public MorphLink[] MorphFunction => _analytics.MorphFunction;
 
         void Log()
         {
@@ -2489,7 +1929,7 @@ namespace ProceduralWorld.Life
             }
 
             // Genus emerge/extinct, guild extinction, and prevD/prevR/prevPop are now handled exclusively
-            // by ScanPopulation (the 0.5s scan edge, M4 single-writer). Log() no longer writes any of these
+            // by ColonyAnalytics.Scan (the 0.5s scan edge, M4 single-writer). Log() no longer writes any of these
             // so they cannot double-emit. The [LIFE]/[PLANT]/[METRICS] console lines above are kept.
         }
 
