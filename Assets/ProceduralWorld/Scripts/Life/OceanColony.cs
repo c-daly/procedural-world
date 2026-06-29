@@ -1272,6 +1272,28 @@ namespace ProceduralWorld.Life
         float[] IColonyView.PlanktonStrainEffCopy(int ci, int band) => plankton.StrainEffCopy(ci, band);
         float   IColonyView.PlanktonDensityAt(float x, float y, int band) => plankton.DensityAt(x, y, band);
 
+        // --- scan gateway seam (SP2.5): geometry + live morph dials + the 7 sim death/birth totals
+        // (these stay sim-owned; the analytics scan reads them through here) + binomial + plant bands ---
+        float IColonyView.SeaY           => seaY;
+        float IColonyView.MouthRef       => mouthRef;
+        float IColonyView.MouthCapMax    => mouthCapMax;
+        float IColonyView.EffBenefit     => effBenefit;
+        float IColonyView.SizeDefense    => sizeDefense;
+        float IColonyView.NeutralDensity => neutralDensity;
+        float IColonyView.BuoyancyForce  => buoyancyForce;
+        float IColonyView.MetabolicRate  => metabolicRate;
+        float IColonyView.DriftSpeed     => driftSpeed;
+        float IColonyView.SpeedCeil      => speedCeil;
+        int IColonyView.BornTotal      => bornTotal;
+        int IColonyView.DiedTotal      => diedTotal;
+        int IColonyView.StarvedTotal   => starvedTotal;
+        int IColonyView.PredDiedTotal  => predDiedTotal;
+        int IColonyView.CrushDiedTotal => crushDiedTotal;
+        int IColonyView.AgeDiedTotal   => ageDiedTotal;
+        int IColonyView.LysisDiedTotal => lysisDiedTotal;
+        string IColonyView.BinomialOf(int plan) => _taxonomy.BinomialOf(plan);
+        PlanktonField.BandStats[] IColonyView.PlanktonPerBand() => plankton != null ? plankton.PerBand() : null;
+
         // The horizontal heading toward food: a chemotroph aims at its vent, everyone else climbs the
         // plankton (or prey) gradient by probing the four neighbours, nudged by the current. Used both to
         // step the far-field data AND to steer the near-field bodies -- this is the navigation, not the engine.

@@ -138,5 +138,15 @@ namespace ProceduralWorld.Life
         public float  Area       => _e.area;
         public int    Parts      => _e.parts;     // Ent.parts is int -> getter typed int
         public float  BornTime   => _e.bornTime;
+        // SP2.5 scan-loop widening: identity/birth count/position + the morpho scalars the outlier/notable
+        // argmax + SnapInto + CapRatios read. Int-typed getters stay int (byte-identical int->float promotion).
+        public int     Id          => _e.id;
+        public int     Births      => _e.births;
+        public Vector3 Pos         => _e.pos;
+        public float   Girth       => _e.girth;
+        public float   Compactness => _e.compactness;
+        public float   Agility     => _e.agility;
+        public float   IntakeThisTick => _e.intakeThisTick;
+        public float   BurnThisTick   => _e.burnThisTick;
     }
 }

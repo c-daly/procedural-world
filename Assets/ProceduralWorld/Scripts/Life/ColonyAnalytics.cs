@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using ProceduralWorld;   // PlanktonField.BandStats (sibling namespace) for the plant-band reader
 
 namespace ProceduralWorld.Life
 {
@@ -30,6 +31,28 @@ namespace ProceduralWorld.Life
         UnityEngine.Vector2 PlanktonCellCenter(int ci);
         float[] PlanktonStrainEffCopy(int ci, int band);
         float   PlanktonDensityAt(float x, float y, int band);
+
+        // --- scan gateway seam (SP2.5): geometry + the 9 morph dials + the 7 sim death/birth totals
+        // (kept sim-owned, read through here) + plan-keyed binomial + the plant-band reader ---
+        float SeaY { get; }
+        float MouthRef       { get; }
+        float MouthCapMax    { get; }
+        float EffBenefit     { get; }
+        float SizeDefense    { get; }
+        float NeutralDensity { get; }
+        float BuoyancyForce  { get; }
+        float MetabolicRate  { get; }
+        float DriftSpeed     { get; }
+        float SpeedCeil      { get; }
+        int BornTotal      { get; }
+        int DiedTotal      { get; }
+        int StarvedTotal   { get; }
+        int PredDiedTotal  { get; }
+        int CrushDiedTotal { get; }
+        int AgeDiedTotal   { get; }
+        int LysisDiedTotal { get; }
+        string BinomialOf(int plan);
+        PlanktonField.BandStats[] PlanktonPerBand();
     }
 
     // The colony's observation / analytics unit: read-only computation over sim state, drawing NO simulation
