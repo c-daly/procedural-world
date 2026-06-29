@@ -171,5 +171,58 @@ namespace ProceduralWorld.Life
             list.Sort((a, b) => b.count - a.count);
             return list;
         }
+
+        // The plant radiation: sparse-sample the strain grid and group by Linnaean name (cheap; HUD-timer
+        // called). Moved out of OceanColony 2026-06-29 (SP2.4); reads the plankton field through the read-only
+        // seam (_view.PlanktonX). Pure read, same loop/accumulation order/sort -> byte-identical [PLANT] census.
+        public List<PlantSpecies> PlantCensus()
+        {
+            var map = new Dictionary<string, PlantSpecies>();
+            if (_view.PlanktonCells == 0) return new List<PlantSpecies>();   // mirrors the old plankton == null guard
+            int bands = _view.PlanktonBands;
+            // Per-genus dominant-band tracking: biomass summed per band, and the richest cell seen in each band.
+            var bandBio  = new Dictionary<string, float[]>();   // name -> biomass per band
+            var bandCell = new Dictionary<string, int[]>();      // name -> richest cell index per band
+            var bandBest = new Dictionary<string, float[]>();    // name -> richest cell biomass per band
+            int cells = _view.PlanktonCells, step = Mathf.Max(1, cells / 512), total = 0;
+            for (int ci = 0; ci < cells; ci += step)
+            {
+                if (!_view.PlanktonIsOcean(ci)) continue;   // only count sea cells -> census %s are meaningful + warp lands in water
+                Vector2 cc = _view.PlanktonCellCenter(ci);   // round-trips to ci; lets us read biomass per (ci, band) via the public API
+                for (int band = 0; band < bands; band++)
+                {
+                    var e = _view.PlanktonStrainEffCopy(ci, band);
+                    string nm = Narrative.NamePlant(e);
+                    if (!map.TryGetValue(nm, out var ps))
+                    {
+                        ps = new PlantSpecies { name = nm, avgEff = new float[e.Length], cell = ci, band = band };
+                        map[nm] = ps;
+                        bandBio[nm]  = new float[bands];
+                        bandCell[nm] = new int[bands];
+                        bandBest[nm] = new float[bands];
+                    }
+                    ps.count++;
+                    for (int k = 0; k < e.Length; k++) ps.avgEff[k] += e[k];
+                    float bm = _view.PlanktonDensityAt(cc.x, cc.y, band);   // standing biomass of this strain at (ci, band)
+                    var bb = bandBio[nm]; bb[band] += bm;
+                    var bcBest = bandBest[nm];
+                    if (bm > bcBest[band]) { bcBest[band] = bm; bandCell[nm][band] = ci; }
+                    total++;
+                }
+            }
+            var list = new List<PlantSpecies>(map.Values);
+            foreach (var ps in list)
+            {
+                float c = Mathf.Max(1, ps.count); for (int k = 0; k < ps.avgEff.Length; k++) ps.avgEff[k] /= c;
+                ps.frac = total > 0 ? (float)ps.count / total : 0f;
+                // Dominant depth: the ARGMAX-biomass band for this genus (not the first band encountered).
+                var bb = bandBio[ps.name]; int dom = 0; float domV = bb[0];
+                for (int band = 1; band < bands; band++) if (bb[band] > domV) { domV = bb[band]; dom = band; }
+                ps.band = dom;
+                ps.cell = bandCell[ps.name][dom];   // warp to the richest cell at the dominant band (stays in-water + on-theme)
+            }
+            list.Sort((a, b2) => b2.frac.CompareTo(a.frac));
+            return list;
+        }
     }
 }

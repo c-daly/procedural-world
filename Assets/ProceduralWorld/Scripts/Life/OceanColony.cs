@@ -1878,7 +1878,7 @@ namespace ProceduralWorld.Life
 
             // cache Census and PlantCensus (screen reads, never re-runs during the frame)
             CensusCached      = _analytics.Census();
-            PlantCensusCached = PlantCensus();
+            PlantCensusCached = _analytics.PlantCensus();
 
             // PLANTS analytics: sparse per-band aggregates (Task 5.2; PlanktonField.PerBand is O(cells/512))
             if (plankton != null) PlantBands = plankton.PerBand();
@@ -2361,7 +2361,7 @@ namespace ProceduralWorld.Life
                 Debug.Log($"[VIRUS] virulenceA {virulenceA:F3} | avgLoad {avgAvLoad:F2} (over {avLoadCells} cells w/ hosts) | lysis {lysisDiedSince}/8s ({lysisPerSec:F2}/s) total {lysisDiedTotal} | dom guild {domName} D{(nichePop != null ? nichePop[0] : 0)} R{(nichePop != null ? nichePop[1] : 0)} S{(nichePop != null ? nichePop[2] : 0)}");
                 lysisDiedSince = 0;   // reset per-window counter after emit
             }
-            var pc = PlantCensus();
+            var pc = _analytics.PlantCensus();
             if (pc.Count > 0) { var psb = new System.Text.StringBuilder("[PLANT] "); for (int i = 0; i < pc.Count && i < 5; i++) psb.Append($"{pc[i].name} {(pc[i].frac * 100f):F0}%  "); psb.Append($"| light {plankton.AverageLight():F2} tough {plankton.AverageTough():F2} toxic {plankton.AverageToxic():F2} chemo {plankton.AverageChemo():F2} hetero {plankton.AverageHetero():F2}"); Debug.Log(psb.ToString()); }
             Debug.Log($"[METRICS] born {bornTotal} died {diedTotal} (starve {starvedTotal} pred {predDiedTotal} press {crushDiedTotal} age {ageDiedTotal} lysis {lysisDiedTotal}) | lifespan {AvgLifespan:F1}s | mouth {AvgMouth:F2} bulk {AvgBulk:F2}");
             Debug.Log($"[VENT] flux {ventEnergy:F1} matShare {(1f-ventDirectShare):F2} matYield {ventMatYield:F3} | matBiomass {(ventMat!=null?ventMat.AvgBiomass():0f):F2} | bacteria {srcSum[(int)Src.Bacteria]:F1} chemoSym {srcSum[(int)Src.Chemo]:F1}");
@@ -2539,57 +2539,6 @@ namespace ProceduralWorld.Life
         public static readonly string[] DeathCauseNames = { "starve", "hunted", "pressure", "old age", "lysis" };
         public float AvgMouth { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].mouth; return m / pop.Count; } }
         public float AvgBulk { get { if (pop.Count == 0) return 0f; float m = 0f; for (int i = 0; i < pop.Count; i++) m += pop[i].bulk; return m / pop.Count; } }
-
-        // The plant radiation: sparse-sample the strain grid and group by Linnaean name (cheap; called on the HUD timer).
-        public System.Collections.Generic.List<PlantSpecies> PlantCensus()
-        {
-            var map = new System.Collections.Generic.Dictionary<string, PlantSpecies>();
-            if (plankton == null) return new System.Collections.Generic.List<PlantSpecies>();
-            int bands = plankton.Bands;
-            // Per-genus dominant-band tracking: biomass summed per band, and the richest cell seen in each band.
-            var bandBio  = new System.Collections.Generic.Dictionary<string, float[]>();   // name -> biomass per band
-            var bandCell = new System.Collections.Generic.Dictionary<string, int[]>();      // name -> richest cell index per band
-            var bandBest = new System.Collections.Generic.Dictionary<string, float[]>();    // name -> richest cell biomass per band
-            int cells = plankton.Cells, step = Mathf.Max(1, cells / 512), total = 0;
-            for (int ci = 0; ci < cells; ci += step)
-            {
-                if (!plankton.IsOcean(ci)) continue;   // only count sea cells -> census %s are meaningful + warp lands in water
-                Vector2 cc = plankton.CellCenter(ci);   // round-trips to ci; lets us read biomass per (ci, band) via the public API
-                for (int band = 0; band < bands; band++)
-                {
-                    var e = plankton.StrainEffCopy(ci, band);
-                    string nm = Narrative.NamePlant(e);
-                    if (!map.TryGetValue(nm, out var ps))
-                    {
-                        ps = new PlantSpecies { name = nm, avgEff = new float[e.Length], cell = ci, band = band };
-                        map[nm] = ps;
-                        bandBio[nm]  = new float[bands];
-                        bandCell[nm] = new int[bands];
-                        bandBest[nm] = new float[bands];
-                    }
-                    ps.count++;
-                    for (int k = 0; k < e.Length; k++) ps.avgEff[k] += e[k];
-                    float bm = plankton.DensityAt(cc.x, cc.y, band);   // standing biomass of this strain at (ci, band)
-                    var bb = bandBio[nm]; bb[band] += bm;
-                    var bcBest = bandBest[nm];
-                    if (bm > bcBest[band]) { bcBest[band] = bm; bandCell[nm][band] = ci; }
-                    total++;
-                }
-            }
-            var list = new System.Collections.Generic.List<PlantSpecies>(map.Values);
-            foreach (var ps in list)
-            {
-                float c = Mathf.Max(1, ps.count); for (int k = 0; k < ps.avgEff.Length; k++) ps.avgEff[k] /= c;
-                ps.frac = total > 0 ? (float)ps.count / total : 0f;
-                // Dominant depth: the ARGMAX-biomass band for this genus (not the first band encountered).
-                var bb = bandBio[ps.name]; int dom = 0; float domV = bb[0];
-                for (int band = 1; band < bands; band++) if (bb[band] > domV) { domV = bb[band]; dom = band; }
-                ps.band = dom;
-                ps.cell = bandCell[ps.name][dom];   // warp to the richest cell at the dominant band (stays in-water + on-theme)
-            }
-            list.Sort((a, b2) => b2.frac.CompareTo(a.frac));
-            return list;
-        }
 
         public bool WarpToPlant(string name)                         => _warper.WarpToPlant(name);
         public float[] AvgEffAll() => AvgEff(pop);
