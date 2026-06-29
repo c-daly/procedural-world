@@ -119,5 +119,57 @@ namespace ProceduralWorld.Life
         }
         public float AvgLifespan => _lifeCount > 0 ? (float)(_lifeSum / _lifeCount) : 0f;
         public IReadOnlyList<int[]> LifeHistogram => _lifeHist;
+
+        // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance. Moved out
+        // of OceanColony 2026-06-29 (SP2.4); reads Ents + taxonomy through the read-only seam (_view). Pure
+        // read: no RNG, no Ent mutation, accumulation order/field order/sort preserved -> byte-identical [LIFE]
+        // census. Species identity = the emergent species clade (plan); genus + epithet + establishment latch
+        // come from the taxonomy ladder (via the seam).
+        public List<Species> Census()
+        {
+            var map = new Dictionary<string, Species>();
+            for (int i = 0; i < _view.EntCount; i++)
+            {
+                var v = _view.ViewAt(i);
+                // Resolve emergent genus name from the taxonomy; fall back to the Narrative.Name genus token for
+                // creatures whose genus is not yet assigned (very early / -1 plan).
+                string genus = _view.GenusOf(v.Plan);
+                if (genus == null)
+                {
+                    string twoArg = Narrative.Name(v.EffArray, v.Carnivory);
+                    int sp2 = twoArg.IndexOf(' ');
+                    genus = sp2 > 0 ? twoArg.Substring(0, sp2) : twoArg;
+                }
+                // Species key = genus × species clade id (plan code).
+                string key = genus + "\x00" + v.Plan;
+                if (!map.TryGetValue(key, out var s))
+                {
+                    s = new Species {
+                        genus       = genus,
+                        species     = _view.SpeciesEpithetOf(v.Plan),
+                        established = _view.EstablishedOf(v.Plan),   // R1 one-way latch
+                        vent = v.Vent, desc = Narrative.Describe(v.EffArray, v.Vent), avgEff = new float[TraitSchema.F_Count],
+                        plan = v.Plan   // species clade id — unbounded index
+                    };
+                    map[key] = s;
+                }
+                s.count++;
+                s.avgMass += v.Mass; s.avgEnergy += v.Energy; s.avgDensity += v.Density; s.avgSpeed += v.Speed; s.avgGen += v.Gen; s.avgCarn += v.Carnivory;
+                s.avgFineness += v.Fineness; s.avgPropArea += v.PropArea; s.avgAsymmetry += v.Asymmetry; s.avgSwimProxy += v.SwimProxy;
+                s.avgMouth += v.Mouth; s.avgBulk += v.Bulk; s.avgArea += v.Area; s.avgParts += v.Parts; s.avgAge += Time.time - v.BornTime;
+                for (int k = 0; k < TraitSchema.F_Count; k++) s.avgEff[k] += v.Eff[k];
+            }
+            var list = new List<Species>(map.Values);
+            foreach (var s in list)
+            {
+                float n = Mathf.Max(1, s.count);
+                s.avgMass /= n; s.avgEnergy /= n; s.avgDensity /= n; s.avgSpeed /= n; s.avgGen /= n; s.avgCarn /= n;
+                s.avgFineness /= n; s.avgPropArea /= n; s.avgAsymmetry /= n; s.avgSwimProxy /= n;
+                s.avgMouth /= n; s.avgBulk /= n; s.avgArea /= n; s.avgParts /= n; s.avgAge /= n;
+                for (int k = 0; k < TraitSchema.F_Count; k++) s.avgEff[k] /= n;
+            }
+            list.Sort((a, b) => b.count - a.count);
+            return list;
+        }
     }
 }

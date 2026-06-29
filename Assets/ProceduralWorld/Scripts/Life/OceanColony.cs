@@ -1877,7 +1877,7 @@ namespace ProceduralWorld.Life
             _lastLysisSnap     = lysisDiedTotal;
 
             // cache Census and PlantCensus (screen reads, never re-runs during the frame)
-            CensusCached      = Census();
+            CensusCached      = _analytics.Census();
             PlantCensusCached = PlantCensus();
 
             // PLANTS analytics: sparse per-band aggregates (Task 5.2; PlanktonField.PerBand is O(cells/512))
@@ -2409,7 +2409,7 @@ namespace ProceduralWorld.Life
                 // FIX 8: the O(N)+dict Census() run is gated on AnalyticsWanted -> zero cost when the screen is closed.
                 if (AnalyticsWanted)
                 {
-                    int censusCt = Census().Count;
+                    int censusCt = _analytics.Census().Count;
                     Debug.Log($"[SPECIES] census {censusCt} | species {established} (+{incipient} incipient, slots {planOcc}) | fidelity {inheritPct:F0}% buds {buds} extinct {extinct}");
                 }
                 else
@@ -2594,56 +2594,6 @@ namespace ProceduralWorld.Life
         public bool WarpToPlant(string name)                         => _warper.WarpToPlant(name);
         public float[] AvgEffAll() => AvgEff(pop);
         public float AvgInvest { get { if (pop.Count == 0) return 0f; float s = 0f; foreach (var c in pop) s += InvestSum(c.eff); return s / pop.Count; } }
-
-        // A live census grouped by Linnaean name -- the radiation as it stands, sorted by abundance.
-        public List<Species> Census()
-        {
-            // Species identity = the emergent species clade (e.plan). Genus + species epithet + establishment latch
-            // all come from the taxonomy ladder.
-            var map = new Dictionary<string, Species>();
-            for (int i = 0; i < pop.Count; i++)
-            {
-                var c = pop[i];
-                // Resolve emergent genus name from the taxonomy; fall back to the Narrative.Name genus token for
-                // creatures whose genus is not yet assigned (very early / -1 plan).
-                string genus = _taxonomy.GenusOf(c.plan);
-                if (genus == null)
-                {
-                    string twoArg = Narrative.Name(c.eff, c.carnivory);
-                    int sp2 = twoArg.IndexOf(' ');
-                    genus = sp2 > 0 ? twoArg.Substring(0, sp2) : twoArg;
-                }
-                // Species key = genus × species clade id (plan code).
-                string key = genus + "\x00" + c.plan;
-                if (!map.TryGetValue(key, out var s))
-                {
-                    s = new Species {
-                        genus       = genus,
-                        species     = _taxonomy.SpeciesEpithetOf(c.plan),
-                        established = _taxonomy.EstablishedOf(c.plan),   // R1 one-way latch
-                        vent = c.vent, desc = Narrative.Describe(c.eff, c.vent), avgEff = new float[F_Count],
-                        plan = c.plan   // species clade id — unbounded index
-                    };
-                    map[key] = s;
-                }
-                s.count++;
-                s.avgMass += c.mass; s.avgEnergy += c.energy; s.avgDensity += c.density; s.avgSpeed += c.speed; s.avgGen += c.gen; s.avgCarn += c.carnivory;
-                s.avgFineness += c.fineness; s.avgPropArea += c.propArea; s.avgAsymmetry += c.asymmetry; s.avgSwimProxy += c.swimProxy;
-                s.avgMouth += c.mouth; s.avgBulk += c.bulk; s.avgArea += c.area; s.avgParts += c.parts; s.avgAge += Time.time - c.bornTime;
-                for (int k = 0; k < F_Count; k++) s.avgEff[k] += c.eff[k];
-            }
-            var list = new List<Species>(map.Values);
-            foreach (var s in list)
-            {
-                float n = Mathf.Max(1, s.count);
-                s.avgMass /= n; s.avgEnergy /= n; s.avgDensity /= n; s.avgSpeed /= n; s.avgGen /= n; s.avgCarn /= n;
-                s.avgFineness /= n; s.avgPropArea /= n; s.avgAsymmetry /= n; s.avgSwimProxy /= n;
-                s.avgMouth /= n; s.avgBulk /= n; s.avgArea /= n; s.avgParts /= n; s.avgAge /= n;
-                for (int k = 0; k < F_Count; k++) s.avgEff[k] /= n;
-            }
-            list.Sort((a, b) => b.count - a.count);
-            return list;
-        }
 
         public bool WarpToGenus(string genus)                        => _warper.WarpToGenus(genus);
 
