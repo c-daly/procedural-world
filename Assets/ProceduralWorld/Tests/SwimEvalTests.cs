@@ -165,6 +165,129 @@ namespace ProceduralWorld.Life.Tests
             Assert.That(kx10, Is.GreaterThan(kx2), "transverse k grows toward 1 as the body slims");
         }
 
+        // =====================================================================================
+        // TASK 2 -- the EBT trailing-edge force law (thrust + wake cost), no coherence penalty
+        // =====================================================================================
+
+        // Cycle-accurate mean of a per-step quantity over an integer number of gait cycles. Over whole
+        // cycles the discrete mean of cos^2 / sin^2 is EXACTLY 0.5 and <cos*sin> is EXACTLY 0, so these
+        // means equal the analytic cycle averages to floating-point precision.
+        const int SamplesPerCycle = 720, Cycles = 8;
+
+        [Test]
+        public void Traveling_wave_thrust_matches_Lighthill_quarter_mt_a2_k2_c2_minus_U2()
+        {
+            float a = 0.04f, lambda = 0.6f, freq = 2f, mt = 2.0f;
+            float k = 2f * Mathf.PI / lambda;
+            float omega = 2f * Mathf.PI * freq;
+            float c = omega / k;
+
+            // several U < c, plus the feathering limit U -> c where thrust must vanish.
+            float[] ratios = { 0f, 0.3f, 0.6f, 0.85f, 1.0f };
+            foreach (float r in ratios)
+            {
+                float U = r * c;
+                int S = SamplesPerCycle * Cycles;
+                double dt = (2.0 * Mathf.PI / omega) / SamplesPerCycle;
+                double sum = 0.0;
+                for (int n = 0; n < S; n++)
+                {
+                    double phi = -omega * (n * dt);                  // kx - wt at the tail (x = 0)
+                    float Vt = (float)(-a * omega * System.Math.Cos(phi));   // dh/dt
+                    float s = (float)(a * k * System.Math.Cos(phi));         // dh/dx
+                    sum += SwimEval.ReactiveThrust(mt, Vt, U, s);
+                }
+                float mean = (float)(sum / S);
+                float expected = 0.25f * mt * a * a * k * k * (c * c - U * U);
+
+                if (r >= 1.0f)
+                    Assert.That(Mathf.Abs(mean), Is.LessThan(1e-4f), "U -> c: thrust feathers to zero");
+                else
+                {
+                    Assert.That(expected, Is.GreaterThan(0f));
+                    Assert.That(mean, Is.EqualTo(expected).Within(0.05f * expected),
+                        $"U/c={r}: mean thrust must match 1/4 m_t a^2 k^2 (c^2-U^2)");
+                }
+            }
+        }
+
+        [Test]
+        public void Flux_form_equals_reduced_Lighthill_form()
+        {
+            // The raw shed-momentum flux m_t(V_t W_t - 1/2 W_t^2) must equal 1/2 m_t (V_t^2 - U^2 s^2).
+            (float mt, float Vt, float U, float s)[] cases =
+            {
+                (2f, 0.3f, 0.5f, 0.2f), (1.3f, -0.4f, 0.9f, -0.15f), (3f, 0.05f, 0.0f, 0.4f),
+            };
+            foreach (var (mt, Vt, U, s) in cases)
+                Assert.That(SwimEval.ReactiveThrustFlux(mt, Vt, U, s),
+                    Is.EqualTo(SwimEval.ReactiveThrust(mt, Vt, U, s)).Within(1e-5f));
+        }
+
+        [Test]
+        public void Rigid_tail_produces_no_positive_thrust_L1()
+        {
+            // No lateral velocity AND straight tail (V_t = 0, s = 0) -> zero thrust.
+            Assert.That(SwimEval.ReactiveThrust(2f, 0f, 0.8f, 0f), Is.EqualTo(0f).Within(1e-6f));
+            // A steadily yawed but non-undulating tail (V_t = 0, s != 0) makes only induced DRAG (<= 0),
+            // never positive thrust -- no undulation, no propulsion.
+            float drag = SwimEval.ReactiveThrust(2f, 0f, 0.8f, 0.3f);
+            Assert.That(drag, Is.LessThan(0f));
+            Assert.That(drag, Is.EqualTo(-0.5f * 2f * 0.8f * 0.8f * 0.3f * 0.3f).Within(1e-6f));
+        }
+
+        [Test]
+        public void Standing_wave_nets_zero_thrust_but_keeps_wake_cost_L2()
+        {
+            // Standing/incoherent gait: lateral velocity and slope are 90 deg out of phase
+            // (V_t = Av cos, s = As sin), so <V_t * s> = 0 -- there is no traveling-wave coherence.
+            float mt = 2f, Av = 0.3f, As = 0.2f;
+            float omega = 2f * Mathf.PI * 1.5f;
+            float Ustar = Av / As;             // operating speed where <V_t^2> = U^2 <s^2> -> net thrust 0
+            int S = SamplesPerCycle * Cycles;
+            double dt = (2.0 * Mathf.PI / omega) / SamplesPerCycle;
+
+            double sumT = 0, sumWake = 0, sumWakeCoherent = 0;
+            for (int n = 0; n < S; n++)
+            {
+                double ph = omega * (n * dt);
+                float Vt = (float)(Av * System.Math.Cos(ph));
+                float s = (float)(As * System.Math.Sin(ph));            // standing: 90 deg out of phase
+                sumT += SwimEval.ReactiveThrust(mt, Vt, Ustar, s);
+                sumWake += SwimEval.WakePower(mt, Ustar, SwimEval.Crossflow(Vt, Ustar, s));
+
+                // a COHERENT traveling wave of the same amplitudes (V_t, s in phase, propulsive sign)
+                // is feathered (W_t = 0) at this same speed -> essentially no wake cost.
+                float VtC = (float)(-Av * System.Math.Cos(ph));
+                float sC = (float)(As * System.Math.Cos(ph));
+                sumWakeCoherent += SwimEval.WakePower(mt, Ustar, SwimEval.Crossflow(VtC, Ustar, sC));
+            }
+            float meanT = (float)(sumT / S);
+            float meanWake = (float)(sumWake / S);
+            float meanWakeCoherent = (float)(sumWakeCoherent / S);
+
+            Assert.That(Mathf.Abs(meanT), Is.LessThan(1e-3f), "standing wave nets ~0 thrust at its operating speed (EMERGES)");
+            Assert.That(meanWake, Is.GreaterThan(0.01f), "yet it keeps dumping KE into the wake -> COT -> infinity");
+            Assert.That(meanWakeCoherent, Is.LessThan(0.05f * meanWake), "the coherent wave feathers (tiny wake) at the same point");
+        }
+
+        [Test]
+        public void Energy_closes_exactly_P_in_equals_thrust_work_plus_wake()
+        {
+            // Instantaneous, exact: P_in = T_react*U + P_wake for arbitrary kinematics.
+            (float mt, float Vt, float U, float s)[] cases =
+            {
+                (2f, 0.3f, 0.5f, 0.2f), (1.7f, -0.25f, 1.1f, 0.33f), (0.8f, 0.6f, 0.2f, -0.5f),
+            };
+            foreach (var (mt, Vt, U, s) in cases)
+            {
+                float Wt = SwimEval.Crossflow(Vt, U, s);
+                float lhs = SwimEval.InputPower(mt, U, Vt, Wt);
+                float rhs = SwimEval.ReactiveThrust(mt, Vt, U, s) * U + SwimEval.WakePower(mt, U, Wt);
+                Assert.That(lhs, Is.EqualTo(rhs).Within(1e-5f), "P_in = T_react*U + P_wake (term-by-term)");
+            }
+        }
+
         // ---------- comparers ----------
         static System.Collections.Generic.IEqualityComparer<Vector3> Vec() => new VecCmp();
         sealed class VecCmp : System.Collections.Generic.IEqualityComparer<Vector3>

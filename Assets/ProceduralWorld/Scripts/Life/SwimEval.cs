@@ -235,6 +235,65 @@ namespace ProceduralWorld.Life
         }
 
         // -----------------------------------------------------------------------------------------
+        // EBT FORCE LAW (Task 2) -- Lighthill elongated-body theory, trailing-edge boundary term.
+        // -----------------------------------------------------------------------------------------
+        //
+        // All thrust is a SINGLE boundary term: the lateral fluid-momentum flux shed at the trailing
+        // edge. It is NOT a body-interior volume integral (which would telescope to ~0 for a steady
+        // traveling wave). At the tail, with forward speed U along the heading, lateral tail velocity
+        // V_t (= dh/dt), and tail-backbone slope s (= dh/dx), the crossflow shed into the wake is
+        //
+        //     W_t = V_t + U * s            (= dh/dt + U dh/dx)
+        //
+        // and the standard EBT bookkeeping (Lighthill 1960/1971) gives, per unit trailing length m_t:
+        //
+        //     T_react = m_t * ( V_t*W_t - 0.5*W_t^2 )          (reactive thrust)
+        //     P_in    = m_t * U * ( V_t*W_t )                   (rate body works on the fluid)
+        //     P_wake  = 0.5 * m_t * U * W_t^2                   (irrecoverable shed wake KE)
+        //
+        // The thrust term ALGEBRAICALLY reduces (substitute W_t = V_t + U s, expand) to the classic
+        // Lighthill form, which is what ReactiveThrust evaluates:
+        //
+        //     T_react = 0.5 * m_t * ( V_t^2 - U^2 * s^2 )
+        //
+        // Consequences that EMERGE (no penalty terms anywhere):
+        //   * Traveling wave h = a sin(kx - wt): <T_react> = 1/4 m_t a^2 k^2 (c^2 - U^2) > 0 for U<c,
+        //     -> 0 as U->c (the famous EBT result; verified in the litmus).
+        //   * No lateral motion (V_t=0) on a straight tail (s=0) -> T_react = 0 (rigid body, L1).
+        //   * A standing/incoherent gait nets ~0 thrust at its operating speed (V_t^2 = U^2 s^2) yet
+        //     still sheds wake KE (W_t != 0) -> cost-of-transport -> infinity (L2). A tail-wag IS
+        //     propulsive (sculling); coherence shows up as EFFICIENCY (lower wake for equal thrust),
+        //     not as a thrust penalty.
+        //   * Energy closes EXACTLY, instantaneously: P_in == T_react*U + P_wake.
+
+        /// Crossflow shed at the trailing edge: W_t = V_t + U*s = dh/dt + U dh/dx.
+        public static float Crossflow(float Vt, float U, float s) => Vt + U * s;
+
+        /// Reactive (thrust) boundary term, Lighthill reduced form: T_react = 0.5 m_t (V_t^2 - U^2 s^2).
+        /// (Identically equal to the raw flux form m_t (V_t*W_t - 0.5 W_t^2); see ReactiveThrustFlux.)
+        public static float ReactiveThrust(float mt, float Vt, float U, float s)
+            => 0.5f * mt * (Vt * Vt - U * U * s * s);
+
+        /// The same reactive thrust written as the raw shed-momentum flux m_t (V_t*W_t - 0.5 W_t^2).
+        /// Provided so a test can confirm the two forms agree (the algebraic reduction holds numerically).
+        public static float ReactiveThrustFlux(float mt, float Vt, float U, float s)
+        {
+            float Wt = Crossflow(Vt, U, s);
+            return mt * (Vt * Wt - 0.5f * Wt * Wt);
+        }
+
+        /// Irrecoverable wake kinetic energy shed per unit time: P_wake = 0.5 m_t U W_t^2 (>= 0 for U>=0).
+        public static float WakePower(float mt, float U, float Wt) => 0.5f * mt * U * Wt * Wt;
+
+        /// Rate the body does work on the fluid: P_in = m_t U V_t W_t. Closes energy: P_in = T_react U + P_wake.
+        public static float InputPower(float mt, float U, float Vt, float Wt) => mt * U * Vt * Wt;
+
+        /// Transverse (lateral) added mass PER UNIT LENGTH at the tail: m_t = m_a_lateral / (2c).
+        /// The lateral crossflow acts along the tail's local x (width); 2c is the tail length (local +z).
+        internal static float TailMassPerLength(in Segment tail)
+            => tail.maX / Mathf.Max(2f * tail.c, 1e-4f);
+
+        // -----------------------------------------------------------------------------------------
         // TEST SEAMS (Task 1) -- pure, allocation-light entry points for the EditMode litmus.
         // -----------------------------------------------------------------------------------------
 
