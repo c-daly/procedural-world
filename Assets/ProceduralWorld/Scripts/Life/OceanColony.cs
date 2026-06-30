@@ -438,6 +438,7 @@ namespace ProceduralWorld.Life
         {
             e.id          = id;
             e.pos         = at;
+            e.posLoco     = at;   // realized-displacement reference seeded to spawn (first-tick dist ~0); written each tick in PASS-2, read only on LocoCostGain>0
             e.energy      = energy;
             e.genome      = g;
             e.vent        = vent;
@@ -963,7 +964,6 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (cK > 1 && (c.id % cK) != cPhase) continue;   // amortize: not this creature's tick -> it does nothing (NOT removed)
-                Vector3 posPreMove = c.pos;   // realized-displacement source for the physical loco debit; read ONLY on LocoCostGain>0 (byte-neutral capture)
                 if (!_avatars.Has(c.id)) Move(c, cDt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
@@ -1111,12 +1111,12 @@ namespace ProceduralWorld.Life
                     int serial = _taxonomy.SerialOf(c.plan);
                     if (serial >= 0 && _swimCache.TryGetPerf(serial, out var perf))
                     {
-                        float dist = (c.pos - posPreMove).magnitude;
-                        // AVATAR GAP (doc-only; real fix belongs to the LocoCostGain ramp phase): for avatar (near-field)
-                        // creatures Move(c,cDt) is skipped above (if !_avatars.Has) and their physics runs in Update/Sync
-                        // AFTER this FixedUpdate loop, so c.pos == posPreMove here and dist ≈ 0.  Near-field bodies are
-                        // the most physically real movers but will be under-charged until the avatar path gets its own
-                        // realized-Δpos source before LocoCostGain is raised above 0.
+                        // REALIZED displacement since last tick (post-Move for far bodies; latest ColonyAvatars.Sync
+                        // write for avatars, fixing the old posPreMove dist≈0). c.posLoco is advanced AFTER the burn
+                        // block below, so this reads last tick's end-pos. TUNING CAVEAT: this |Δpos| includes PASSIVE
+                        // drift/current, not only active swimming -- charging passive transport as locomotion work is a
+                        // tuning consideration to refine during the live LocoCostGain ramp (NOT changed now; just flagged).
+                        float dist = (c.pos - c.posLoco).magnitude;
                         float work = perf.costOfTransport * MBodyEval(c) * dist;   // SI mechanical work [J] (abstract density cancels)
                         dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
                         if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
@@ -1129,6 +1129,11 @@ namespace ProceduralWorld.Life
                     // HARD BRANCH gain 0 (= live, swimCostK=0.3): the EXACT current burn float ops, byte-for-byte.
                     burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * cDt;
                 }
+                // Advance the realized-displacement reference to THIS tick's final pos (cheap Vector3 copy; runs every
+                // tick for every processed creature, AFTER the gain>0 branch read it above). Written by everyone but
+                // READ only on LocoCostGain>0 -> byte-identical at the gain-0 default. Decoupled from the swim-cache
+                // hit so dist is always exactly one tick of movement (no spawn-to-first-hit jump when gain is raised).
+                c.posLoco = c.pos;
                 c.burnThisTick = burn;
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;

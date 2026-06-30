@@ -10,6 +10,13 @@ namespace ProceduralWorld.Life
         public int id; public Vector3 pos; public float speed; public float energy; public float mass;
         public BodyGenome genome; public bool vent; public int ventIdx; public float prox; public int parts; public float[] eff; public int gen; public float area; public float carnivory; public float integrity; public float density; public float mouth; public float bulk; public float bornTime;
         public float intakeThisTick, burnThisTick;   // per-tick scratch for [CAP] log (overwritten each tick; no reset needed on reuse)
+        // Realized-displacement reference for the physical loco-cost (energy-anchor Phase 0). Holds the creature's
+        // pos as of the END of the previous tick's PASS-2, so the FarTick debit can charge |Δpos| of ACTUAL movement:
+        // for far bodies this is post-Move; for AVATAR bodies (Move skipped, physics writes pos in ColonyAvatars.Sync
+        // AFTER FixedUpdate) it's the latest Sync write -- which the old posPreMove capture missed, giving dist≈0.
+        // Seeded to the spawn pos in ResetEnt (first-tick dist ~0); written EVERY tick; READ only on LocoCostGain>0.
+        // Plain per-Ent scratch: no RNG, not serialized, not in any census/checksum -> deterministic + byte-neutral at gain 0.
+        public Vector3 posLoco;
         // OBSERVATION-ONLY (byte-neutral): per-source intake this tick, indexed by Src. Allocated lazily in
         // ResetEnt and zeroed each tick alongside intakeThisTick. ~SrcCount*4B/Ent; never read by selection.
         public float[] inSrc;
