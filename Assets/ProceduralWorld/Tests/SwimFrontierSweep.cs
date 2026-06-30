@@ -119,10 +119,10 @@ namespace ProceduralWorld.Life.Tests
 
         struct Row { public string plan; public float freq, amp, wave, cruise, cot, gamma; }
 
-        // NOTE: runs with the normal EditMode suite (was [Explicit]; un-gated so a plain Run All executes it).
-        // It is a fast (~960 pure-function evals, sub-second), side-effect-only sweep: it writes
-        // swim_frontier.csv + logs the frontier summary and asserts only that the sweep produced data.
-        [Test]
+        // [Explicit] one-off measurement instrument: runs ONLY when selected directly, NOT in a Run All
+        // (its job — producing swim_frontier.csv + the frontier summary — is on-demand; keeping it out of
+        // the regression suite also avoids a CSV sharing-violation failure when the file is open elsewhere).
+        [Test, Explicit("Frontier sweep over body-plans x gait; writes swim_frontier.csv + logs the efficient frontier. Run on demand.")]
         public void Sweep_emit_csv_and_frontier_summary()
         {
             var rows = new List<Row>(Plans.Length * Freqs.Length * Amps.Length * Waves.Length);
@@ -181,7 +181,8 @@ namespace ProceduralWorld.Life.Tests
                   .Append(F(r.cruise)).Append(',').Append(F(r.cot)).Append(',').Append(F(r.gamma)).Append('\n');
             }
             string path = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "swim_frontier.csv"));
-            File.WriteAllText(path, sb.ToString());
+            try { File.WriteAllText(path, sb.ToString()); }
+            catch (System.IO.IOException e) { Debug.LogWarning($"[SwimFrontierSweep] could not write {path} ({e.Message}); the frontier summary is still logged below."); }
             return path;
         }
 
