@@ -10,7 +10,7 @@ namespace ProceduralWorld.Life
     // core concern that belongs behind the future authoritative data-assembly/server seam.
     //
     //   * Mass:   kg = KgPerSimMass * sim_mass        (the abstract density gene vs ρ_water mismatch)
-    //   * Energy: J  = JoulesPerSimEnergy * sim_energy = N * sim_energy
+    //   * Energy: J  = JoulesPerSimEnergy(metabolicRate) * sim_energy = N * sim_energy
     //
     // DERIVATION of N (recorded once, with its arithmetic; see design §2). The burn law is the single
     // deterministic metabolic SINK every creature pays every tick, with clean W/kg-shaped dimensions
@@ -33,6 +33,8 @@ namespace ProceduralWorld.Life
         public const float KgPerSimMass = RhoWater / RhoNeutral;          // = 250 kg per sim-mass unit
         public const float BasalWPerKg  = 0.30f;   // DERIVED ANCHOR: small marine ectotherm standard metabolic rate
                                                    // (~0.76 W/kg routine; basal ~2.5x lower; band 0.1-1.0). FROZEN; do NOT tune.
-        public const float JoulesPerSimEnergy = 1000f * BasalWPerKg;      // N = B_spec/sigma = 1000*B_spec = 300 J/sim-energy
+        // N [J per sim-energy] = (kg/sim-mass) / (sim-energy·kg⁻¹·s⁻¹ basal) · (W/kg) — auto-syncs with metabolicRate;
+        // = 300 at metabolicRate=0.25.  DERIVED, never tuned to a target.
+        public static float JoulesPerSimEnergy(float metabolicRate) => KgPerSimMass / metabolicRate * BasalWPerKg;
     }
 }

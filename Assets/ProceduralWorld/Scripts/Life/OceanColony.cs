@@ -100,7 +100,7 @@ namespace ProceduralWorld.Life
 
         [Header("Energy anchor — physical locomotion cost (Phase 0; default 0 = byte-identical live dragTax)")]
         // LocoCostGain blends the proxy dragTax burn toward the PHYSICAL locomotion debit
-        // ΔE_loco = COT_eval·mBodyEval·|Δpos| / N (SI Joules via SwimEval, /N to sim-energy; SimUnits.JoulesPerSimEnergy).
+        // ΔE_loco = COT_eval·mBodyEval·|Δpos| / N (SI Joules via SwimEval, /N to sim-energy; SimUnits.JoulesPerSimEnergy(metabolicRate)).
         // HARD BRANCH: 0f -> the EXACT current dragTax float ops run (a non-swimmer's ΔE_loco is Inf, and
         // Lerp(x,Inf,0)=NaN, so the new term is NEVER computed/Lerped on the gain-0 path). >0 -> Lerp toward it.
         // FROZEN N is never tuned -- all locomotion balance is routed through THIS gain ramp.
@@ -1112,8 +1112,13 @@ namespace ProceduralWorld.Life
                     if (serial >= 0 && _swimCache.TryGetPerf(serial, out var perf))
                     {
                         float dist = (c.pos - posPreMove).magnitude;
+                        // AVATAR GAP (doc-only; real fix belongs to the LocoCostGain ramp phase): for avatar (near-field)
+                        // creatures Move(c,cDt) is skipped above (if !_avatars.Has) and their physics runs in Update/Sync
+                        // AFTER this FixedUpdate loop, so c.pos == posPreMove here and dist ≈ 0.  Near-field bodies are
+                        // the most physically real movers but will be under-charged until the avatar path gets its own
+                        // realized-Δpos source before LocoCostGain is raised above 0.
                         float work = perf.costOfTransport * MBodyEval(c) * dist;   // SI mechanical work [J] (abstract density cancels)
-                        dELoco = work / SimUnits.JoulesPerSimEnergy;               // -> sim-energy
+                        dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
                         if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
                     }
                     float burnLoco = burnBase + dELoco * SessileGate(c);
@@ -1884,7 +1889,7 @@ namespace ProceduralWorld.Life
                         if (serial < 0 || !_swimCache.TryGetPerf(serial, out var perf)) continue;
                         float pMech = perf.costOfTransport * MBodyEval(c) * perf.cruiseSpeed;   // SI Watts (density gene cancels)
                         if (float.IsNaN(pMech) || float.IsInfinity(pMech)) continue;
-                        float locoPerSec = pMech / SimUnits.JoulesPerSimEnergy;                 // sim-energy/s
+                        float locoPerSec = pMech / SimUnits.JoulesPerSimEnergy(metabolicRate);                 // sim-energy/s
                         float basal = metabolicRate * c.mass;                                  // neutral basal sim-energy/s (cDt is the SI-second factor)
                         float ratio = basal > 1e-6f ? locoPerSec / basal : 0f;
                         nLoco++; sP += pMech; sCot += perf.costOfTransport; sCruise += perf.cruiseSpeed; sRatio += ratio;
