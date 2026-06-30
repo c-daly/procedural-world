@@ -306,20 +306,73 @@ namespace ProceduralWorld.Life.Tests
             return g;
         }
 
-        [Test]
-        public void Non_undulating_body_coasts_momentum_conserved_L6()
+        // An all-SPHERE undulator. Every part is a 0.3^3 box -> after the physics clamps a=b=c=0.15 (a sphere),
+        // so each segment's added-mass tensor is ISOTROPIC (maX==maY==maZ, exact for a=b=c) and therefore
+        // rotation-invariant: R*diag(m,m,m)*R^T = m*I. Hence the body's effective mass matrix
+        // M_eff = (M_body + Sum m_a)*I is CONSTANT throughout the episode, which lets the L6 test compare the
+        // integrator's forward-momentum gain against a CLOSED-FORM effective mass derived independently from
+        // the segments -- a check a corrupted M_eff folding cannot satisfy.
+        static BodyGenome SphereUndulator()
         {
-            // Straight axial chain, drag off (Cd=0 inside CoastTest), no undulation: an initial forward
-            // drift along the body axis produces V_t = s = 0 at the tail -> zero force -> exact coast.
-            var g = new BodyGenome { swimFreq = 0f, swimWave = 0f };
-            g.root = Seg(new Vector3(0.4f, 0.3f, 0.6f), 4f, Vector3.zero);
+            var g = new BodyGenome { swimFreq = 1.5f, swimWave = 1.0f };
+            g.root = Seg(new Vector3(0.3f, 0.3f, 0.3f), 4f, Vector3.zero);
+            var s1 = Seg(new Vector3(0.3f, 0.3f, 0.3f), 4f, new Vector3(0f, 0f, 0.4f), jAmp: 40f);
+            var s2 = Seg(new Vector3(0.3f, 0.3f, 0.3f), 4f, new Vector3(0f, 0f, 0.4f), jAmp: 40f);
+            s1.children.Add(s2); g.root.children.Add(s1);
+            return g;
+        }
+
+        [Test]
+        public void Undulating_body_momentum_ledger_closes_through_M_eff_L6()
+        {
+            // ---- SANITY (necessary, NOT sufficient): zero gait + zero drag => no streamwise force => exact
+            // coast. SolveSym3(M_eff, 0) == 0 for ANY M_eff, so this passes even with a CORRUPTED added-mass
+            // tensor -- it can only catch a gross integrator bug that injects momentum out of nothing. The
+            // real M_eff validation is the ledger below.
+            var rigid = new BodyGenome { swimFreq = 0f, swimWave = 0f };
+            rigid.root = Seg(new Vector3(0.4f, 0.3f, 0.6f), 4f, Vector3.zero);
             var c1 = Seg(new Vector3(0.3f, 0.25f, 0.5f), 4f, new Vector3(0f, 0f, 0.5f));
             var c2 = Seg(new Vector3(0.25f, 0.2f, 0.45f), 4f, new Vector3(0f, 0f, 0.5f));
-            c1.children.Add(c2); g.root.children.Add(c1);
+            c1.children.Add(c2); rigid.root.children.Add(c1);
+            Vector3 v0 = new Vector3(0f, 0f, -0.5f);                 // head-ward, along the body axis
+            Vector3 vEnd = SwimEval.CoastTest(rigid, v0, steps: 600); // 5 s
+            Assert.That((vEnd - v0).magnitude, Is.LessThan(1e-4f),
+                "zero-force coast: the integrator must inject no momentum (sanity; holds for ANY M_eff)");
 
-            Vector3 v0 = new Vector3(0f, 0f, -0.5f);             // head-ward, along the body axis
-            Vector3 vEnd = SwimEval.CoastTest(g, v0, steps: 600); // 5 s
-            Assert.That((vEnd - v0).magnitude, Is.LessThan(1e-4f), "forward momentum drift must be ~0 (added-mass integrator is conservative)");
+            // ---- L6 PROPER: an ACTIVELY undulating all-sphere body with Cd=0. The trailing-edge reactive
+            // thrust is the ONLY streamwise force, so each step M_eff*dv = T_react*fHat*Dt. The body's forward
+            // momentum gain (folded through the TRUE M_eff) must equal the thrust impulse it was fed -- i.e.
+            // the forward momentum shed rearward into the wake. This EXERCISES the added-mass folding.
+            var g = SphereUndulator();
+            SwimEval.MomentumLedger(g, steps: 600, out Vector3 vFinal, out Vector3 fHat, out float impulse);
+
+            // Derive the TRUE effective mass INDEPENDENTLY from the reconstructed segments (NOT from the Sim).
+            // Every part is a sphere, so M_eff = (M_body + Sum m_a)*I and the streamwise effective mass is
+            // M_body + Sum maX. The asserts confirm the spheres really are isotropic (so the closed form is valid).
+            var segs = SwimEval.ReconstructForTest(g, out _);
+            float mBody = 0f, mAdded = 0f;
+            foreach (var sp in segs)
+            {
+                Assert.That(sp.a, Is.EqualTo(sp.c).Within(1e-6f), "L6 body must be spheres (a==c) for the closed-form M_eff");
+                Assert.That(sp.maX, Is.EqualTo(sp.maZ).Within(1e-6f), "sphere added mass must be isotropic (maX==maZ)");
+                mBody += sp.mass;
+                mAdded += sp.maX;
+            }
+            float mEff = mBody + mAdded;
+
+            // The body actually sheds momentum (guards against a degenerate 0 == 0 pass -- the exact defect
+            // the old, force-free L6 had).
+            Assert.That(Mathf.Abs(impulse), Is.GreaterThan(1e-3f),
+                "active undulation must produce a nonzero thrust impulse (else the ledger is vacuous)");
+
+            // THE CHECK: forward momentum the body gained, folded through the INDEPENDENT M_eff, must equal the
+            // thrust impulse it was fed. vFinal is produced by the PRODUCTION M_eff folding; mEff here is
+            // recomputed from the segments. A wrong M_eff (dropped/extra/mis-rotated/mis-signed/mis-normalised
+            // added mass) makes vFinal inconsistent with `impulse` and FAILS this assertion -- which the old
+            // force-free L6 could never do.
+            float bodyForwardMomentum = Vector3.Dot(vFinal, fHat) * mEff;
+            Assert.That(bodyForwardMomentum, Is.EqualTo(impulse).Within(1e-3f * Mathf.Abs(impulse) + 1e-6f),
+                "(vFinal . fHat)*M_eff must equal Sum(T_react*Dt): forward momentum conserved against the wake");
         }
 
         [Test]

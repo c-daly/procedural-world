@@ -334,6 +334,7 @@ namespace ProceduralWorld.Life
             float _t;
 
             public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
+            public float ForwardThrustImpulse;                     // SIGNED streamwise thrust impulse Sum(T_react*Dt); for the L6 ledger
 
             public Sim(List<Segment> segs, int tail, float mBody, float swimFreq, Vector3 fThrust, float cd, Vector3 v0)
             {
@@ -384,15 +385,26 @@ namespace ProceduralWorld.Life
 
             public Vector3 ComNow() => ComWorld();
 
+            // Tail TIP world point in the body frame (excludes _xCom): the tail CENTER plus the tail's OWN
+            // flexed +z axis times its half-length c. Unlike _pos[_tail] (the center), the tip MOVES with the
+            // tail's own wag: Pose folds a segment's own joint rotation into _rot[j] but NOT into _pos[j]
+            // (_pos[j] = pPos + pRot*localPos uses only the PARENT chain). Sampling U, V_t AND the slope s all
+            // at this single tip keeps Lighthill's T = 1/4 m_t a^2 k^2 (c^2 - U^2) self-consistent (the EBT
+            // derivation assumes trailing-EDGE/tip evaluation, not segment-center).
+            Vector3 TailTip()
+                => _segs.Count > 0 ? _pos[_tail] + _rot[_tail] * Vector3.forward * _segs[_tail].c : Vector3.zero;
+
             // One fixed semi-implicit step. `measuring` gates impulse/work accumulation.
             public void Step(bool measuring)
             {
                 _t += Dt;
                 for (int i = 0; i < _pos.Length; i++) _prevPos[i] = _pos[i];
+                Vector3 prevTip = TailTip();                             // tail TIP at the PREVIOUS pose (pre-Pose arrays)
                 Pose(_t);
 
-                // --- trailing-edge reactive thrust (the only thrust term) ---
-                Vector3 uTail = _vCom + (_pos[_tail] - _prevPos[_tail]) / Dt;
+                // --- trailing-edge reactive thrust (the only thrust term), sampled at the tail TIP ---
+                Vector3 tipNow = TailTip();                             // tail TIP at the new pose
+                Vector3 uTail = _vCom + (tipNow - prevTip) / Dt;        // tail-TIP world velocity (captures the tail's own wag)
                 float U = Vector3.Dot(uTail, _fThrust);
                 float Vt = Vector3.Dot(uTail, _nThrust);
                 Vector3 tHat = _rot[_tail] * Vector3.forward;            // tail backbone (local +z) in world
@@ -442,6 +454,7 @@ namespace ProceduralWorld.Life
                     ReactiveImpulse += Mathf.Abs(tReact) * Dt;
                     DragImpulse += Mathf.Abs(Vector3.Dot(fDrag, _fThrust)) * Dt;
                     MechWork += (pWake + wDrag) * Dt;
+                    ForwardThrustImpulse += tReact * Dt;                 // SIGNED; forward momentum the thrust feeds the COM (= shed rearward to the wake)
                 }
             }
 
@@ -548,6 +561,34 @@ namespace ProceduralWorld.Life
             var sim = new Sim(segs, tail, mBody, swimFreq: 0f, fThrust: fThrust, cd: 0f, v0: v0);
             sim.Run(steps, measuring: false);
             return sim.Velocity;
+        }
+
+        /// L6 momentum-ledger seam: runs an ACTIVELY UNDULATING body with form-drag disabled (Cd=0) FROM REST
+        /// for `steps` fixed steps, and reports the integrator's streamwise momentum ledger:
+        ///   vFinal               -- COM velocity after the run (started at zero),
+        ///   fHat                 -- the frozen forward heading,
+        ///   forwardThrustImpulse -- Sum(T_react*Dt): the streamwise impulse the trailing-edge thrust fed the COM
+        ///                           (by Newton's third law, the forward momentum shed REARWARD into the wake).
+        /// With Cd=0 the ONLY streamwise force is that reactive thrust, so the integrator obeys, every step,
+        ///   M_eff * dv_com = T_react * fHat * Dt .
+        /// For an ALL-SPHERE body (a=b=c) every segment's added-mass tensor is isotropic AND rotation-invariant,
+        /// so M_eff = (M_body + Sum m_a) * I is CONSTANT and the summed identity collapses to the exact
+        ///   (vFinal . fHat) * (M_body + Sum m_a) == forwardThrustImpulse .
+        /// The L6 test computes (M_body + Sum m_a) INDEPENDENTLY from the reconstructed segments, so a corrupted
+        /// M_eff folding (wrong tensor, lost/extra added mass, wrong sign or normalization) makes vFinal -- and
+        /// thus this identity -- fail. (This validates the FOLDING, unlike a zero-force coast which holds for ANY M_eff.)
+        public static void MomentumLedger(BodyGenome g, int steps, out Vector3 vFinal, out Vector3 fHat, out float forwardThrustImpulse)
+        {
+            var segs = Reconstruct(g, out int tail);
+            Vector3 comRest = CenterOfMass(segs, out float mBody);
+            Vector3 fThrust = Horizontal(comRest - segs[tail].restPos);
+            if (fThrust.sqrMagnitude < 1e-8f) fThrust = Vector3.back;
+            fThrust.Normalize();
+            var sim = new Sim(segs, tail, mBody, g.swimFreq, fThrust, cd: 0f, v0: Vector3.zero);
+            sim.Run(steps, measuring: true);
+            vFinal = sim.Velocity;
+            fHat = fThrust;
+            forwardThrustImpulse = sim.ForwardThrustImpulse;
         }
     }
 }
