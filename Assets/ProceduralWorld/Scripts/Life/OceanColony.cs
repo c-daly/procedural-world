@@ -448,6 +448,11 @@ namespace ProceduralWorld.Life
             e.posLoco     = at;   // realized-displacement reference seeded to spawn (first-tick dist ~0); written each tick in PASS-2, read only on LocoCostGain>0
             e.energy      = energy;
             e.genome      = g;
+            // Cache SwimEval's reconstructed body mass ONCE at birth (BodyMass is a pure function of the life-fixed
+            // genome, draws no RNG). Was reconstructed per-creature per-tick via MBodyEval(c) in the gated loco paths
+            // (gain>0 burn + [LOCO] realized/census) -> ~20k full body rebuilds/s; now a single constant assignment.
+            // Byte-neutral at the golden default (logLoco=false, LocoCostGain=0): the loco paths that read it never run.
+            e.mBodyEval   = SwimEval.BodyMass(g);
             e.vent        = vent;
             e.ventIdx     = -1;
             e.prox        = 0f;
@@ -1130,7 +1135,7 @@ namespace ProceduralWorld.Life
                         // the current still pays for that real relative motion.
                         Vector3 swimDelta = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;
                         float dist = swimDelta.magnitude;
-                        float work = perf.costOfTransport * MBodyEval(c) * dist;   // SI mechanical work [J] (abstract density cancels)
+                        float work = perf.costOfTransport * c.mBodyEval * dist;   // SI mechanical work [J] (abstract density cancels)
                         dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
                         if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
                         // [LOCO] REALIZED-cost census (OBSERVATIONAL; byte-neutral -- writes only instance scratch, never
@@ -1159,7 +1164,7 @@ namespace ProceduralWorld.Life
                         if (serialLog >= 0 && _swimCache.TryGetPerf(serialLog, out var perfLog))
                         {
                             Vector3 swimDeltaLog = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;   // same water-relative delta as the gain>0 path
-                            float workLog = perfLog.costOfTransport * MBodyEval(c) * swimDeltaLog.magnitude;
+                            float workLog = perfLog.costOfTransport * c.mBodyEval * swimDeltaLog.magnitude;
                             float dELocoLog = workLog / SimUnits.JoulesPerSimEnergy(metabolicRate);
                             if (float.IsNaN(dELocoLog) || float.IsInfinity(dELocoLog)) dELocoLog = 0f;
                             float basalPerSecLog = metabolicRate * c.mass;
@@ -1445,12 +1450,8 @@ namespace ProceduralWorld.Life
             return Mathf.Clamp01(1f - sessility);
         }
 
-        // mBodyEval: SwimEval's OWN reconstructed body mass for this creature's genome -- the mass that PAIRS
-        // with the cached species costOfTransport so the abstract density gene CANCELS in the COT·mBodyEval
-        // product (= real SI MechWork Joules). NEVER c.mass: Morpho.mass uses a FIXED density (4), not the gene,
-        // so multiplying it by the gene-inflated COT would NOT cancel. Inert in Phase 0 -- only the gain>0 burn
-        // branch + the [LOCO] log call it. Pure; draws no RNG. (Later phases can cache this at birth.)
-        float MBodyEval(Ent c) => SwimEval.BodyMass(c.genome);
+        // (mBodyEval is now cached per-Ent at birth in ResetEnt -- BodyMass is a pure function of the life-fixed
+        // genome -- so the gated loco paths read c.mBodyEval instead of reconstructing the body per-tick. See Ent.cs.)
 
         // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
@@ -1930,7 +1931,7 @@ namespace ProceduralWorld.Life
                         var c = pop[i];
                         int serial = _taxonomy.SerialOf(c.plan);
                         if (serial < 0 || !_swimCache.TryGetPerf(serial, out var perf)) continue;
-                        float pMech = perf.costOfTransport * MBodyEval(c) * perf.cruiseSpeed;   // SI Watts (density gene cancels)
+                        float pMech = perf.costOfTransport * c.mBodyEval * perf.cruiseSpeed;   // SI Watts (density gene cancels)
                         if (float.IsNaN(pMech) || float.IsInfinity(pMech)) continue;
                         float locoPerSec = pMech / SimUnits.JoulesPerSimEnergy(metabolicRate);                 // sim-energy/s
                         float basal = metabolicRate * c.mass;                                  // neutral basal sim-energy/s (cDt is the SI-second factor)

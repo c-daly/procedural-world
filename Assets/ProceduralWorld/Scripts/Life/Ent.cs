@@ -17,6 +17,13 @@ namespace ProceduralWorld.Life
         // Seeded to the spawn pos in ResetEnt (first-tick dist ~0); written EVERY tick; READ only on LocoCostGain>0.
         // Plain per-Ent scratch: no RNG, not serialized, not in any census/checksum -> deterministic + byte-neutral at gain 0.
         public Vector3 posLoco;
+        // SwimEval's OWN reconstructed body mass for this creature's genome -- the mass that PAIRS with the cached
+        // species costOfTransport so the abstract density gene CANCELS in the COT·mBodyEval product (= real SI
+        // MechWork Joules). NEVER c.mass: Morpho.mass uses a FIXED density (4), not the gene, so multiplying it by
+        // the gene-inflated COT would NOT cancel. BodyMass is a PURE function of the (life-fixed) genome, so this is
+        // computed ONCE in ResetEnt at birth instead of reconstructing the whole body per-creature per-tick in the
+        // gated loco paths. Plain per-Ent scratch: no RNG, not serialized, not in any census/checksum -> byte-neutral.
+        public float mBodyEval;
         // OBSERVATION-ONLY (byte-neutral): per-source intake this tick, indexed by Src. Allocated lazily in
         // ResetEnt and zeroed each tick alongside intakeThisTick. ~SrcCount*4B/Ent; never read by selection.
         public float[] inSrc;
