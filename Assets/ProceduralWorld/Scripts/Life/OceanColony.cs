@@ -157,6 +157,10 @@ namespace ProceduralWorld.Life
         // Lists (clusterArch/clusterName/clusterGenus/clusterEstablished/clusterSerial + genusArch/genusName) and
         // their mint/nearest helpers. e.plan = the SPECIES clade id returned by _taxonomy.Place(...).
         readonly Taxonomy _taxonomy = new Taxonomy(7, "Animalia");   // 7 ranks: species·genus·family·order·class·phylum·kingdom
+        // The eval -> data-tier re-tether: one memoized SwimEval per species (keyed by Clade.Serial), refreshed
+        // at the census cadence. INERT in Phase 0 -- driven below but READ by nothing that affects sim state, and
+        // SwimEval.Evaluate draws no RNG, so the seeded stream + the [LIFE]/[CAP] census stay byte-identical.
+        readonly SpeciesSwimCache _swimCache = new SpeciesSwimCache();
         /// <summary>Live (non-null) genus count; updated in the 8s census window. OBSERVATIONAL.</summary>
         public int SpeciesGenera { get; private set; }
         // P0 plant scaffold: the species-mean-field registry (tens of records, not per-cell). Wired into
@@ -1811,6 +1815,11 @@ namespace ProceduralWorld.Life
                 _taxonomy.BeginCensus();
                 for (int i = 0; i < pop.Count; i++) _taxonomy.Accumulate(pop[i].plan, pop[i].genoVec);
                 _taxonomy.EndCensus(thresholds, speciesMinPop);
+
+                // Re-tether the per-species swim eval to the (now-fresh) centroids. INERT in Phase 0: the cache is
+                // populated but consumed by nothing that affects state; the call is pure (no RNG / no Time.*), so the
+                // census above and the seeded draw order are untouched. Later phases read _swimCache.TryGetPerf(...).
+                _swimCache.Refresh(pop, _taxonomy);
 
                 int established = _taxonomy.EstablishedCount(0);   // headline species count = established (latched) lineages
                 int incipient   = _taxonomy.IncipientSpeciesCount();

@@ -379,6 +379,28 @@ namespace ProceduralWorld.Life
             return sp != null && sp.Established;
         }
 
+        /// <summary>
+        /// READ-ONLY representative seam (for SpeciesSwimCache). The species clade's centroid (the
+        /// genome-fingerprint mean), or null for a vacant/extinct slot. The returned array is the clade's
+        /// OWN buffer — callers MUST treat it as read-only (Cosine/SwimEval only read it). OBSERVATIONAL:
+        /// reading the centroid drives no selection/energy/movement/reproduction.
+        /// </summary>
+        public float[] CentroidOf(int speciesId)
+        {
+            var sp = CladeAt(Species, speciesId);
+            return sp?.Centroid;
+        }
+
+        /// <summary>
+        /// READ-ONLY: the stable monotone Serial naming-id of a species clade (survives slot reuse, so it
+        /// is a safe per-species cache key), or -1 for a vacant/extinct slot. OBSERVATIONAL.
+        /// </summary>
+        public int SerialOf(int speciesId)
+        {
+            var sp = CladeAt(Species, speciesId);
+            return sp != null ? sp.Serial : -1;
+        }
+
         /// <summary>Live (non-vacant) clade count at a rank.</summary>
         public int LiveCount(int rank)
         {
