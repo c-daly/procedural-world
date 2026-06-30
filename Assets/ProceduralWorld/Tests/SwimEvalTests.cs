@@ -411,6 +411,51 @@ namespace ProceduralWorld.Life.Tests
                 $"one Evaluate (O(parts*steps)) took {sw.Elapsed.TotalMilliseconds:F2} ms");
         }
 
+        // =====================================================================================
+        // EFFICIENCY GUARD -- the permanent lock on the lateral-form-drag double-count.
+        //
+        // Before the fix, SwimEval charged bluff-body BROADSIDE form drag (Cd=1.0) on every undulating
+        // segment's lateral tail-wag velocity (2-5 m/s, far above the ~0.4 m/s cruise). That re-counted the
+        // EBT reactive / added-mass lateral momentum (already in m_t / pWake / tReact) AND blew up as
+        // v_lateral^2, inflating mechanical power by ~10^5-10^6x (P_mech ~ 250 kW for a body whose real
+        // mechanical cruise power is single-digit-to-tens of watts) -> implied Froude efficiency ~1e-5.
+        //
+        // The fix keeps ONLY the axial (streamwise) friction. This test asserts that a representative
+        // coherent cruiser's implied efficiency and SI cost-of-transport land back in physical bands. It is
+        // SCALE-sensitive on cruise (CoT ~ cruise^2, and cruise is set by the new thrust=axial-drag balance),
+        // so the efficiency band is the tight, scale-INVARIANT lock; the CoT band is generous-but-bug-
+        // -excluding (the pre-fix over-scale put SI CoT at ~10^3, excluded here by >500x).
+        // =====================================================================================
+        [Test]
+        public void Coherent_cruise_has_physical_efficiency_and_cost_EFFICIENCY_GUARD()
+        {
+            var d = SwimEval.EvaluateDiag(Undulator());
+
+            Assert.That(d.cruiseSpeed, Is.GreaterThan(0f), "the coherent undulator self-propels forward");
+            Assert.That(d.mechWork, Is.GreaterThan(0f), "self-propulsion dissipates energy (wake + axial friction)");
+            Assert.That(d.measureTime, Is.GreaterThan(0f));
+
+            // Implied Froude efficiency eta = P_useful / P_mech.
+            //   P_useful = <forward drag force> * U     (the power that actually overcomes drag at cruise)
+            //   P_mech   = (pWake + axial wDrag) / time (the total mechanical power the body injects)
+            // wDrag >= P_useful always (it also dissipates the wag motion) so eta < 1 by construction; the
+            // pre-fix double-count drove P_mech ~10^5x too high -> eta ~1e-5. Physical swimmers: ~[0.1, 0.8].
+            float pUseful = (d.dragImpulse / d.measureTime) * d.cruiseSpeed;
+            float pMech = d.mechWork / d.measureTime;
+            float eta = pUseful / pMech;
+            Assert.That(eta, Is.GreaterThanOrEqualTo(0.1f).And.LessThanOrEqualTo(0.8f),
+                $"implied Froude efficiency must be physical [0.1,0.8] (pre-fix bug gives ~1e-5); got {eta:F4}");
+
+            // Mechanical cost-of-transport in SI J/(kg*m). SwimPerf.costOfTransport is ~250x the SI value
+            // because mBody carries the ABSTRACT density gene (KgPerSimMass = 1000/4 = 250); that 250x cancels
+            // inside COT*mBody (= real SI Joules), so SI CoT = COT_eval / 250 (see SwimPerf doc). The physical
+            // mechanical CoT for swimmers is ~0.1-1 J/(kg*m) (large/efficient bodies trend to the low end);
+            // the permanent LOCK is the ceiling -- the pre-fix over-scale put this at ~10^3.
+            float cotSI = d.costOfTransport / 250f;
+            Assert.That(cotSI, Is.GreaterThanOrEqualTo(0.005f).And.LessThanOrEqualTo(2.0f),
+                $"SI mechanical cost-of-transport must be physical (pre-fix over-scale ~10^3); got {cotSI:F4} J/(kg*m)");
+        }
+
         // ---------- comparers ----------
         static System.Collections.Generic.IEqualityComparer<Vector3> Vec() => new VecCmp();
         sealed class VecCmp : System.Collections.Generic.IEqualityComparer<Vector3>

@@ -40,6 +40,19 @@ namespace ProceduralWorld.Life
         public float reactiveRatio;     // Gamma -- reactive streamwise impulse / (reactive + form-drag) impulse
     }
 
+    /// Diagnostic companion to SwimPerf (litmus / instrumentation only): the raw measured-window energy and
+    /// impulse accumulators behind the eval, exposed so a test (or a future [LOCO] readout) can form the
+    /// implied Froude efficiency and the SI cost-of-transport WITHOUT re-deriving the integrator. All fields
+    /// are finite, deterministic functions of the genome. Never read by the live sim.
+    public struct SwimDiag
+    {
+        public float cruiseSpeed;       // m/s          -- identical to SwimPerf.cruiseSpeed
+        public float costOfTransport;   // J/(sim-mass·m) -- identical to SwimPerf.costOfTransport (see SwimPerf)
+        public float mechWork;          // J (SI)       -- (pWake + AXIAL wDrag) integrated over the measure window
+        public float dragImpulse;       // N·s          -- |forward (axial) drag| integrated over the measure window
+        public float measureTime;       // s            -- the measure-window duration
+    }
+
     public static class SwimEval
     {
         // ---- fixed simulation constants (no Time.*, no tunables read from the sim) ----
@@ -318,7 +331,14 @@ namespace ProceduralWorld.Life
 
         const float WarmupSeconds = 3f;
         const float MeasureSeconds = 5f;
-        const float DragCoeff = 1.0f;            // single global form-drag coefficient (absolute scale only)
+        // AXIAL (streamwise) form-drag coefficient, referenced to the frontal cross-section (areaZ). A
+        // streamlined fish body has a low frontal-area Cd (~0.02-0.1); 0.1 is a defensible mid-to-upper value
+        // (slightly conservative -> a touch more drag, a touch lower cruise). It was 1.0 -- a flat-plate /
+        // bluff-body value -- which, applied to the LATERAL broadside terms (now removed; see Step), charged
+        // ~10^5-10^6x too much mechanical power on the 2-5 m/s tail-wag velocity (DOUBLE-COUNTING the EBT
+        // added-mass/wake reaction that already carries the lateral momentum). Only genuine axial friction
+        // is charged now.
+        const float DragCoeff = 0.1f;
 
         // Per-CALL simulation state (NOT static -> no mutable static state, determinism preserved).
         sealed class Sim
@@ -417,7 +437,7 @@ namespace ProceduralWorld.Life
                 float Wt = Crossflow(Vt, U, s);
                 float pWake = WakePower(_mt, Mathf.Max(0f, U), Wt);
 
-                // --- anisotropic form drag over ALL segments (dissipative) + effective mass matrix ---
+                // --- AXIAL-ONLY form drag over ALL segments (dissipative) + effective mass matrix ---
                 Vector3 fDrag = Vector3.zero;
                 float wDrag = 0f;
                 float m00 = _mBody, m01 = 0f, m02 = 0f, m11 = _mBody, m12 = 0f, m22 = _mBody;
@@ -428,9 +448,15 @@ namespace ProceduralWorld.Life
                     Quaternion R = _rot[j];
                     Vector3 uj = _vCom + (_pos[j] - _prevPos[j]) / Dt;
                     Vector3 vloc = Quaternion.Inverse(R) * uj;            // segment velocity in local frame
+                    // Charge form drag ONLY on the streamwise local +z (frontal area areaZ) -- genuine
+                    // skin/form friction. The LATERAL broadside terms (areaX width, areaY height) are
+                    // deliberately NOT charged: a slender undulator's lateral resistance is REACTIVE
+                    // (added mass), already modeled by the EBT m_t / pWake / tReact reaction below;
+                    // charging a v^2 form drag on the same lateral tail-wag double-counts that momentum
+                    // and blows up as the 2-5 m/s wag velocity squared. (vloc.x/vloc.y intentionally unused.)
                     Vector3 floc = new Vector3(
-                        -half * sg.areaX * Mathf.Abs(vloc.x) * vloc.x,
-                        -half * sg.areaY * Mathf.Abs(vloc.y) * vloc.y,
+                        0f,
+                        0f,
                         -half * sg.areaZ * Mathf.Abs(vloc.z) * vloc.z);
                     Vector3 fworld = R * floc;
                     fDrag += fworld;
@@ -470,8 +496,18 @@ namespace ProceduralWorld.Life
         /// measure window, and reports the top sustainable cruise speed, its cost-of-transport, and the
         /// reactive ratio (Gamma). cruiseSpeed is NET COM displacement on a warmup-frozen world axis,
         /// so a circling/thrashing gait cannot inflate it.
-        public static SwimPerf Evaluate(BodyGenome g)
+        public static SwimPerf Evaluate(BodyGenome g) => RunEpisode(g, out _);
+
+        /// Diagnostic seam (litmus / instrumentation only): runs the IDENTICAL Evaluate episode and ALSO
+        /// returns the measured-window energy/impulse accumulators, so a test can form the implied Froude
+        /// efficiency (eta = P_useful/P_mech) and the SI cost-of-transport WITHOUT re-deriving the
+        /// integrator. Pure + deterministic; the returned SwimPerf path is bit-identical to Evaluate.
+        public static SwimDiag EvaluateDiag(BodyGenome g) { RunEpisode(g, out var d); return d; }
+
+        // Shared episode core. Evaluate and EvaluateDiag both run THIS, so their numbers are bit-identical.
+        static SwimPerf RunEpisode(BodyGenome g, out SwimDiag diag)
         {
+            diag = default;
             var segs = Reconstruct(g, out int tail);
             Vector3 comRest = CenterOfMass(segs, out float mBody);
             if (segs.Count == 0 || mBody <= 1e-6f)
@@ -503,7 +539,16 @@ namespace ProceduralWorld.Life
             float cot = sim.MechWork / Mathf.Max(mBody * Mathf.Abs(dAxis), 1e-6f);
             float gamma = sim.ReactiveImpulse / Mathf.Max(sim.ReactiveImpulse + sim.DragImpulse, 1e-9f);
 
-            return Sanitize(new SwimPerf { cruiseSpeed = cruise, costOfTransport = cot, reactiveRatio = gamma });
+            var perf = Sanitize(new SwimPerf { cruiseSpeed = cruise, costOfTransport = cot, reactiveRatio = gamma });
+            diag = new SwimDiag
+            {
+                cruiseSpeed = perf.cruiseSpeed,
+                costOfTransport = perf.costOfTransport,
+                mechWork = sim.MechWork,
+                dragImpulse = sim.DragImpulse,
+                measureTime = measureTime,
+            };
+            return perf;
         }
 
         /// Reconstructed BODY MASS (in sim-mass units) -- the SAME mBody that sits in
