@@ -111,7 +111,7 @@ namespace ProceduralWorld.Life
             rb.useGravity = false; rb.linearDamping = 0.3f; rb.angularDamping = 0.8f;
             rb.maxLinearVelocity = 8f;      // hard cap: an unstable gait can wobble but never launch off the map
             rb.detectCollisions = false;    // parts don't collide (thrust comes from the drag list) -> stable + cheap
-            rb.solverIterations = 12;
+            rb.solverIterations = 4;        // non-colliding visual bodies: high solver accuracy is pure waste (was 12 -> ~3x fewer constraint iters/step; the velocity cap above bounds any joint looseness)
             Vector3 sc = go.transform.localScale;
             rb.mass = Mathf.Max(0.1f, sc.x * sc.y * sc.z * p.density);
             ctx.sw.drags.Add(new Swimmer.Drag { rb = rb, area = Mathf.Max(0.1f, sc.x * sc.z) });
