@@ -32,7 +32,11 @@ namespace ProceduralWorld.Life
     public struct SwimPerf
     {
         public float cruiseSpeed;       // m/s -- net COM displacement on the warmup-frozen axis / measure time
-        public float costOfTransport;   // dimensionless -- mechanical work / (body mass * distance travelled)
+        public float costOfTransport;   // J/(sim-mass·m) -- mechanical work / (body mass * distance travelled). NOT
+                                        // dimensionless and NOT plain J/(kg·m): mBody uses the ABSTRACT density gene,
+                                        // so this is ≈250× the SI J/(kg·m). The 250× inflation cancels ONLY inside the
+                                        // COT·mBody product (= real SI MechWork Joules); pair it with SwimEval.BodyMass,
+                                        // never with c.mass (which carries a different, fixed density). See SimUnits.
         public float reactiveRatio;     // Gamma -- reactive streamwise impulse / (reactive + form-drag) impulse
     }
 
