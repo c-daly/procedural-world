@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -286,6 +287,75 @@ namespace ProceduralWorld.Life.Tests
                 float rhs = SwimEval.ReactiveThrust(mt, Vt, U, s) * U + SwimEval.WakePower(mt, U, Wt);
                 Assert.That(lhs, Is.EqualTo(rhs).Within(1e-5f), "P_in = T_react*U + P_wake (term-by-term)");
             }
+        }
+
+        // =====================================================================================
+        // TASK 3 -- integrator + episode + Evaluate entry
+        // =====================================================================================
+
+        // A straight tapering axial undulator: tail-ward traveling wave (swimWave>0), increasing
+        // amplitude toward the tail. Reaches a finite thrust=drag cruise.
+        static BodyGenome Undulator()
+        {
+            var g = new BodyGenome { swimFreq = 1.5f, swimWave = 1.0f };
+            g.root = Seg(new Vector3(0.5f, 0.30f, 0.70f), 4f, Vector3.zero);
+            var s1 = Seg(new Vector3(0.40f, 0.28f, 0.60f), 4f, new Vector3(0f, 0f, 0.55f), jAmp: 15f);
+            var s2 = Seg(new Vector3(0.30f, 0.22f, 0.50f), 4f, new Vector3(0f, 0f, 0.50f), jAmp: 25f);
+            var s3 = Seg(new Vector3(0.20f, 0.16f, 0.45f), 4f, new Vector3(0f, 0f, 0.45f), jAmp: 35f);
+            s2.children.Add(s3); s1.children.Add(s2); g.root.children.Add(s1);
+            return g;
+        }
+
+        [Test]
+        public void Non_undulating_body_coasts_momentum_conserved_L6()
+        {
+            // Straight axial chain, drag off (Cd=0 inside CoastTest), no undulation: an initial forward
+            // drift along the body axis produces V_t = s = 0 at the tail -> zero force -> exact coast.
+            var g = new BodyGenome { swimFreq = 0f, swimWave = 0f };
+            g.root = Seg(new Vector3(0.4f, 0.3f, 0.6f), 4f, Vector3.zero);
+            var c1 = Seg(new Vector3(0.3f, 0.25f, 0.5f), 4f, new Vector3(0f, 0f, 0.5f));
+            var c2 = Seg(new Vector3(0.25f, 0.2f, 0.45f), 4f, new Vector3(0f, 0f, 0.5f));
+            c1.children.Add(c2); g.root.children.Add(c1);
+
+            Vector3 v0 = new Vector3(0f, 0f, -0.5f);             // head-ward, along the body axis
+            Vector3 vEnd = SwimEval.CoastTest(g, v0, steps: 600); // 5 s
+            Assert.That((vEnd - v0).magnitude, Is.LessThan(1e-4f), "forward momentum drift must be ~0 (added-mass integrator is conservative)");
+        }
+
+        [Test]
+        public void Undulator_reaches_finite_positive_cruise_with_cost_and_gamma()
+        {
+            var perf = SwimEval.Evaluate(Undulator());
+
+            Assert.That(perf.cruiseSpeed, Is.GreaterThan(0f), "a coherent undulator self-propels forward");
+            Assert.That(perf.cruiseSpeed, Is.LessThan(50f).And.GreaterThan(0f));
+            Assert.IsFalse(float.IsNaN(perf.cruiseSpeed) || float.IsInfinity(perf.cruiseSpeed));
+            Assert.That(perf.costOfTransport, Is.GreaterThan(0f), "self-propulsion costs energy");
+            Assert.IsFalse(float.IsNaN(perf.costOfTransport) || float.IsInfinity(perf.costOfTransport));
+            Assert.That(perf.reactiveRatio, Is.GreaterThan(0f).And.LessThanOrEqualTo(1f), "Gamma is a reported fraction");
+        }
+
+        [Test]
+        public void Evaluate_is_bit_identical_across_calls()
+        {
+            var g = Undulator();
+            var a = SwimEval.Evaluate(g);
+            var b = SwimEval.Evaluate(g);
+            Assert.AreEqual(a.cruiseSpeed, b.cruiseSpeed);          // exact (bit-identical) determinism
+            Assert.AreEqual(a.costOfTransport, b.costOfTransport);
+            Assert.AreEqual(a.reactiveRatio, b.reactiveRatio);
+        }
+
+        [Test]
+        public void Evaluate_is_performance_bounded()
+        {
+            var g = Undulator();
+            SwimEval.Evaluate(g);                                   // warm (JIT) -- exclude from timing
+            var sw = Stopwatch.StartNew();
+            SwimEval.Evaluate(g);
+            sw.Stop();
+            Assert.That(sw.Elapsed.TotalMilliseconds, Is.LessThan(50.0),
+                $"one Evaluate (O(parts*steps)) took {sw.Elapsed.TotalMilliseconds:F2} ms");
         }
 
         // ---------- comparers ----------

@@ -58,6 +58,8 @@ namespace ProceduralWorld.Life
         {
             public Vector3 restPos;       // body-frame rest CENTER (== BuildPart wp at bodyScale=1)
             public Quaternion restRot;    // body-frame rest ORIENTATION (== BuildPart wr); local +z is the long axis
+            public Vector3 localPos;      // attach offset relative to the parent (BuildPart localPos)
+            public Quaternion localRot;   // rest local rotation relative to the parent (BuildPart localRot)
             public float a, b, c;         // semi-axes: a = sc.x/2 (half-width, lateral), b = sc.y/2, c = sc.z/2 (half-length)
             public float volume;          // ELLIPSOID displaced volume (pi/6)*sc.x*sc.y*sc.z -> buoyancy + added mass
             public float mass;            // BOX inertial mass max(0.1, sc.x*sc.y*sc.z*density) (matches live rb.mass)
@@ -150,6 +152,8 @@ namespace ProceduralWorld.Life
             {
                 restPos = wp,
                 restRot = wr,
+                localPos = localPos,
+                localRot = localRot,
                 a = a, b = b, c = c,
                 volume = volEllipsoid,
                 mass = massBox,
@@ -294,6 +298,230 @@ namespace ProceduralWorld.Life
             => tail.maX / Mathf.Max(2f * tail.c, 1e-4f);
 
         // -----------------------------------------------------------------------------------------
+        // INTEGRATOR + EPISODE + EVALUATE (Task 3)
+        // -----------------------------------------------------------------------------------------
+        //
+        // The body is driven KINEMATICALLY by its gait (no PhysX, no spring solver, no contacts):
+        //   theta_j(t) = ampDeg_j * sin(2*pi*swimFreq*t + phase_j)        (degrees, about local up)
+        // Only the COM translation is integrated. The reactive force is a momentum exchange with
+        // entrained fluid, so the added mass is folded into an effective mass matrix M_eff on the LHS
+        // (semi-implicit) -- this keeps the symplectic step stable when m_a >~ M_body, and is what the
+        // momentum-conservation guard test (Cd=0, non-undulating coast) validates.
+        //
+        // This is a HORIZONTAL-cruise capability eval: the undulation is side-to-side about vertical
+        // (live hj.axis = up), so the swim plane is horizontal. The net vertical force is zeroed
+        // (no gravity/buoyancy asymmetry) so a neutrally-buoyant body does not spuriously sink.
+
+        const float WarmupSeconds = 3f;
+        const float MeasureSeconds = 5f;
+        const float DragCoeff = 1.0f;            // single global form-drag coefficient (absolute scale only)
+
+        // Per-CALL simulation state (NOT static -> no mutable static state, determinism preserved).
+        sealed class Sim
+        {
+            readonly List<Segment> _segs;
+            readonly int _tail;
+            readonly float _mBody;
+            readonly float _swimFreq;
+            readonly float _cd;
+            readonly Vector3 _fThrust, _nThrust;     // frozen heading (forward) + lateral unit, horizontal
+            readonly float _mt;                      // trailing-edge transverse added mass per unit length
+
+            readonly Vector3[] _pos, _prevPos;
+            readonly Quaternion[] _rot;
+
+            Vector3 _xCom, _vCom;
+            float _t;
+
+            public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
+
+            public Sim(List<Segment> segs, int tail, float mBody, float swimFreq, Vector3 fThrust, float cd, Vector3 v0)
+            {
+                _segs = segs; _tail = tail; _mBody = mBody; _swimFreq = swimFreq; _cd = cd;
+                _fThrust = fThrust;
+                _nThrust = Vector3.Cross(Vector3.up, fThrust).normalized;   // lateral horizontal unit
+                _mt = segs.Count > 0 ? TailMassPerLength(segs[tail]) : 0f;
+                _pos = new Vector3[segs.Count];
+                _prevPos = new Vector3[segs.Count];
+                _rot = new Quaternion[segs.Count];
+                _xCom = Vector3.zero; _vCom = v0; _t = 0f;
+                Pose(0f);
+                for (int i = 0; i < _pos.Length; i++) _prevPos[i] = _pos[i];   // zero initial flex velocity
+            }
+
+            public Vector3 Velocity => _vCom;
+
+            // Forward kinematics: pose every segment in the body frame at time `time`, applying each
+            // joint's gait angle about its local up. Parents precede children in DFS order, so a single
+            // forward pass suffices. (No GameObjects -- pure quaternion algebra.)
+            void Pose(float time)
+            {
+                float w = 2f * Mathf.PI * _swimFreq;
+                for (int j = 0; j < _segs.Count; j++)
+                {
+                    var sg = _segs[j];
+                    Vector3 pPos; Quaternion pRot;
+                    if (sg.parentIndex < 0) { pPos = Vector3.zero; pRot = Quaternion.identity; }
+                    else { pPos = _pos[sg.parentIndex]; pRot = _rot[sg.parentIndex]; }
+
+                    Quaternion localFlexed = sg.localRot;
+                    if (sg.hasJoint)
+                    {
+                        float theta = sg.ampDeg * Mathf.Sin(w * time + sg.phase);   // degrees
+                        localFlexed = sg.localRot * Quaternion.AngleAxis(theta, Vector3.up);
+                    }
+                    _rot[j] = pRot * localFlexed;
+                    _pos[j] = pPos + pRot * sg.localPos;
+                }
+            }
+
+            Vector3 ComWorld()
+            {
+                Vector3 c = Vector3.zero;
+                for (int j = 0; j < _segs.Count; j++) c += _segs[j].mass * _pos[j];
+                return _xCom + (_mBody > 1e-6f ? c / _mBody : Vector3.zero);
+            }
+
+            public Vector3 ComNow() => ComWorld();
+
+            // One fixed semi-implicit step. `measuring` gates impulse/work accumulation.
+            public void Step(bool measuring)
+            {
+                _t += Dt;
+                for (int i = 0; i < _pos.Length; i++) _prevPos[i] = _pos[i];
+                Pose(_t);
+
+                // --- trailing-edge reactive thrust (the only thrust term) ---
+                Vector3 uTail = _vCom + (_pos[_tail] - _prevPos[_tail]) / Dt;
+                float U = Vector3.Dot(uTail, _fThrust);
+                float Vt = Vector3.Dot(uTail, _nThrust);
+                Vector3 tHat = _rot[_tail] * Vector3.forward;            // tail backbone (local +z) in world
+                float s = Vector3.Dot(tHat, _nThrust);
+                float tReact = ReactiveThrust(_mt, Vt, U, s);
+                float Wt = Crossflow(Vt, U, s);
+                float pWake = WakePower(_mt, Mathf.Max(0f, U), Wt);
+
+                // --- anisotropic form drag over ALL segments (dissipative) + effective mass matrix ---
+                Vector3 fDrag = Vector3.zero;
+                float wDrag = 0f;
+                float m00 = _mBody, m01 = 0f, m02 = 0f, m11 = _mBody, m12 = 0f, m22 = _mBody;
+                float half = 0.5f * RhoWater * _cd;
+                for (int j = 0; j < _segs.Count; j++)
+                {
+                    var sg = _segs[j];
+                    Quaternion R = _rot[j];
+                    Vector3 uj = _vCom + (_pos[j] - _prevPos[j]) / Dt;
+                    Vector3 vloc = Quaternion.Inverse(R) * uj;            // segment velocity in local frame
+                    Vector3 floc = new Vector3(
+                        -half * sg.areaX * Mathf.Abs(vloc.x) * vloc.x,
+                        -half * sg.areaY * Mathf.Abs(vloc.y) * vloc.y,
+                        -half * sg.areaZ * Mathf.Abs(vloc.z) * vloc.z);
+                    Vector3 fworld = R * floc;
+                    fDrag += fworld;
+                    wDrag += Mathf.Max(0f, -Vector3.Dot(fworld, uj));     // dissipated power (>= 0)
+
+                    // M_eff += R * diag(maX,maY,maZ) * R^T  (added-mass tensor in world frame)
+                    Vector3 cx = R * Vector3.right, cy = R * Vector3.up, cz = R * Vector3.forward;
+                    float ax = sg.maX, ay = sg.maY, az = sg.maZ;
+                    m00 += ax * cx.x * cx.x + ay * cy.x * cy.x + az * cz.x * cz.x;
+                    m01 += ax * cx.x * cx.y + ay * cy.x * cy.y + az * cz.x * cz.y;
+                    m02 += ax * cx.x * cx.z + ay * cy.x * cy.z + az * cz.x * cz.z;
+                    m11 += ax * cx.y * cx.y + ay * cy.y * cy.y + az * cz.y * cz.y;
+                    m12 += ax * cx.y * cx.z + ay * cy.y * cy.z + az * cz.y * cz.z;
+                    m22 += ax * cx.z * cx.z + ay * cy.z * cy.z + az * cz.z * cz.z;
+                }
+
+                Vector3 fStream = tReact * _fThrust + fDrag;             // NO buoyancy: net vertical zeroed
+                Vector3 dv = SolveSym3(m00, m01, m02, m11, m12, m22, fStream * Dt);
+                _vCom += dv;
+                _vCom.y = 0f;                                            // constrain to the horizontal swim plane
+                _xCom += _vCom * Dt;
+
+                if (measuring)
+                {
+                    ReactiveImpulse += Mathf.Abs(tReact) * Dt;
+                    DragImpulse += Mathf.Abs(Vector3.Dot(fDrag, _fThrust)) * Dt;
+                    MechWork += (pWake + wDrag) * Dt;
+                }
+            }
+
+            public void Run(int steps, bool measuring) { for (int i = 0; i < steps; i++) Step(measuring); }
+        }
+
+        /// THE PUBLIC ENTRY. Pure, deterministic: same BodyGenome -> bit-identical SwimPerf.
+        /// Reconstructs the body, runs a fixed warmup (reach thrust=drag steady state) then a fixed
+        /// measure window, and reports the top sustainable cruise speed, its cost-of-transport, and the
+        /// reactive ratio (Gamma). cruiseSpeed is NET COM displacement on a warmup-frozen world axis,
+        /// so a circling/thrashing gait cannot inflate it.
+        public static SwimPerf Evaluate(BodyGenome g)
+        {
+            var segs = Reconstruct(g, out int tail);
+            Vector3 comRest = CenterOfMass(segs, out float mBody);
+            if (segs.Count == 0 || mBody <= 1e-6f)
+                return new SwimPerf { cruiseSpeed = 0f, costOfTransport = 0f, reactiveRatio = 0f };
+
+            // Heading = head-ward = from the trailing edge toward the COM, projected to horizontal.
+            // (The tail-ward traveling wave propels the body head-ward; the wake is shed tail-ward.)
+            Vector3 fThrust = Horizontal(comRest - segs[tail].restPos);
+            if (fThrust.sqrMagnitude < 1e-8f) fThrust = Vector3.back;   // degenerate (single segment): pick -z
+            fThrust.Normalize();
+
+            var sim = new Sim(segs, tail, mBody, g.swimFreq, fThrust, DragCoeff, Vector3.zero);
+
+            Vector3 com0 = sim.ComNow();
+            sim.Run(Mathf.RoundToInt(WarmupSeconds / Dt), measuring: false);   // discard transient
+            Vector3 comWarm = sim.ComNow();
+
+            // FREEZE the measurement axis here (warmup displacement); fall back to the heading if tiny.
+            Vector3 axis = Horizontal(comWarm - com0);
+            axis = axis.sqrMagnitude > 1e-8f ? axis.normalized : fThrust;
+
+            Vector3 comMeasStart = comWarm;
+            sim.Run(Mathf.RoundToInt(MeasureSeconds / Dt), measuring: true);
+            Vector3 comMeasEnd = sim.ComNow();
+
+            float measureTime = Mathf.RoundToInt(MeasureSeconds / Dt) * Dt;
+            float dAxis = Vector3.Dot(comMeasEnd - comMeasStart, axis);   // signed NET displacement on frozen axis
+            float cruise = dAxis / measureTime;
+            float cot = sim.MechWork / Mathf.Max(mBody * Mathf.Abs(dAxis), 1e-6f);
+            float gamma = sim.ReactiveImpulse / Mathf.Max(sim.ReactiveImpulse + sim.DragImpulse, 1e-9f);
+
+            return Sanitize(new SwimPerf { cruiseSpeed = cruise, costOfTransport = cot, reactiveRatio = gamma });
+        }
+
+        static Vector3 Horizontal(Vector3 v) { v.y = 0f; return v; }
+
+        /// Replace any NaN/Inf with conservative finite defaults so a degenerate genome cannot leak a
+        /// non-finite value out of the evaluator.
+        static SwimPerf Sanitize(SwimPerf p)
+        {
+            if (!IsFinite(p.cruiseSpeed)) p.cruiseSpeed = 0f;
+            if (!IsFinite(p.costOfTransport)) p.costOfTransport = 0f;
+            if (!IsFinite(p.reactiveRatio)) p.reactiveRatio = 0f;
+            return p;
+        }
+
+        static bool IsFinite(float f) => !float.IsNaN(f) && !float.IsInfinity(f);
+
+        /// Solve M * x = rhs for a symmetric positive-definite 3x3 M = [[m00,m01,m02],[m01,m11,m12],[m02,m12,m22]].
+        static Vector3 SolveSym3(float m00, float m01, float m02, float m11, float m12, float m22, Vector3 rhs)
+        {
+            float c00 = m11 * m22 - m12 * m12;
+            float c01 = m02 * m12 - m01 * m22;
+            float c02 = m01 * m12 - m02 * m11;
+            float det = m00 * c00 + m01 * c01 + m02 * c02;
+            if (Mathf.Abs(det) < 1e-12f) return new Vector3(rhs.x / Mathf.Max(m00, 1e-6f), 0f, rhs.z / Mathf.Max(m22, 1e-6f));
+            float c11 = m00 * m22 - m02 * m02;
+            float c12 = m02 * m01 - m00 * m12;
+            float c22 = m00 * m11 - m01 * m01;
+            float inv = 1f / det;
+            return new Vector3(
+                (c00 * rhs.x + c01 * rhs.y + c02 * rhs.z) * inv,
+                (c01 * rhs.x + c11 * rhs.y + c12 * rhs.z) * inv,
+                (c02 * rhs.x + c12 * rhs.y + c22 * rhs.z) * inv);
+        }
+
+        // -----------------------------------------------------------------------------------------
         // TEST SEAMS (Task 1) -- pure, allocation-light entry points for the EditMode litmus.
         // -----------------------------------------------------------------------------------------
 
@@ -307,5 +535,19 @@ namespace ProceduralWorld.Life
         /// Lamb k-factors for tests (sphere -> 0.5 each; slender -> transverse ->1, axial ->~0).
         public static void LambKForTest(float a, float b, float c, out float kx, out float ky, out float kz)
             => LambK(a, b, c, out kx, out ky, out kz);
+
+        /// Momentum-conservation guard (L6): a NON-undulating body (swimFreq forced to 0) with drag
+        /// disabled (Cd=0) and an initial forward drift must COAST -- it can neither gain nor lose forward
+        /// momentum. Returns the final COM velocity after `steps` fixed steps; the test asserts it equals
+        /// v0. This validates that the added-mass M_eff folding injects no spurious momentum.
+        public static Vector3 CoastTest(BodyGenome g, Vector3 v0, int steps)
+        {
+            var segs = Reconstruct(g, out int tail);
+            CenterOfMass(segs, out float mBody);
+            Vector3 fThrust = v0.sqrMagnitude > 1e-8f ? v0.normalized : Vector3.back;
+            var sim = new Sim(segs, tail, mBody, swimFreq: 0f, fThrust: fThrust, cd: 0f, v0: v0);
+            sim.Run(steps, measuring: false);
+            return sim.Velocity;
+        }
     }
 }
