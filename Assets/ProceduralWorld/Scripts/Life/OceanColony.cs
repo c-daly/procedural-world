@@ -318,6 +318,11 @@ namespace ProceduralWorld.Life
 
         void Start()
         {
+            // PERF: by default every Debug.Log captures a full managed stack trace (StackTraceUtility.ExtractStackTrace)
+            // -> ~18KB GC + Console-render cost PER [LIFE]/[LOCO]/[PLANT]/[CAP] line, the dominant per-frame allocation
+            // (440KB/frame) when instrumentation is on (profiler-confirmed). Drop stack traces for Log-level messages
+            // (Warnings/Errors keep theirs) so the logs stay readable but cheap.
+            Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
             rng = new System.Random(seed);
             navRng = new System.Random(99173);    // determinism: reset per run (static/persistent state otherwise carries across editor play sessions)
             BodyGenome.ResetGeneRng();             // determinism: reset per run (static field persists under fast-enter-play-mode / disabled domain reload)
