@@ -180,6 +180,13 @@ namespace ProceduralWorld.Life
         readonly List<PlantSpeciesState> plantSpecies = new List<PlantSpeciesState>();
         // Leg C churn tracking (gated by logBins): births per 8s window where child inherited parent's plan
         int _churnInherited, _churnTotal;
+        // [LOCO] REALIZED-cost accumulator (gated by logLoco||LocoCostGain>0; OBSERVATIONAL, byte-neutral). Sums the
+        // per-creature realized water-relative loco/basal ratio (un-scaled = gain-1) over the census window and counts
+        // the contributing creature-ticks, so the [LOCO] log can report the cost the population ACTUALLY pays next to
+        // the cruise-speed potential. Written ONLY in the gated PASS-2 loco block; reset each census window. Private ->
+        // not Unity-serialized, not in any census/checksum -> byte-identical at the golden default (logLoco=false,gain=0).
+        float _locoRealRatioSum;
+        int   _locoRealCount;
 
         // the live tertile cut-points of the three bauplan axes (recomputed on the slow census timer)
         public struct BinQuantiles {
@@ -1126,6 +1133,13 @@ namespace ProceduralWorld.Life
                         float work = perf.costOfTransport * MBodyEval(c) * dist;   // SI mechanical work [J] (abstract density cancels)
                         dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
                         if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
+                        // [LOCO] REALIZED-cost census (OBSERVATIONAL; byte-neutral -- writes only instance scratch, never
+                        // burn/energy/rng): fold this creature's un-scaled (gain=1, i.e. the pre-Lerp) water-relative
+                        // loco/basal into the window accumulator so the [LOCO] log reports the cost the population
+                        // ACTUALLY pays, not just the cruise-speed potential. dELoco is energy over cDt -> /cDt for
+                        // per-second, matching the cruise number's basal = metabolicRate*c.mass [sim-energy/s].
+                        float basalPerSec = metabolicRate * c.mass;
+                        if (basalPerSec > 1e-6f) { _locoRealRatioSum += (dELoco / cDt) / basalPerSec; _locoRealCount++; }
                     }
                     float burnLoco = burnBase + dELoco * SessileGate(c);
                     burn = Mathf.Lerp(burnDrag, burnLoco, LocoCostGain);
@@ -1134,6 +1148,24 @@ namespace ProceduralWorld.Life
                 {
                     // HARD BRANCH gain 0 (= live, swimCostK=0.3): the EXACT current burn float ops, byte-for-byte.
                     burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * cDt;
+                    // [LOCO] REALIZED-cost census (OBSERVATIONAL). gain==0 so the burn above is byte-identical and we
+                    // CHARGE NOTHING here. When logLoco is on, compute the SAME un-scaled water-relative dELoco the
+                    // gain>0 path would and fold its loco/basal into the window accumulator -- to populate the [LOCO]
+                    // log ONLY, never debited to energy. Gated on logLoco so the golden default (logLoco=false) path
+                    // never runs this and stays byte-for-byte identical.
+                    if (logLoco)
+                    {
+                        int serialLog = _taxonomy.SerialOf(c.plan);
+                        if (serialLog >= 0 && _swimCache.TryGetPerf(serialLog, out var perfLog))
+                        {
+                            Vector3 swimDeltaLog = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;   // same water-relative delta as the gain>0 path
+                            float workLog = perfLog.costOfTransport * MBodyEval(c) * swimDeltaLog.magnitude;
+                            float dELocoLog = workLog / SimUnits.JoulesPerSimEnergy(metabolicRate);
+                            if (float.IsNaN(dELocoLog) || float.IsInfinity(dELocoLog)) dELocoLog = 0f;
+                            float basalPerSecLog = metabolicRate * c.mass;
+                            if (basalPerSecLog > 1e-6f) { _locoRealRatioSum += (dELocoLog / cDt) / basalPerSecLog; _locoRealCount++; }
+                        }
+                    }
                 }
                 // Advance the realized-displacement reference to THIS tick's final pos (cheap Vector3 copy; runs every
                 // tick for every processed creature, AFTER the gain>0 branch read it above). Written by everyone but
@@ -1907,12 +1939,18 @@ namespace ProceduralWorld.Life
                         if (ratio < rMin) rMin = ratio;
                         if (ratio > rMax) rMax = ratio;
                     }
+                    // REALIZED window-mean loco/basal: the cost the population ACTUALLY paid (water-relative swim, gain=1)
+                    // averaged over every cache-hit creature-tick since the last census, normalized per-second (the /cDt
+                    // was applied at accumulation). Comparable in magnitude to the cruise-based loco/basal above; the gap
+                    // between the two is the headline -- creatures cruise gently/drift, so realized << cruise potential.
+                    float realizedMean = _locoRealCount > 0 ? _locoRealRatioSum / _locoRealCount : 0f;
                     if (nLoco > 0)
                     {
                         float inv = 1f / nLoco;
-                        Debug.Log($"[LOCO] gain {LocoCostGain:F2} | n {nLoco} | P_mech {sP * inv:F2} W | COT {sCot * inv:F3} | cruise {sCruise * inv:F2} m/s | loco/basal x{sRatio * inv:F2} (min {rMin:F2} max {rMax:F2})");
+                        Debug.Log($"[LOCO] gain {LocoCostGain:F2} | n {nLoco} | P_mech {sP * inv:F2} W | COT {sCot * inv:F3} | cruise {sCruise * inv:F2} m/s | loco/basal x{sRatio * inv:F2} (min {rMin:F2} max {rMax:F2}) | realized x{realizedMean:F2} (n {_locoRealCount})");
                     }
-                    else Debug.Log($"[LOCO] gain {LocoCostGain:F2} | no cached species perf yet");
+                    else Debug.Log($"[LOCO] gain {LocoCostGain:F2} | no cached species perf yet | realized x{realizedMean:F2} (n {_locoRealCount})");
+                    _locoRealRatioSum = 0f; _locoRealCount = 0;   // close the realized-cost window for the next census
                 }
 
                 int established = _taxonomy.EstablishedCount(0);   // headline species count = established (latched) lineages
