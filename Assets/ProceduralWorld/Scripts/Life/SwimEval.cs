@@ -96,6 +96,7 @@ namespace ProceduralWorld.Life
         {
             public int parts;
             public float swimWave;
+            public bool withAddedMass;   // when false, LambK is skipped and maX/maY/maZ stay 0 (BodyMass path)
             public readonly List<Segment> segs = new List<Segment>();
         }
 
@@ -106,9 +107,9 @@ namespace ProceduralWorld.Life
         /// Reconstruct the articulated body geometry from a genome. Returns the segments in DFS order
         /// (the fixed summation order) and the index of the trailing-edge segment. bodyScale is 1
         /// (matches the live ColonyAvatars build seam). NO GameObjects, NO PhysX.
-        internal static List<Segment> Reconstruct(BodyGenome g, out int tailIndex)
+        internal static List<Segment> Reconstruct(BodyGenome g, out int tailIndex, bool withAddedMass = true)
         {
-            var ctx = new Ctx { parts = 0, swimWave = g.swimWave };
+            var ctx = new Ctx { parts = 0, swimWave = g.swimWave, withAddedMass = withAddedMass };
             BuildPart(g.root, -1, 1f, 0, ctx, Vector3.zero, Quaternion.identity);
 
             // Trailing edge = the posterior-most segment (largest +z reach in body frame). Ties are broken
@@ -156,10 +157,16 @@ namespace ProceduralWorld.Life
             float areaZ = scx * scy;   // frontal (along local +z, the long axis)
 
             // added-mass tensor diagonal (body frame) via Lamb k-factors of the axis ratios.
-            LambK(a, b, c, out float kx, out float ky, out float kz);
-            float maX = kx * RhoWater * volEllipsoid;
-            float maY = ky * RhoWater * volEllipsoid;
-            float maZ = kz * RhoWater * volEllipsoid;
+            // Skip on the BodyMass path (withAddedMass=false): maX/maY/maZ left at 0 (struct default).
+            // CenterOfMass/BodyMass only read segment.mass and .restPos, so the zeroed tensor is never used.
+            float maX = 0f, maY = 0f, maZ = 0f;
+            if (ctx.withAddedMass)
+            {
+                LambK(a, b, c, out float kx, out float ky, out float kz);
+                maX = kx * RhoWater * volEllipsoid;
+                maY = ky * RhoWater * volEllipsoid;
+                maZ = kz * RhoWater * volEllipsoid;
+            }
 
             bool hasJoint = parentIndex >= 0;   // live: only non-root parts (parentRb != null) get an actuator
             float ampDeg = hasJoint ? Mathf.Clamp(p.jAmp + AmpBias, AmpMin, AmpMax) : 0f;
@@ -559,7 +566,7 @@ namespace ProceduralWorld.Life
         /// density (4), not the gene, so the cancellation breaks. Pure/deterministic; draws NO RNG.
         public static float BodyMass(BodyGenome g)
         {
-            var segs = Reconstruct(g, out _);
+            var segs = Reconstruct(g, out _, withAddedMass: false);   // LambK not needed: mass = scx*scy*scz*density only
             CenterOfMass(segs, out float mBody);
             return mBody;
         }
