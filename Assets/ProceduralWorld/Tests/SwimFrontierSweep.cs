@@ -119,7 +119,10 @@ namespace ProceduralWorld.Life.Tests
 
         struct Row { public string plan; public float freq, amp, wave, cruise, cot, gamma; }
 
-        [Test, Explicit("Frontier sweep over body-plans x gait; writes swim_frontier.csv + logs the efficient frontier. Run on demand.")]
+        // NOTE: runs with the normal EditMode suite (was [Explicit]; un-gated so a plain Run All executes it).
+        // It is a fast (~960 pure-function evals, sub-second), side-effect-only sweep: it writes
+        // swim_frontier.csv + logs the frontier summary and asserts only that the sweep produced data.
+        [Test]
         public void Sweep_emit_csv_and_frontier_summary()
         {
             var rows = new List<Row>(Plans.Length * Freqs.Length * Amps.Length * Waves.Length);
