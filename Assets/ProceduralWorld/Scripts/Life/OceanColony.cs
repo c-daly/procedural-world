@@ -98,6 +98,18 @@ namespace ProceduralWorld.Life
         public float huntAgility = 0f;     // A4: hunt-acuity bonus for streamlined predators
         public float reachFromSpeed = 0f;  // A1: opt-in speed-to-probe-radius coupling (default 0 = step-length only)
 
+        [Header("Energy anchor — physical locomotion cost (Phase 0; default 0 = byte-identical live dragTax)")]
+        // LocoCostGain blends the proxy dragTax burn toward the PHYSICAL locomotion debit
+        // ΔE_loco = COT_eval·mBodyEval·|Δpos| / N (SI Joules via SwimEval, /N to sim-energy; SimUnits.JoulesPerSimEnergy).
+        // HARD BRANCH: 0f -> the EXACT current dragTax float ops run (a non-swimmer's ΔE_loco is Inf, and
+        // Lerp(x,Inf,0)=NaN, so the new term is NEVER computed/Lerped on the gain-0 path). >0 -> Lerp toward it.
+        // FROZEN N is never tuned -- all locomotion balance is routed through THIS gain ramp.
+        public float LocoCostGain = 0f;
+        // OBSERVATIONAL [LOCO] instrumentation: emit the population P_mech / COT / cruiseSpeed / loco-vs-basal
+        // distributions so the design's "~2–3× basal" magnitude is MEASURED, not assumed. Off by default (and the
+        // census block also fires it whenever LocoCostGain>0). Pure reads; perturbs no sim state.
+        public bool logLoco = false;
+
         [Header("Plant genes (P1 — byte-neutral until ramped)")]
         [Tooltip("0 = SessileGate uses today's hard-coded niche constants (byte-identical). 1 = SessileGate lerps fully from genome.sessility.")]
         public float sessileFromGene = 0f;
@@ -951,6 +963,7 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (cK > 1 && (c.id % cK) != cPhase) continue;   // amortize: not this creature's tick -> it does nothing (NOT removed)
+                Vector3 posPreMove = c.pos;   // realized-displacement source for the physical loco debit; read ONLY on LocoCostGain>0 (byte-neutral capture)
                 if (!_avatars.Has(c.id)) Move(c, cDt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
@@ -1083,7 +1096,34 @@ namespace ProceduralWorld.Life
                 // A2 niche-gated drag-tax: propulsive fins cost upkeep only for niches that actively use them.
                 // swimCostK=0 → dragTax=1 → byte-identical to pre-Task-12 burn. (fix C3: sessile guilds gate≈0.)
                 float dragTax = 1f + swimCostK * SessileGate(c) * c.propArea * c.genome.swimFreq / Mathf.Max(c.mass, 0.2f);
-                float burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * cDt;
+                // ENERGY-ANCHOR HARD BRANCH (Phase 0). LocoCostGain default 0 -> the byte-identical live path.
+                float burn;
+                if (LocoCostGain > 0f)
+                {
+                    // Physical locomotion debit replaces the proxy dragTax cost, ramped by LocoCostGain.
+                    // ΔE_loco = COT_eval·mBodyEval·|Δpos| / N (SI MechWork Joules, density gene cancels; /N -> sim-energy),
+                    // sessile/gait-gated like the proxy. Every eval-derived value is sanitized to finite before use;
+                    // a species with no cached SwimPerf yet contributes ΔE_loco = 0. NOTE: ΔE_loco is computed ONLY on
+                    // this branch -- a non-swimmer's ΔE_loco can be Inf and Lerp(x, Inf, 0) would be NaN.
+                    float burnBase = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;   // burn WITHOUT the dragTax factor
+                    float burnDrag = burnBase * dragTax;   // the old proxy-cost burn (== the gain-0 value)
+                    float dELoco = 0f;
+                    int serial = _taxonomy.SerialOf(c.plan);
+                    if (serial >= 0 && _swimCache.TryGetPerf(serial, out var perf))
+                    {
+                        float dist = (c.pos - posPreMove).magnitude;
+                        float work = perf.costOfTransport * MBodyEval(c) * dist;   // SI mechanical work [J] (abstract density cancels)
+                        dELoco = work / SimUnits.JoulesPerSimEnergy;               // -> sim-energy
+                        if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
+                    }
+                    float burnLoco = burnBase + dELoco * SessileGate(c);
+                    burn = Mathf.Lerp(burnDrag, burnLoco, LocoCostGain);
+                }
+                else
+                {
+                    // HARD BRANCH gain 0 (= live, swimCostK=0.3): the EXACT current burn float ops, byte-for-byte.
+                    burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * cDt;
+                }
                 c.burnThisTick = burn;
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
@@ -1356,6 +1396,13 @@ namespace ProceduralWorld.Life
             float sessility = Mathf.Lerp(nicheSessility, c.genome.sessility, sessileFromGene);
             return Mathf.Clamp01(1f - sessility);
         }
+
+        // mBodyEval: SwimEval's OWN reconstructed body mass for this creature's genome -- the mass that PAIRS
+        // with the cached species costOfTransport so the abstract density gene CANCELS in the COT·mBodyEval
+        // product (= real SI MechWork Joules). NEVER c.mass: Morpho.mass uses a FIXED density (4), not the gene,
+        // so multiplying it by the gene-inflated COT would NOT cancel. Inert in Phase 0 -- only the gain>0 burn
+        // branch + the [LOCO] log call it. Pure; draws no RNG. (Later phases can cache this at birth.)
+        float MBodyEval(Ent c) => SwimEval.BodyMass(c.genome);
 
         // Far-field motion: rifters hold their vent; drifters climb the plankton gradient toward richer
         // water, and the depletion they leave behind keeps pushing them on to fresh blooms.
@@ -1820,6 +1867,37 @@ namespace ProceduralWorld.Life
                 // populated but consumed by nothing that affects state; the call is pure (no RNG / no Time.*), so the
                 // census above and the seeded draw order are untouched. Later phases read _swimCache.TryGetPerf(...).
                 _swimCache.Refresh(pop, _taxonomy);
+
+                // [LOCO] instrumentation (OBSERVATIONAL; the design's honesty fix): measure the population P_mech /
+                // COT / cruiseSpeed / loco-vs-basal distributions so the "~2–3× basal" prediction is MEASURED, not
+                // assumed -- respond to surprise with the gain ramp, NEVER with N. Pure reads (no RNG; MBodyEval is
+                // pure) -> perturbs no sim state. Gated OFF at default (logLoco=false AND LocoCostGain=0).
+                if ((logLoco || LocoCostGain > 0f) && pop.Count > 0)
+                {
+                    int nLoco = 0;
+                    float sP = 0f, sCot = 0f, sCruise = 0f, sRatio = 0f;
+                    float rMin = float.PositiveInfinity, rMax = 0f;
+                    for (int i = 0; i < pop.Count; i++)
+                    {
+                        var c = pop[i];
+                        int serial = _taxonomy.SerialOf(c.plan);
+                        if (serial < 0 || !_swimCache.TryGetPerf(serial, out var perf)) continue;
+                        float pMech = perf.costOfTransport * MBodyEval(c) * perf.cruiseSpeed;   // SI Watts (density gene cancels)
+                        if (float.IsNaN(pMech) || float.IsInfinity(pMech)) continue;
+                        float locoPerSec = pMech / SimUnits.JoulesPerSimEnergy;                 // sim-energy/s
+                        float basal = metabolicRate * c.mass;                                  // neutral basal sim-energy/s (cDt is the SI-second factor)
+                        float ratio = basal > 1e-6f ? locoPerSec / basal : 0f;
+                        nLoco++; sP += pMech; sCot += perf.costOfTransport; sCruise += perf.cruiseSpeed; sRatio += ratio;
+                        if (ratio < rMin) rMin = ratio;
+                        if (ratio > rMax) rMax = ratio;
+                    }
+                    if (nLoco > 0)
+                    {
+                        float inv = 1f / nLoco;
+                        Debug.Log($"[LOCO] gain {LocoCostGain:F2} | n {nLoco} | P_mech {sP * inv:F2} W | COT {sCot * inv:F3} | cruise {sCruise * inv:F2} m/s | loco/basal x{sRatio * inv:F2} (min {rMin:F2} max {rMax:F2})");
+                    }
+                    else Debug.Log($"[LOCO] gain {LocoCostGain:F2} | no cached species perf yet");
+                }
 
                 int established = _taxonomy.EstablishedCount(0);   // headline species count = established (latched) lineages
                 int incipient   = _taxonomy.IncipientSpeciesCount();

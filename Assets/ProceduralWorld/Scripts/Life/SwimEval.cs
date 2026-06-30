@@ -506,6 +506,19 @@ namespace ProceduralWorld.Life
             return Sanitize(new SwimPerf { cruiseSpeed = cruise, costOfTransport = cot, reactiveRatio = gamma });
         }
 
+        /// Reconstructed BODY MASS (in sim-mass units) -- the SAME mBody that sits in
+        /// SwimPerf.costOfTransport's denominator, exposed so a caller can form the SI mechanical-work product
+        /// COT·BodyMass WITHOUT duplicating the reconstruction math. COT is inflated ~250× by the abstract
+        /// density gene and this mass is deflated ~250× by that SAME gene, so the two cancel inside the product
+        /// (= genuine SI MechWork Joules). NEVER pair COT with c.mass instead -- Morpho.mass uses a FIXED
+        /// density (4), not the gene, so the cancellation breaks. Pure/deterministic; draws NO RNG.
+        public static float BodyMass(BodyGenome g)
+        {
+            var segs = Reconstruct(g, out _);
+            CenterOfMass(segs, out float mBody);
+            return mBody;
+        }
+
         static Vector3 Horizontal(Vector3 v) { v.y = 0f; return v; }
 
         /// Replace any NaN/Inf with conservative finite defaults so a degenerate genome cannot leak a
