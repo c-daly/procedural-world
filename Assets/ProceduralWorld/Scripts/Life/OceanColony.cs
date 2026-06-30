@@ -1111,12 +1111,18 @@ namespace ProceduralWorld.Life
                     int serial = _taxonomy.SerialOf(c.plan);
                     if (serial >= 0 && _swimCache.TryGetPerf(serial, out var perf))
                     {
-                        // REALIZED displacement since last tick (post-Move for far bodies; latest ColonyAvatars.Sync
-                        // write for avatars, fixing the old posPreMove dist≈0). c.posLoco is advanced AFTER the burn
-                        // block below, so this reads last tick's end-pos. TUNING CAVEAT: this |Δpos| includes PASSIVE
-                        // drift/current, not only active swimming -- charging passive transport as locomotion work is a
-                        // tuning consideration to refine during the live LocoCostGain ramp (NOT changed now; just flagged).
-                        float dist = (c.pos - c.posLoco).magnitude;
+                        // REALIZED SWIMMING displacement since last tick (post-Move for far bodies; latest
+                        // ColonyAvatars.Sync write for avatars, fixing the old posPreMove dist~0). c.posLoco is
+                        // advanced AFTER the burn block below, so (c.pos - c.posLoco) is last tick's end-pos delta.
+                        // DRIFT-VS-SWIM RESOLVED (was the flagged caveat): a neutrally-buoyant body carried by the
+                        // current does ZERO hydrodynamic work, so the cost is charged on motion RELATIVE TO THE LOCAL
+                        // WATER, not the ground frame. Passive drift over this interval is CurrentVel(c.pos)*cDt -- the
+                        // SAME current Move(c,cDt) integrated, over the SAME one-processing-tick interval posLoco spans
+                        // (Move runs once per processing tick, posLoco advances right after). Subtracting it leaves only
+                        // the active swim: a pure drifter -> swimDelta~0 -> ~0 loco cost; a body swimming against/across
+                        // the current still pays for that real relative motion.
+                        Vector3 swimDelta = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;
+                        float dist = swimDelta.magnitude;
                         float work = perf.costOfTransport * MBodyEval(c) * dist;   // SI mechanical work [J] (abstract density cancels)
                         dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
                         if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
