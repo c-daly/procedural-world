@@ -140,11 +140,18 @@ The forward traveling wave (`ampDeg`, `phase = -depth*swimWave`, `swimFreq`) is 
 > Mirror-side note: for a laterally-mirrored body the bias must break left/right symmetry coherently. `sg.depth` (always ≥0) bends the whole backbone one way; the sign of `turnCmd` chooses the direction. If a genome's mirrored joints need opposite-sign bias to bend as one arc, multiply by `sg.side` as well (`+ _turnCmd * sg.depth * sg.side` is the alternative). This is an **Open Choice** (§8.C) to settle against a real mirrored genome — both are emergent (a body-shape bias), neither is a heading fiat.
 
 ### 4.2 The motor policy (deterministic placeholder for the brain)
-`turnCmd` is set **once per FixedTick**, before the substep loop, by a simple proportional policy on heading error:
+`turnCmd` is set **once per FixedTick**, before the substep loop, by a simple proportional policy on the **travel-direction** error:
 ```
-float errRad = SignedAngle(_fThrust, _desiredHeading, Vector3.up) * Deg2Rad;   // _fThrust = current heading
-_turnCmd     = Clamp(errRad * _gainK, -_maxTurnCmd, +_maxTurnCmd);
+Vector3 travel = Horizontal(_vCom);                                             // direction of TRAVEL (COM velocity)
+Vector3 head   = travel.sqrMagnitude > MinSpeedSq ? travel.normalized           // ... falls back to the body axis
+                                                  : _orientation * forward;     //     below a small speed (at rest)
+float errRad   = SignedAngle(head, _desiredHeading, Vector3.up) * Deg2Rad;
+_turnCmd       = Clamp(-errRad * _gainK, -_maxTurnCmd, +_maxTurnCmd);           // NOTE the sign (see below)
 ```
+**Heading is the direction of TRAVEL (COM velocity), NOT the nose orientation** (`_orientation*forward`). A symmetric gait swims a *straight COM path* while the **nose recoils ±~17° every stroke** (verified 2026-07-01: the COM path is dead-straight; the "spurious yaw" was the recoiling nose being measured as if it were the heading). Steering on the nose chases that recoil and oscillates; steering on the velocity is smooth. Below `MinSpeedSq` (spawn / at rest) the travel direction is ill-defined, so the body axis is the fallback.
+
+**Sign:** a `+turnCmd` produces a **−yaw of the trajectory** (measured directly via a held-command turn-authority probe), so the corrective command **negates** the error (`-errRad*_gainK`) for negative feedback — the opposite sign from a naïve nose-based reading.
+
 This is the **CONTROL layer** — explicitly a placeholder. The honest layering the owner asked for:
 - **MECHANICS** (asymmetric gait → wake → yaw torque → rotation): pure emergent physics, faithful, no fiat. This is permanent.
 - **CONTROL** (how much to bias the gait toward the goal): a motor command. Today a deterministic P-controller on heading error. Later: the evolved/learned brain (PyTorch bridge) emits `turnCmd` (and eventually per-joint biases) instead. The seam is `_turnCmd` — swapping the policy never touches the force law.

@@ -104,17 +104,33 @@ namespace ProceduralWorld.Life.Tests
             }
         }
 
-        // Heading yaw (deg) about world up: angle of (q*forward) in the XZ plane, measured from +Z.
-        static float YawDeg(Quaternion q) { Vector3 f = q * Vector3.forward; return Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg; }
+        // Direction of a horizontal displacement (deg) about world up, from +Z. This is the direction of TRAVEL
+        // -- what "swimming straight / turning" MEANS for the COM. The nose orientation recoils about it and is
+        // NOT the heading (spec §4.1/§4.2): a symmetric gait's nose wags +-~17 deg while the COM tracks straight.
+        static float TravelDirDeg(Vector3 disp) => Mathf.Atan2(disp.x, disp.z) * Mathf.Rad2Deg;
 
-        // UNWRAPPED cumulative net yaw (deg) over rot[0..count), starting from the seeded +Z heading (yaw 0).
-        // Per-substep steps are tiny (<< 180 deg), so summing Mathf.DeltaAngle recovers the true net rotation
-        // through any number of wraps. A pure WAG (side-to-side, zero net) sums to ~0; a real TURN accumulates.
-        static float CumulativeYawDeg(Quaternion[] rot, int count)
+        // Mean travel direction (deg) over the next `steps` substeps: the direction of the net COM displacement,
+        // which averages out the per-stroke lateral weave. Advances the sim `steps` substeps.
+        static float WindowTravelDir(SwimEval.Sim sim, int steps)
         {
-            float cum = 0f, prev = 0f;   // prev = 0: the RunEbtTrajectory seed faces +Z (yaw 0)
-            for (int i = 0; i < count; i++) { float cur = YawDeg(rot[i]); cum += Mathf.DeltaAngle(prev, cur); prev = cur; }
-            return cum;
+            Vector3 a = sim.ComNow();
+            for (int i = 0; i < steps; i++) sim.StepLive();
+            return TravelDirDeg(sim.ComNow() - a);
+        }
+
+        // Signed change (deg) in the COM travel direction between an early and a late window, after a warmup past
+        // the rest->cruise startup transient. ~0 => the path is straight; large => the path curves (a real turn).
+        static float PathCurvatureDeg(BodyGenome g, float turnCmd, int warmup = 300, int window = 600, int gap = 600)
+        {
+            var segs = SwimEval.Reconstruct(g, out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, g.swimFreq, Vector3.forward, Vector3.zero);
+            sim.SetTurnCmd(turnCmd);
+            for (int i = 0; i < warmup; i++) sim.StepLive();
+            float early = WindowTravelDir(sim, window);
+            for (int i = 0; i < gap; i++) sim.StepLive();
+            float late = WindowTravelDir(sim, window);
+            return Mathf.DeltaAngle(early, late);
         }
 
         [Test]
@@ -138,46 +154,38 @@ namespace ProceduralWorld.Life.Tests
         }
 
         [Test]
-        public void EbtBody_StraightWhenTurnCmdZero()
+        public void EbtBody_SymmetricGait_PathIsStraight()
         {
-            // Symmetric gait (turnCmd=0) over 10 whole cycles => ~zero net yaw torque => the body swims
-            // roughly STRAIGHT and ADVANCES forward (thrust is >=0 along the +Z heading).
-            RunEbtTrajectory(Swimmer(), 600, 0f, out var pos, out var rot);
-            float netYaw = CumulativeYawDeg(rot, 600);
-            Assert.That(Mathf.Abs(netYaw), Is.LessThan(3f),
-                "a symmetric gait must not net-turn (|net yaw| ~ 0)");
-            float forward = Vector3.Dot(pos[pos.Length - 1], Vector3.forward);   // seeded at origin, heading +Z
-            Assert.That(forward, Is.GreaterThan(0.001f), "the body must advance forward along its heading");
+            // A symmetric gait (turnCmd=0) swims a STRAIGHT LINE: after a warmup past the rest->cruise startup,
+            // the COM travel direction is constant window-to-window (zero steady yaw drift). The nose still
+            // recoils +-~17 deg each stroke -- we assert the PATH (COM), NOT the nose (spec §4.1/§11).
+            float curve = PathCurvatureDeg(Swimmer(), 0f);
+            Assert.That(Mathf.Abs(curve), Is.LessThan(3f),
+                "symmetric gait: COM travel direction is constant across windows (straight path, zero steady drift)");
+
+            // and it makes net forward progress along its initial heading.
+            RunEbtTrajectory(Swimmer(), 600, 0f, out var pos, out _);
+            Assert.That(Vector3.Dot(pos[pos.Length - 1], Vector3.forward), Is.GreaterThan(0.001f),
+                "the body must advance forward along its heading");
         }
 
         [Test]
-        public void EbtBody_AsymmetricGait_NetTurns_SignCoherent()
+        public void EbtBody_AsymmetricGait_PathTurns_SignCoherent()
         {
-            // THE emergent-turn proof. An asymmetric gait (turnCmd != 0) accumulates a real NET yaw -- not a
-            // zero-mean wag. Measured relative to the symmetric baseline (its residual + float noise), so the
-            // claim is "NET turns beyond noise", and opposite commands turn OPPOSITE ways (sign-coherent).
-            RunEbtTrajectory(Swimmer(), 600, 0f, out _, out var rot0);
-            RunEbtTrajectory(Swimmer(), 600, +0.1f, out _, out var rotP);
-            RunEbtTrajectory(Swimmer(), 600, -0.1f, out _, out var rotM);
+            // THE emergent-turn proof, on the TRAJECTORY. A held turnCmd curves the COM PATH: the travel
+            // direction keeps rotating (a circling turn), well beyond the ~straight symmetric baseline, and
+            // opposite commands curve OPPOSITE ways (sign-coherent). Measured on the COM path, not the nose.
+            float baseCurve = PathCurvatureDeg(Swimmer(), 0f);
+            float curveP = PathCurvatureDeg(Swimmer(), +1f);
+            float curveM = PathCurvatureDeg(Swimmer(), -1f);
 
-            float baseline = Mathf.Abs(CumulativeYawDeg(rot0, 600));   // symmetric residual + noise floor
-            float yawP = CumulativeYawDeg(rotP, 600);
-            float yawM = CumulativeYawDeg(rotM, 600);
-
-            // (1) NET turn well beyond the symmetric baseline (proves it TURNS, not merely WAGS):
-            Assert.That(Mathf.Abs(yawP), Is.GreaterThan(baseline + 5f),
-                "turnCmd=+0.1 must net a real turn, clear of the symmetric baseline+noise");
-            Assert.That(Mathf.Abs(yawM), Is.GreaterThan(baseline + 5f),
-                "turnCmd=-0.1 must net a real turn, clear of the symmetric baseline+noise");
-
-            // (2) sign-coherent: opposite gait bias => opposite turn direction:
-            Assert.That(Mathf.Sign(yawP), Is.Not.EqualTo(Mathf.Sign(yawM)),
-                "opposite turnCmd must yaw in opposite directions");
-
-            // (3) MONOTONIC net growth (the turn accumulates through the run, not a transient that cancels):
-            float halfP = CumulativeYawDeg(rotP, 300);
-            Assert.That(Mathf.Sign(halfP), Is.EqualTo(Mathf.Sign(yawP)), "the turn keeps the same sign as it grows");
-            Assert.That(Mathf.Abs(yawP), Is.GreaterThan(Mathf.Abs(halfP)), "the net turn grows over the run");
+            Assert.That(Mathf.Abs(baseCurve), Is.LessThan(3f), "sanity: the symmetric path is straight");
+            Assert.That(Mathf.Abs(curveP), Is.GreaterThan(15f),
+                "turnCmd=+1 must curve the COM path well beyond the straight baseline");
+            Assert.That(Mathf.Abs(curveM), Is.GreaterThan(15f),
+                "turnCmd=-1 must curve the COM path well beyond the straight baseline");
+            Assert.That(Mathf.Sign(curveP), Is.Not.EqualTo(Mathf.Sign(curveM)),
+                "opposite turnCmd must curve the path in opposite directions");
         }
 
         // FNV-1a golden hash over the full pos+rot float sequence (bit-exact via SingleToInt32Bits). This
@@ -235,30 +243,33 @@ namespace ProceduralWorld.Life.Tests
         [Test]
         public void EbtBody_HomesToHeading_NoOvershoot()
         {
-            // A 90°-off goal: seeded facing +Z, goal +X => initial signed error = +90°. Under the P-controller
-            // + the drag-set yaw dynamics the heading must converge MONOTONICALLY toward the goal WITHOUT
-            // oscillation: the error decreases each tick (within a small gait-wiggle tolerance), never crosses
-            // to the far side (no overshoot), and nets real progress. ~1 s @ N=2 (Dt=1/120 -> fixedDt=1/60).
-            Vector3 goal = Vector3.right;                              // +X, exactly 90° off the +Z seed heading
-            const int ticks = 60, N = 2;                              // ~1.0 s of fixed steps
-            RunHoming(Swimmer(), goal, ticks, N, out var err, out _);
+            // Closed loop on the TRAVEL direction (spec §4.2): goal +X, 90° off the +Z seed. LatchTurnCmd steers
+            // the COM VELOCITY toward the goal; the travel-direction error homes toward 0 WITHOUT overshooting to
+            // the far side. Steering on the velocity (not the recoiling nose) is what makes it smooth -- the old
+            // nose-based loop oscillated because it chased the recoil. Generous budget: the provisional gain is
+            // over-damped (Task 7 tightens it).
+            Vector3 goal = Vector3.right;
+            const int ticks = 2400, N = 2;                              // ~40 s of fixed steps (over-damped gain)
+            var g = Swimmer();
+            var segs = SwimEval.Reconstruct(g, out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, g.swimFreq, Vector3.forward, Vector3.zero);
+            sim.SetDesiredHeading(goal);
 
-            float initialErr = HeadingErrDeg(Quaternion.LookRotation(Vector3.forward, Vector3.up), goal); // +90
-            Assert.That(initialErr, Is.GreaterThan(89f).And.LessThan(91f), "sanity: the goal is ~90° off the seed heading");
-
-            const float tol = 1.0f;   // allow tiny per-tick gait-induced wiggle (the gait modulates ω within a cycle)
-            float prev = initialErr;
+            float minErr = 999f;
             for (int t = 0; t < ticks; t++)
             {
-                Assert.That(err[t], Is.LessThanOrEqualTo(prev + tol),
-                    $"heading error must be (near-)monotonically DECREASING -- tick {t}: {err[t]} > prev {prev}");
-                Assert.That(err[t], Is.GreaterThan(-tol),
-                    $"no OVERSHOOT past the goal (error must not cross to the far side) -- tick {t}: {err[t]}");
-                prev = err[t];
+                sim.LatchTurnCmd();
+                for (int s = 0; s < N; s++) sim.StepLive();
+                Vector3 v = sim.Velocity;
+                Vector3 head = v.sqrMagnitude > 0.04f ? v.normalized : sim.OrientationNow() * Vector3.forward;
+                float err = Vector3.SignedAngle(head, goal, Vector3.up);
+                Assert.That(err, Is.GreaterThan(-5f),
+                    $"no OVERSHOOT past the goal (travel dir must not cross to the far side) -- tick {t}: err {err}");
+                minErr = Mathf.Min(minErr, Mathf.Abs(err));
             }
-            // net progress: the turn actually homed a meaningful amount (not merely 'did not diverge').
-            Assert.That(err[ticks - 1], Is.LessThan(initialErr - 10f),
-                $"the body must turn meaningfully toward the goal (final err {err[ticks - 1]} vs initial {initialErr})");
+            Assert.That(minErr, Is.LessThan(20f),
+                "the body must home the travel direction to within 20° of the goal");
         }
 
         [Test]

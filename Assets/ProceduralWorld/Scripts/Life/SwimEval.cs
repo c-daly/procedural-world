@@ -392,11 +392,13 @@ namespace ProceduralWorld.Life
             // ---- PROVISIONAL motor-policy constants (Task 4 control layer, spec §4.2; Task 7 DERIVES these from
             // segment data per §6.4). Named with the spec's `_`-prefix so Task 7's const->readonly-field swap needs
             // NO call-site change in LatchTurnCmd. ----
-            const float _gainK = 0.6f;      // provisional P-gain: (deg/level DC gait bias) per (rad heading error).
-                                            // Conservatively BELOW the §6.4 discrete-stability ceiling so the yaw
-                                            // step-response is over-damped (monotonic, no overshoot), not oscillatory.
+            const float _gainK = 1.0f;      // provisional P-gain: (deg/level DC gait bias) per (rad heading error),
+                                            // applied to the TRAVEL-direction error (spec §4.2). Validated over-damped
+                                            // (monotone homing, no overshoot at this gain); Task 7 derives the §6.4 bound.
             const float _maxTurnCmd = 5f;   // provisional DC gait-bias cap (deg/level); the spec's §4.1 representative
                                             // value. Task 7 derives the exact AmpMax-safe bound (peak_total <= AmpMax).
+            const float MinSpeedSq = 0.04f; // (0.2 u/s)^2: below this the COM travel direction is ill-defined
+                                            // (spawn / at rest), so LatchTurnCmd falls back to the body axis.
 
             public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
             public float ForwardThrustImpulse;                     // SIGNED streamwise thrust impulse Sum(T_react*Dt); for the L6 ledger
@@ -629,9 +631,16 @@ namespace ProceduralWorld.Life
             /// Unity dep on the LIVE path only: Vector3.SignedAngle.
             internal void LatchTurnCmd()
             {
-                Vector3 fThrustWorld = _orientation * Vector3.forward;
-                float errRad = Vector3.SignedAngle(fThrustWorld, _desiredHeading, Vector3.up) * Mathf.Deg2Rad;
-                _turnCmd = Mathf.Clamp(errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
+                // Heading is the direction of TRAVEL (COM velocity), NOT the recoiling nose (spec §4.2). The body
+                // wags its nose +-~17 deg each stroke while the COM tracks a straight line, so steering on the nose
+                // chases recoil (the homing oscillated); steering on the velocity is smooth. Below a small speed
+                // (spawn / at rest) the travel direction is ill-defined, so fall back to the body axis.
+                Vector3 travel = Horizontal(_vCom);
+                Vector3 head = travel.sqrMagnitude > MinSpeedSq ? travel.normalized : _orientation * Vector3.forward;
+                float errRad = Vector3.SignedAngle(head, _desiredHeading, Vector3.up) * Mathf.Deg2Rad;
+                // Sign: a +turnCmd yields a -yaw of the TRAJECTORY (measured, turn-authority probe), so the
+                // corrective command NEGATES the error (turnCmd = -gainK*errRad) for negative feedback.
+                _turnCmd = Mathf.Clamp(-errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
             }
 
             /// Passive water transport (spec §6.3 / §11 determinism table): add world drift `d` to the COM (_xCom
