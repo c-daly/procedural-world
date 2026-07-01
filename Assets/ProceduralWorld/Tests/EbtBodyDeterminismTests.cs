@@ -195,6 +195,129 @@ namespace ProceduralWorld.Life.Tests
             Assert.That(Fnv1a(pos, rot), Is.EqualTo(EXPECTED));
         }
 
+        // ==========================================================================================
+        // TASK 4 -- the CONTROL LAYER (motor policy + drift + saturation) and the §11.1 faithfulness guard.
+        // These drive the LIVE surface through LatchTurnCmd (the deterministic P-controller) rather than the
+        // raw SetTurnCmd hook, so they exercise the real turn loop end-to-end. Still pure: no navRng, no
+        // Time.*, no GameObjects. Numerical thresholds/gains are PROVISIONAL (Task 7 calibrates); the SHAPE
+        // of each assertion (monotone, sub-clamp, transport-not-impulse) is the durable contract.
+        // ==========================================================================================
+
+        // MaxOmega mirror (Sim.MaxOmega is private): the numerical yaw-rate backstop that a DRAG-set turn must
+        // never reach (§11.1). Kept in sync with SwimEval.Sim.MaxOmega by hand.
+        const float MaxOmegaMirror = 8f;
+
+        // Signed heading error (deg) from the current orientation's forward to the goal heading, about world up.
+        static float HeadingErrDeg(Quaternion orient, Vector3 desired)
+            => Vector3.SignedAngle(orient * Vector3.forward, desired, Vector3.up);
+
+        // Drive one live body toward a fixed goal heading for `ticks` FixedTicks. Per tick: LatchTurnCmd() once,
+        // then StepLive()xN (N substeps). Records the per-tick signed heading error (deg) and EVERY substep's
+        // yaw rate ω (rad/s). Seeded at the origin facing +Z, so the initial error is SignedAngle(+Z, desired).
+        static void RunHoming(BodyGenome g, Vector3 desired, int ticks, int N,
+                              out float[] errDeg, out float[] omega)
+        {
+            var segs = SwimEval.Reconstruct(g, out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, g.swimFreq, Vector3.forward, Vector3.zero);
+            sim.SetDesiredHeading(desired);
+            errDeg = new float[ticks];
+            omega = new float[ticks * N];
+            int k = 0;
+            for (int t = 0; t < ticks; t++)
+            {
+                sim.LatchTurnCmd();                                   // P-controller: read current heading vs goal
+                for (int s = 0; s < N; s++) { sim.StepLive(); omega[k++] = sim.OmegaNow(); }
+                errDeg[t] = HeadingErrDeg(sim.OrientationNow(), desired);
+            }
+        }
+
+        [Test]
+        public void EbtBody_HomesToHeading_NoOvershoot()
+        {
+            // A 90°-off goal: seeded facing +Z, goal +X => initial signed error = +90°. Under the P-controller
+            // + the drag-set yaw dynamics the heading must converge MONOTONICALLY toward the goal WITHOUT
+            // oscillation: the error decreases each tick (within a small gait-wiggle tolerance), never crosses
+            // to the far side (no overshoot), and nets real progress. ~1 s @ N=2 (Dt=1/120 -> fixedDt=1/60).
+            Vector3 goal = Vector3.right;                              // +X, exactly 90° off the +Z seed heading
+            const int ticks = 60, N = 2;                              // ~1.0 s of fixed steps
+            RunHoming(Swimmer(), goal, ticks, N, out var err, out _);
+
+            float initialErr = HeadingErrDeg(Quaternion.LookRotation(Vector3.forward, Vector3.up), goal); // +90
+            Assert.That(initialErr, Is.GreaterThan(89f).And.LessThan(91f), "sanity: the goal is ~90° off the seed heading");
+
+            const float tol = 1.0f;   // allow tiny per-tick gait-induced wiggle (the gait modulates ω within a cycle)
+            float prev = initialErr;
+            for (int t = 0; t < ticks; t++)
+            {
+                Assert.That(err[t], Is.LessThanOrEqualTo(prev + tol),
+                    $"heading error must be (near-)monotonically DECREASING -- tick {t}: {err[t]} > prev {prev}");
+                Assert.That(err[t], Is.GreaterThan(-tol),
+                    $"no OVERSHOOT past the goal (error must not cross to the far side) -- tick {t}: {err[t]}");
+                prev = err[t];
+            }
+            // net progress: the turn actually homed a meaningful amount (not merely 'did not diverge').
+            Assert.That(err[ticks - 1], Is.LessThan(initialErr - 10f),
+                $"the body must turn meaningfully toward the goal (final err {err[ticks - 1]} vs initial {initialErr})");
+        }
+
+        [Test]
+        public void EbtBody_TurnRate_NotClampLimited()
+        {
+            // THE §11.1 faithfulness guard. During a normal 90° turn the steady yaw rate is set by the yaw
+            // FORM-DRAG torque (Cyaw·ω²), NOT by the MaxOmega numerical clamp. Assert |ω| NEVER reaches
+            // MaxOmega across the whole turn. FAILS BY DESIGN if the turn were clamp-set (ω would peg MaxOmega)
+            // -- which is exactly the covert kinematic fiat the momentum-integrated form-drag torque removes.
+            RunHoming(Swimmer(), Vector3.right, 60, 2, out _, out var omega);
+
+            float maxAbs = 0f;
+            for (int i = 0; i < omega.Length; i++)
+            {
+                float a = Mathf.Abs(omega[i]);
+                if (a > maxAbs) maxAbs = a;
+                Assert.That(a, Is.LessThan(MaxOmegaMirror),
+                    $"yaw rate must be DRAG-set, never reach the numerical clamp (§11.1) -- substep {i}: |ω|={a} >= {MaxOmegaMirror}");
+            }
+            // and the turn was REAL (non-vacuous): the body actually developed a yaw rate well above float noise,
+            // yet still sat comfortably below the clamp (drag-set, not clamp-set).
+            Assert.That(maxAbs, Is.GreaterThan(0.01f), "the turn must actually produce a yaw rate (non-vacuous guard)");
+            Assert.That(maxAbs, Is.LessThan(MaxOmegaMirror),
+                $"peak |ω| ({maxAbs}) sits below the MaxOmega backstop -- the rate is drag-set (§11.1)");
+        }
+
+        [Test]
+        public void EbtBody_Drift_IsTransportNotImpulse()
+        {
+            // Passive water transport advances the COM but must NOT enter the velocity (spec §6.3): AddWorldDrift
+            // adds to _xCom, never to _vCom. Two identical bodies (turnCmd=0, same seed, same substeps); the
+            // second ALSO gets AddWorldDrift(waterVel·Dt·N). Its COM must lead by EXACTLY that transport while
+            // its velocity stays bit-identical to the undrifted control (drift is transport, not an impulse).
+            var g = Swimmer();
+            var segs = SwimEval.Reconstruct(g, out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            const int N = 2;
+            Vector3 waterVel = new Vector3(1f, 0f, 0f);
+
+            var ctrl = SwimEval.Sim.CreateLive(segs, tail, mBody, g.swimFreq, Vector3.forward, Vector3.zero);
+            ctrl.SetTurnCmd(0f); ctrl.SetWaterVel(waterVel);
+            for (int s = 0; s < N; s++) ctrl.StepLive();
+
+            var drift = SwimEval.Sim.CreateLive(segs, tail, mBody, g.swimFreq, Vector3.forward, Vector3.zero);
+            drift.SetTurnCmd(0f); drift.SetWaterVel(waterVel);
+            for (int s = 0; s < N; s++) drift.StepLive();
+            Vector3 transport = waterVel * SwimEval.Dt * N;
+            drift.AddWorldDrift(transport);
+
+            Vector3 comDelta = drift.ComNow() - ctrl.ComNow();
+            Assert.That(comDelta, Is.EqualTo(transport).Using(Vec()),
+                "AddWorldDrift must advance the COM by exactly waterVel·Dt·N (passive transport)");
+
+            // velocity is unchanged by the drift (transport, NOT an impulse the drag would then fight):
+            AssertBitEqual(drift.Velocity.x, ctrl.Velocity.x, 0, "vCom.x unchanged by drift");
+            AssertBitEqual(drift.Velocity.y, ctrl.Velocity.y, 0, "vCom.y unchanged by drift");
+            AssertBitEqual(drift.Velocity.z, ctrl.Velocity.z, 0, "vCom.z unchanged by drift");
+        }
+
         // ---------- hashing / bit-exact helpers ----------
         static void AssertBitEqual(float a, float b, int i, string what)
             => Assert.That(System.BitConverter.SingleToInt32Bits(a), Is.EqualTo(System.BitConverter.SingleToInt32Bits(b)),

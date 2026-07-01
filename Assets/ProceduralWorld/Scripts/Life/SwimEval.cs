@@ -359,6 +359,10 @@ namespace ProceduralWorld.Life
             readonly float _cd;
             readonly Vector3 _fThrust, _nThrust;     // frozen heading (forward) + lateral unit, horizontal
             readonly float _mt;                      // trailing-edge transverse added mass per unit length
+            readonly float _Cyaw;                    // yaw FORM-DRAG coefficient (Part A / §11.1): τ_drag = -Cyaw·ω|ω|,
+                                                     // = 0.5·ρ·Cd·Σ_j(areaX_j·rPlanar_j²) at the REST pose (per-body
+                                                     // constant, physical -- NOT a free dial). Read ONLY by StepLive
+                                                     // (live path); inert on the one-shot Evaluate/RunEpisode path.
 
             readonly Vector3[] _pos, _prevPos;
             readonly Quaternion[] _rot;
@@ -382,9 +386,17 @@ namespace ProceduralWorld.Life
 
             // ---- PROVISIONAL angular constants (Task 7 DERIVES these at construction from segment data,
             // spec §6.4 / §E). Placeholder values now so StepLive is exercisable; commented as provisional. ----
-            const float AngDampK = 2f;     // yaw form-drag rate (1/s): dissipative decay applied to _omegaY each step
             const float MaxOmega = 8f;     // yaw-rate NUMERICAL BACKSTOP (rad/s), NOT a design dial (§7.2/§11.1);
-                                           // a normal turn must be drag-set, never reach this (asserted in Task 4/7)
+                                           // a normal turn is DRAG-set by _Cyaw and must NEVER reach this (Task 4/7 guard)
+
+            // ---- PROVISIONAL motor-policy constants (Task 4 control layer, spec §4.2; Task 7 DERIVES these from
+            // segment data per §6.4). Named with the spec's `_`-prefix so Task 7's const->readonly-field swap needs
+            // NO call-site change in LatchTurnCmd. ----
+            const float _gainK = 0.6f;      // provisional P-gain: (deg/level DC gait bias) per (rad heading error).
+                                            // Conservatively BELOW the §6.4 discrete-stability ceiling so the yaw
+                                            // step-response is over-damped (monotonic, no overshoot), not oscillatory.
+            const float _maxTurnCmd = 5f;   // provisional DC gait-bias cap (deg/level); the spec's §4.1 representative
+                                            // value. Task 7 derives the exact AmpMax-safe bound (peak_total <= AmpMax).
 
             public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
             public float ForwardThrustImpulse;                     // SIGNED streamwise thrust impulse Sum(T_react*Dt); for the L6 ledger
@@ -395,6 +407,7 @@ namespace ProceduralWorld.Life
                 _fThrust = fThrust;
                 _nThrust = Vector3.Cross(Vector3.up, fThrust).normalized;   // lateral horizontal unit
                 _mt = segs.Count > 0 ? TailMassPerLength(segs[tail]) : 0f;
+                _Cyaw = ComputeCyaw(segs, cd);                              // rest-pose yaw form-drag coeff (Part A/§11.1)
                 _pos = new Vector3[segs.Count];
                 _prevPos = new Vector3[segs.Count];
                 _rot = new Quaternion[segs.Count];
@@ -422,6 +435,30 @@ namespace ProceduralWorld.Life
                 sim._lastGoodXCom = spawnPos;     // finite-guard fallback seed (used by StepLive in Task 3)
                 // _vCom = 0, _t = 0, _omegaY = 0, _Lyaw = 0, _turnCmd = 0 (defaults / ctor-set) -> at-rest, straight.
                 return sim;
+            }
+
+            // Yaw FORM-DRAG coefficient Cyaw (Part A / §11.1), a PHYSICAL per-body constant approximated at the
+            // REST pose: Cyaw = 0.5·ρ·Cd · Σ_j ( lateralArea_j · rPlanar_j² ), where lateralArea_j is the segment's
+            // broadside (side) face `areaX` = (2b)(2c) -- the drag-relevant lateral face a body sweeps through the
+            // water as it yaws -- and rPlanar_j² = dx² + dz² is the PLANAR moment arm² about the rest-pose body-frame
+            // COM (`CenterOfMass`, the same mass-weighted restPos centroid the rest of Sim uses). Folded into tauYaw
+            // as -Cyaw·ω|ω| (quadratic, echoing the axial 0.5·ρ·Cd·areaZ·v² drag) so the STEADY turn rate is set by
+            // the physics (τ_thrust = Cyaw·ω² at the drag-limited ω), momentum-integrated -- not clamp-set.
+            // APPROXIMATION (documented): evaluated once at the rest pose; the gait's per-step variation of the arms
+            // and the tilt of each face are a second-order modulation of the DC dissipation, so a constant coeff is
+            // a faithful, cheap, allocation-free stand-in (no per-step recompute in the hot loop).
+            static float ComputeCyaw(List<Segment> segs, float cd)
+            {
+                if (segs.Count == 0) return 0f;
+                Vector3 com = CenterOfMass(segs, out _);      // rest-pose body-frame COM (mass-weighted restPos)
+                float sum = 0f;
+                for (int j = 0; j < segs.Count; j++)
+                {
+                    float dx = segs[j].restPos.x - com.x;
+                    float dz = segs[j].restPos.z - com.z;      // planar arm (yaw is about world/body up)
+                    sum += segs[j].areaX * (dx * dx + dz * dz); // areaX = broadside (side) face = (2b)(2c)
+                }
+                return 0.5f * RhoWater * cd * sum;
             }
 
             public Vector3 Velocity => _vCom;
@@ -470,6 +507,10 @@ namespace ProceduralWorld.Life
             internal Vector3 ComNow() => _live ? _xCom : ComWorld();
 
             internal Quaternion OrientationNow() => _orientation;
+
+            // Yaw angular velocity (rad/s) accessor -- the §11.1 guard test asserts |OmegaNow()| never reaches
+            // MaxOmega during a normal turn (drag-set, not clamp-set). Read-only view of _omegaY.
+            internal float OmegaNow() => _omegaY;
 
             // Tail TIP world point in the body frame (excludes _xCom): the tail CENTER plus the tail's OWN
             // flexed +z axis times its half-length c. Unlike _pos[_tail] (the center), the tip MOVES with the
@@ -556,6 +597,65 @@ namespace ProceduralWorld.Life
             // LatchTurnCmd P-controller). Non-zero => the Pose(+turnCmd*depth) bias engages and the emergent
             // yaw torque appears. INERT to the one-shot path (which never calls it).
             internal void SetTurnCmd(float c) => _turnCmd = c;
+
+            // ======================================================================================
+            // CONTROL LAYER (Task 4; spec §4.2 / §6.3 / §7.2 / §11.1) -- the deterministic motor policy +
+            // passive water transport + numerical saturation backstops. This is the *placeholder brain*
+            // seam: LatchTurnCmd sets _turnCmd (a gait-SHAPE bias) from heading error; the TURN itself is
+            // emergent physics in StepLive -- there is NO fiat in the force law. Latched ONCE per FixedTick
+            // and reused across the N substeps. All INERT on the one-shot Evaluate/RunEpisode path (never
+            // called there). No RNG, no Time.*, allocation-free.
+            // ======================================================================================
+
+            /// Latch the XZ goal heading (from FoodHeading, drawn on the fixed step). Stored horizontal + unit;
+            /// a degenerate (near-zero) input leaves the previous heading unchanged.
+            internal void SetDesiredHeading(Vector3 xz)
+            {
+                Vector3 h = Horizontal(xz);
+                if (h.sqrMagnitude > 1e-8f) _desiredHeading = h.normalized;
+            }
+
+            /// Latch the world-frame water transport (from CurrentVel). Applied as passive DRIFT into the COM by
+            /// AddWorldDrift each substep -- NEVER injected as a _vCom impulse (spec §6.3 / §11 determinism table).
+            internal void SetWaterVel(Vector3 v) => _waterVel = v;
+
+            /// The motor policy (spec §4.2): a deterministic P-controller on heading error. `errRad` is the signed
+            /// yaw (rad) FROM the current heading (fThrustWorld = _orientation*forward) TO _desiredHeading; the
+            /// command `_turnCmd = clamp(errRad*_gainK, ±_maxTurnCmd)` is the DC gait-curvature bias that the
+            /// emergent force law (Pose +_turnCmd*depth -> asymmetric wake -> net yaw torque) turns into a real
+            /// turn. Sign: for heading +Z & goal +X, SignedAngle(+Z,+X,up)=+90° => +errRad => +_turnCmd; the +C-bend
+            /// curves the backbone toward +X, the mean r_tip.x>0 gives a +yaw torque (heading rotates toward the
+            /// goal) => NEGATIVE feedback with _gainK>0 (reasoned; USER-RUN homing test confirms). New bit-exact
+            /// Unity dep on the LIVE path only: Vector3.SignedAngle.
+            internal void LatchTurnCmd()
+            {
+                Vector3 fThrustWorld = _orientation * Vector3.forward;
+                float errRad = Vector3.SignedAngle(fThrustWorld, _desiredHeading, Vector3.up) * Mathf.Deg2Rad;
+                _turnCmd = Mathf.Clamp(errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
+            }
+
+            /// Passive water transport (spec §6.3 / §11 determinism table): add world drift `d` to the COM (_xCom
+            /// IS the COM on the live path, §11.3), NOT to _vCom. The wrapper calls this with _waterVel*Dt per
+            /// substep -- matching Move's `c.pos += CurrentVel*dt`: transport, not an impulse the drag would fight.
+            internal void AddWorldDrift(Vector3 d) => _xCom += d;
+
+            /// Numerical anti-explosion backstop ONLY (spec §7.2): cruise speed is REALLY bounded by the axial v²
+            /// drag saturation, not by this cap. Pass a VERY LARGE value; this exists so a degenerate genome cannot
+            /// leak an unbounded _vCom, never as a design ceiling.
+            internal void CapSpeed(float maxSpeed)
+            {
+                float sp = _vCom.magnitude;
+                if (sp > maxSpeed && sp > 1e-9f) _vCom *= maxSpeed / sp;
+            }
+
+            /// Numerical anti-explosion backstop ONLY (spec §7.2 / §11.1): the STEADY turn rate is set by the yaw
+            /// form-drag (_Cyaw) in StepLive, never by this cap. Scales BOTH _omegaY and _Lyaw by the same factor so
+            /// the cap is self-consistent with the momentum integrator (ω = _Lyaw/I is re-derived next step).
+            internal void CapAngularVelocity(float maxOmega)
+            {
+                float a = Mathf.Abs(_omegaY);
+                if (a > maxOmega && a > 1e-9f) { float r = maxOmega / a; _omegaY *= r; _Lyaw *= r; }
+            }
 
             // ======================================================================================
             // StepLive -- ONE deterministic rigid-body substep on the PARALLEL LIVE path (Task 3).
@@ -660,10 +760,16 @@ namespace ProceduralWorld.Life
 
                 // ---- ANGULAR MOMENTUM (§11.2): integrate L, derive ω = L/I (NOT ω with a varying I) ----
                 iYaw = Mathf.Max(iYaw, 1e-4f);                                    // epsilon-guard the degenerate body (§3.6)
+                // Real dissipative YAW FORM-DRAG torque (§11.1, Part A): quadratic in ω (echoing the axial v² drag
+                // law), folded into tauYaw BEFORE the momentum update so it is momentum-INTEGRATED. The old post-hoc
+                // `_omegaY *= (1 - AngDampK·Dt)` decay was a BUG under momentum integration: ω is recomputed from
+                // _Lyaw every step, so the decay was discarded next step, _Lyaw grew unbounded under sustained
+                // torque, and ω pegged the MaxOmega clamp -- a covert kinematic fiat. As a REAL torque, τ_thrust
+                // balances Cyaw·ω² at a drag-limited steady ω, so the clamp below never binds in a normal turn.
+                tauYaw += -_Cyaw * _omegaY * Mathf.Abs(_omegaY);
                 _Lyaw += tauYaw * Dt;
                 _omegaY = _Lyaw / iYaw;
-                _omegaY *= (1f - AngDampK * Dt);                                  // dissipative yaw form-drag (provisional; §6.4)
-                _omegaY = Mathf.Clamp(_omegaY, -MaxOmega, MaxOmega);             // numerical backstop only (§7.2/§11.1)
+                _omegaY = Mathf.Clamp(_omegaY, -MaxOmega, MaxOmega);             // PURE numerical backstop (§7.2/§11.1); must not bind in a normal turn
                 _orientation = Quaternion.Normalize(
                     Quaternion.AngleAxis(_omegaY * Dt * Mathf.Rad2Deg, Vector3.up) * _orientation);
 
