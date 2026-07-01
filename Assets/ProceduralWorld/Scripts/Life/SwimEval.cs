@@ -348,7 +348,9 @@ namespace ProceduralWorld.Life
         const float DragCoeff = 0.1f;
 
         // Per-CALL simulation state (NOT static -> no mutable static state, determinism preserved).
-        sealed class Sim
+        // `internal` (was private-nested) so the persistent live path (SteerableEbtBody) + the EditMode
+        // determinism tests can drive it via the CreateLive/StepLive surface; ALL fields stay private.
+        internal sealed class Sim
         {
             readonly List<Segment> _segs;
             readonly int _tail;
@@ -363,6 +365,20 @@ namespace ProceduralWorld.Life
 
             Vector3 _xCom, _vCom;
             float _t;
+
+            // ---- LIVE rigid-body state (Task 2, spec §2). INERT on the one-shot Evaluate/RunEpisode path:
+            // CreateLive is NEVER called there, so `_live` stays false, `_turnCmd` stays 0, and none of
+            // these fields enter any computation on that path -> the measurement path is bit-identical. ----
+            bool _live;                                    // true ONLY on the CreateLive (persistent) path
+            Quaternion _orientation = Quaternion.identity; // body-in-world rotation (field-initialised to
+                                                           // IDENTITY, not the (0,0,0,0) struct default; inert
+                                                           // on the one-shot path where it is never read)
+            float _omegaY;                                 // yaw angular velocity (rad/s), world up axis
+            float _Lyaw;                                   // yaw angular MOMENTUM (integrated; omega = L/I, §11.2)
+            float _turnCmd;                                // latched signed gait-bias (0 => Pose is unbiased)
+            Vector3 _desiredHeading;                       // latched XZ unit heading (FoodHeading, fixed step)
+            Vector3 _waterVel;                             // latched world transport (CurrentVel)
+            Vector3 _lastGoodXCom;                         // last finite COM -- finite-guard fallback (§6.2)
 
             public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
             public float ForwardThrustImpulse;                     // SIGNED streamwise thrust impulse Sum(T_react*Dt); for the L6 ledger
@@ -379,6 +395,27 @@ namespace ProceduralWorld.Life
                 _xCom = Vector3.zero; _vCom = v0; _t = 0f;
                 Pose(0f);
                 for (int i = 0; i < _pos.Length; i++) _prevPos[i] = _pos[i];   // zero initial flex velocity
+            }
+
+            /// LIVE construction path (Task 2; spec §7 + §11.3) -- a SEPARATE factory the one-shot
+            /// Evaluate/RunEpisode path NEVER calls, so it cannot perturb the measurement path. Builds a
+            /// persistent rigid body seeded so that ComNow() == spawnPos (COM-DIRECT: on the live path `_xCom`
+            /// IS the COM, §11.3), at rest (`_vCom`=0), with zero angular state and orientation facing the
+            /// horizontal heading. INERT until StepLive (Task 3) drives it. It reuses the existing ctor purely
+            /// for array allocation + the identical t=0 Pose/_prevPos seeding (with `_turnCmd` still 0, so that
+            /// Pose(0) is the unbiased pose); the ctor-stored `_fThrust`/`_nThrust`/`_cd` are inert on the live
+            /// path (Task 3 derives heading from `_orientation`).
+            internal static Sim CreateLive(List<Segment> segs, int tail, float mBody, float swimFreq, Vector3 fThrust, Vector3 spawnPos)
+            {
+                Vector3 fHat = Horizontal(fThrust);
+                fHat = fHat.sqrMagnitude > 1e-8f ? fHat.normalized : Vector3.forward;
+                var sim = new Sim(segs, tail, mBody, swimFreq, fHat, DragCoeff, Vector3.zero);
+                sim._live = true;
+                sim._orientation = Quaternion.LookRotation(fHat, Vector3.up);
+                sim._xCom = spawnPos;             // COM-DIRECT: `_xCom` holds the COM itself (§11.3), so ComNow()==spawnPos
+                sim._lastGoodXCom = spawnPos;     // finite-guard fallback seed (used by StepLive in Task 3)
+                // _vCom = 0, _t = 0, _omegaY = 0, _Lyaw = 0, _turnCmd = 0 (defaults / ctor-set) -> at-rest, straight.
+                return sim;
             }
 
             public Vector3 Velocity => _vCom;
@@ -400,6 +437,13 @@ namespace ProceduralWorld.Life
                     if (sg.hasJoint)
                     {
                         float theta = sg.ampDeg * Mathf.Sin(w * time + sg.phase);   // degrees
+                        // LIVE turning bias (spec §4.1): a progressive DC body bend, head->tail, that makes
+                        // the evolved gait asymmetric so the EBT force law produces a net yaw torque (Task 3).
+                        // GUARDED on `_turnCmd != 0f` so the one-shot measurement path -- where `_turnCmd` is
+                        // always the default 0 -- executes the ORIGINAL expression verbatim (no `+0f` add, hence
+                        // no -0.0f/+0.0f sign-of-zero drift) => Pose is BIT-IDENTICAL there. On the live path
+                        // (`_turnCmd != 0`) this adds `turnCmd*depth` degrees to each jointed segment.
+                        if (_turnCmd != 0f) theta += _turnCmd * sg.depth;
                         localFlexed = sg.localRot * Quaternion.AngleAxis(theta, Vector3.up);
                     }
                     _rot[j] = pRot * localFlexed;
@@ -414,7 +458,12 @@ namespace ProceduralWorld.Life
                 return _xCom + (_mBody > 1e-6f ? c / _mBody : Vector3.zero);
             }
 
-            public Vector3 ComNow() => ComWorld();
+            // The COM in world space. On the LIVE path `_xCom` IS the COM (COM-direct, §11.3), so ComNow
+            // returns it directly. On the one-shot path `_live` is false and this returns the ORIGINAL
+            // ComWorld() (where `_xCom` is the body origin) -> the measurement path is unchanged.
+            internal Vector3 ComNow() => _live ? _xCom : ComWorld();
+
+            internal Quaternion OrientationNow() => _orientation;
 
             // Tail TIP world point in the body frame (excludes _xCom): the tail CENTER plus the tail's OWN
             // flexed +z axis times its half-length c. Unlike _pos[_tail] (the center), the tip MOVES with the
