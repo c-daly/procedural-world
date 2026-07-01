@@ -66,6 +66,168 @@ namespace ProceduralWorld.Life.Tests
                 "the live COM-direct seeding reproduces the one-shot posed COM at t=0 (pose bias zero = identity)");
         }
 
+        // A forward-swimming tapering chain WITH a real traveling wave (swimWave=1) and amplitude growing
+        // head->tail -- a proper undulator, so StepLive produces genuine cruise + (under a turnCmd bias) a
+        // genuine emergent yaw. swimFreq=2 with 600 steps @ Dt=1/120 == 5.0 s == exactly 10 gait cycles, so
+        // the symmetric (turnCmd=0) gait completes whole cycles => its net mean lateral tail offset ~ 0 =>
+        // ~zero net yaw (the "straight" oracle).
+        static BodyGenome Swimmer()
+        {
+            var g = new BodyGenome { swimFreq = 2f, swimWave = 1f };
+            g.root = Seg(new Vector3(0.5f, 0.35f, 0.7f), 4f, Vector3.zero);
+            var s1 = Seg(new Vector3(0.4f, 0.30f, 0.6f), 4f, new Vector3(0f, 0f, 0.55f), jAmp: 15f);
+            var s2 = Seg(new Vector3(0.3f, 0.25f, 0.5f), 4f, new Vector3(0f, 0f, 0.50f), jAmp: 25f);
+            var s3 = Seg(new Vector3(0.2f, 0.20f, 0.4f), 4f, new Vector3(0f, 0f, 0.45f), jAmp: 35f);
+            s2.children.Add(s3);
+            s1.children.Add(s2);
+            g.root.children.Add(s1);
+            return g;
+        }
+
+        // Drive a persistent live body for `steps` substeps with a fixed `turnCmd` (Task 3 has no LatchTurnCmd
+        // yet -- SetTurnCmd is the test seam), recording the COM + orientation AFTER each StepLive. Seeded at
+        // the origin facing +Z, so the initial heading yaw is 0 (used by CumulativeYawDeg). Pure: no navRng,
+        // no Time.*, no GameObjects -- only the SwimEval live surface.
+        static void RunEbtTrajectory(BodyGenome g, int steps, float turnCmd, out Vector3[] pos, out Quaternion[] rot)
+        {
+            var segs = SwimEval.Reconstruct(g, out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, g.swimFreq, Vector3.forward, Vector3.zero);
+            sim.SetTurnCmd(turnCmd);
+            pos = new Vector3[steps];
+            rot = new Quaternion[steps];
+            for (int i = 0; i < steps; i++)
+            {
+                sim.StepLive();
+                pos[i] = sim.ComNow();
+                rot[i] = sim.OrientationNow();
+            }
+        }
+
+        // Heading yaw (deg) about world up: angle of (q*forward) in the XZ plane, measured from +Z.
+        static float YawDeg(Quaternion q) { Vector3 f = q * Vector3.forward; return Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg; }
+
+        // UNWRAPPED cumulative net yaw (deg) over rot[0..count), starting from the seeded +Z heading (yaw 0).
+        // Per-substep steps are tiny (<< 180 deg), so summing Mathf.DeltaAngle recovers the true net rotation
+        // through any number of wraps. A pure WAG (side-to-side, zero net) sums to ~0; a real TURN accumulates.
+        static float CumulativeYawDeg(Quaternion[] rot, int count)
+        {
+            float cum = 0f, prev = 0f;   // prev = 0: the RunEbtTrajectory seed faces +Z (yaw 0)
+            for (int i = 0; i < count; i++) { float cur = YawDeg(rot[i]); cum += Mathf.DeltaAngle(prev, cur); prev = cur; }
+            return cum;
+        }
+
+        [Test]
+        public void EbtBody_SameGenome_SameTrajectory_TwoRuns()
+        {
+            // Two independent runs of the same genome + same turnCmd must be BIT-identical (deterministic,
+            // allocation-free, no RNG/no Time.*). Self-contained: no committed literal, just run-vs-run.
+            RunEbtTrajectory(Swimmer(), 600, 0.1f, out var posA, out var rotA);
+            RunEbtTrajectory(Swimmer(), 600, 0.1f, out var posB, out var rotB);
+            Assert.That(posA.Length, Is.EqualTo(600));
+            for (int i = 0; i < posA.Length; i++)
+            {
+                AssertBitEqual(posA[i].x, posB[i].x, i, "pos.x");
+                AssertBitEqual(posA[i].y, posB[i].y, i, "pos.y");
+                AssertBitEqual(posA[i].z, posB[i].z, i, "pos.z");
+                AssertBitEqual(rotA[i].x, rotB[i].x, i, "rot.x");
+                AssertBitEqual(rotA[i].y, rotB[i].y, i, "rot.y");
+                AssertBitEqual(rotA[i].z, rotB[i].z, i, "rot.z");
+                AssertBitEqual(rotA[i].w, rotB[i].w, i, "rot.w");
+            }
+        }
+
+        [Test]
+        public void EbtBody_StraightWhenTurnCmdZero()
+        {
+            // Symmetric gait (turnCmd=0) over 10 whole cycles => ~zero net yaw torque => the body swims
+            // roughly STRAIGHT and ADVANCES forward (thrust is >=0 along the +Z heading).
+            RunEbtTrajectory(Swimmer(), 600, 0f, out var pos, out var rot);
+            float netYaw = CumulativeYawDeg(rot, 600);
+            Assert.That(Mathf.Abs(netYaw), Is.LessThan(3f),
+                "a symmetric gait must not net-turn (|net yaw| ~ 0)");
+            float forward = Vector3.Dot(pos[pos.Length - 1], Vector3.forward);   // seeded at origin, heading +Z
+            Assert.That(forward, Is.GreaterThan(0.001f), "the body must advance forward along its heading");
+        }
+
+        [Test]
+        public void EbtBody_AsymmetricGait_NetTurns_SignCoherent()
+        {
+            // THE emergent-turn proof. An asymmetric gait (turnCmd != 0) accumulates a real NET yaw -- not a
+            // zero-mean wag. Measured relative to the symmetric baseline (its residual + float noise), so the
+            // claim is "NET turns beyond noise", and opposite commands turn OPPOSITE ways (sign-coherent).
+            RunEbtTrajectory(Swimmer(), 600, 0f, out _, out var rot0);
+            RunEbtTrajectory(Swimmer(), 600, +0.1f, out _, out var rotP);
+            RunEbtTrajectory(Swimmer(), 600, -0.1f, out _, out var rotM);
+
+            float baseline = Mathf.Abs(CumulativeYawDeg(rot0, 600));   // symmetric residual + noise floor
+            float yawP = CumulativeYawDeg(rotP, 600);
+            float yawM = CumulativeYawDeg(rotM, 600);
+
+            // (1) NET turn well beyond the symmetric baseline (proves it TURNS, not merely WAGS):
+            Assert.That(Mathf.Abs(yawP), Is.GreaterThan(baseline + 5f),
+                "turnCmd=+0.1 must net a real turn, clear of the symmetric baseline+noise");
+            Assert.That(Mathf.Abs(yawM), Is.GreaterThan(baseline + 5f),
+                "turnCmd=-0.1 must net a real turn, clear of the symmetric baseline+noise");
+
+            // (2) sign-coherent: opposite gait bias => opposite turn direction:
+            Assert.That(Mathf.Sign(yawP), Is.Not.EqualTo(Mathf.Sign(yawM)),
+                "opposite turnCmd must yaw in opposite directions");
+
+            // (3) MONOTONIC net growth (the turn accumulates through the run, not a transient that cancels):
+            float halfP = CumulativeYawDeg(rotP, 300);
+            Assert.That(Mathf.Sign(halfP), Is.EqualTo(Mathf.Sign(yawP)), "the turn keeps the same sign as it grows");
+            Assert.That(Mathf.Abs(yawP), Is.GreaterThan(Mathf.Abs(halfP)), "the net turn grows over the run");
+        }
+
+        // FNV-1a golden hash over the full pos+rot float sequence (bit-exact via SingleToInt32Bits). This
+        // pins the force/torque/inertia math + integration against any silent regression. The literal is
+        // SEEDED BY THE OWNER after the first green USER-RUN (StepLive is USER-RUN, never run by the agent);
+        // until then EXPECTED==0u and the test self-ignores rather than red-failing on an unseeded literal.
+        const uint EXPECTED = 0u;   // TODO: fill from the first USER-RUN green (owner seeds this literal)
+
+        [Test]
+        public void EbtBody_GoldenHash()
+        {
+            if (EXPECTED == 0u)
+                Assert.Ignore("golden hash literal not yet seeded -- fill EXPECTED from the first USER-RUN green.");
+            RunEbtTrajectory(Swimmer(), 600, 0.1f, out var pos, out var rot);
+            Assert.That(Fnv1a(pos, rot), Is.EqualTo(EXPECTED));
+        }
+
+        // ---------- hashing / bit-exact helpers ----------
+        static void AssertBitEqual(float a, float b, int i, string what)
+            => Assert.That(System.BitConverter.SingleToInt32Bits(a), Is.EqualTo(System.BitConverter.SingleToInt32Bits(b)),
+                $"run-to-run bit mismatch at step {i} ({what})");
+
+        static uint Fnv1a(Vector3[] pos, Quaternion[] rot)
+        {
+            unchecked
+            {
+                uint h = 2166136261u;
+                for (int i = 0; i < pos.Length; i++)
+                {
+                    h = MixFloat(h, pos[i].x); h = MixFloat(h, pos[i].y); h = MixFloat(h, pos[i].z);
+                    h = MixFloat(h, rot[i].x); h = MixFloat(h, rot[i].y); h = MixFloat(h, rot[i].z); h = MixFloat(h, rot[i].w);
+                }
+                return h;
+            }
+        }
+
+        static uint MixFloat(uint h, float f)
+        {
+            unchecked
+            {
+                int bits = System.BitConverter.SingleToInt32Bits(f);
+                for (int b = 0; b < 4; b++)
+                {
+                    h ^= (uint)((bits >> (8 * b)) & 0xFF);
+                    h *= 16777619u;
+                }
+                return h;
+            }
+        }
+
         // ---------- comparers ----------
         static System.Collections.Generic.IEqualityComparer<Vector3> Vec() => new VecCmp();
         sealed class VecCmp : System.Collections.Generic.IEqualityComparer<Vector3>

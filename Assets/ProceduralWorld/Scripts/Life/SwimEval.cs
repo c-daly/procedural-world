@@ -380,6 +380,12 @@ namespace ProceduralWorld.Life
             Vector3 _waterVel;                             // latched world transport (CurrentVel)
             Vector3 _lastGoodXCom;                         // last finite COM -- finite-guard fallback (§6.2)
 
+            // ---- PROVISIONAL angular constants (Task 7 DERIVES these at construction from segment data,
+            // spec §6.4 / §E). Placeholder values now so StepLive is exercisable; commented as provisional. ----
+            const float AngDampK = 2f;     // yaw form-drag rate (1/s): dissipative decay applied to _omegaY each step
+            const float MaxOmega = 8f;     // yaw-rate NUMERICAL BACKSTOP (rad/s), NOT a design dial (§7.2/§11.1);
+                                           // a normal turn must be drag-set, never reach this (asserted in Task 4/7)
+
             public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
             public float ForwardThrustImpulse;                     // SIGNED streamwise thrust impulse Sum(T_react*Dt); for the L6 ledger
 
@@ -545,6 +551,128 @@ namespace ProceduralWorld.Life
             }
 
             public void Run(int steps, bool measuring) { for (int i = 0; i < steps; i++) Step(measuring); }
+
+            // Test hook (spec §4.2 seam): set the latched gait-bias directly (Task 4 replaces this with the
+            // LatchTurnCmd P-controller). Non-zero => the Pose(+turnCmd*depth) bias engages and the emergent
+            // yaw torque appears. INERT to the one-shot path (which never calls it).
+            internal void SetTurnCmd(float c) => _turnCmd = c;
+
+            // ======================================================================================
+            // StepLive -- ONE deterministic rigid-body substep on the PARALLEL LIVE path (Task 3).
+            //
+            // A body-frame gait pose is transformed to world by _orientation, each per-segment EBT force is
+            // assembled in world frame, and they are summed to a NET FORCE (linear) *and* a NET YAW TORQUE
+            // (Σ r×F about the moving COM) with a yaw moment-of-inertia (structural + added-mass). Linear
+            // dynamics integrate semi-implicitly through the SAME M_eff/SolveSym3 as Step(); yaw integrates
+            // ANGULAR MOMENTUM (_Lyaw += τ·Dt; ω = L/I -- §11.2, the figure-skater-faithful form), NOT ω with a
+            // varying I. Turning EMERGES: turnCmd biases the gait shape (Pose), the asymmetric wake yields a
+            // non-zero mean r_tip×F_thrust, the body yaws as a physical consequence -- no kinematic fiat.
+            //
+            // STEP 2a is YAW-ONLY, HORIZONTAL PLANE (§11.4): fStream carries NO buoyancy/depth term and _vCom.y
+            // is forced to 0 each step (the vertical DOF is the separate STEP 2b). _orientation is a pure yaw
+            // about world-up, so body-Y stays aligned with world-Y and the structural yaw inertia is computable
+            // in the body frame (|rj|_xz² == |_pos-comBF|_xz²). The one-shot Step()/RunEpisode/Evaluate path is
+            // UNTOUCHED -- this is a wholly separate method it never calls -> the measurement path stays
+            // bit-identical. Allocation-free (reuses the preallocated _pos/_prevPos/_rot arrays + loop locals).
+            //
+            // NOTE (chosen approximation, §11 minor): the reactive thrust is applied along the nominal heading
+            // (fwdWorld), not the bent-tail axis -- it understates turning torque for a strongly bent body but
+            // the SIGN is unaffected (the emergent turn direction is correct). New bit-exact Unity deps here:
+            // Quaternion.AngleAxis, Quaternion.Normalize (Quaternion.LookRotation is in CreateLive).
+            // Spec: §3 (pose→force+torque+inertia), §6.2 (this substep), §11.2/§11.3/§11.4.
+            // ======================================================================================
+            internal void StepLive()
+            {
+                _t += Dt;
+                for (int i = 0; i < _pos.Length; i++) _prevPos[i] = _pos[i];
+                Vector3 prevTip = TailTip();               // tail TIP at the PREVIOUS pose (body frame)
+                Pose(_t);                                  // body-frame gait, with the guarded +_turnCmd*depth bias (§4.1)
+
+                // ---- body-frame COM offset, recomputed each step because _pos[] moves with the gait (§3.1) ----
+                Vector3 comBF = Vector3.zero;
+                for (int j = 0; j < _segs.Count; j++) comBF += _segs[j].mass * _pos[j];
+                comBF = _mBody > 1e-6f ? comBF / _mBody : Vector3.zero;
+
+                Vector3 omegaVec = new Vector3(0f, _omegaY, 0f);   // yaw-only angular velocity (world up)
+
+                // ---- trailing-edge reactive thrust, sampled in the ROTATED frame w/ the ω tip term (§3.4) ----
+                Vector3 fwdWorld = _orientation * Vector3.forward;                 // == heading (_fThrust)
+                Vector3 latWorld = _orientation * Vector3.right;                   // == lateral (_nThrust)
+                Vector3 tipNow = TailTip();                                        // tail TIP at the new pose (body frame)
+                Vector3 rTip = _orientation * (tipNow - comBF);                    // world tail-tip moment arm from COM
+                Vector3 vTip = _vCom + Vector3.Cross(omegaVec, rTip)               // rigid COM + rotation ...
+                               + _orientation * ((tipNow - prevTip) / Dt);        // ... + gait velocity (rotated to world)
+                float U = Vector3.Dot(vTip, fwdWorld);
+                float Vt = Vector3.Dot(vTip, latWorld);
+                float s = Vector3.Dot(_orientation * (_rot[_tail] * Vector3.forward), latWorld);   // tail-backbone slope
+                float tReact = ReactiveThrust(_mt, Vt, U, s);
+                Vector3 fThrustW = tReact * fwdWorld;                              // thrust vector, applied at the tail tip
+
+                // ---- ONE segment loop: world drag (§3.3) + M_eff (existing) + drag torque (§3.5) + I_yaw (§3.6) ----
+                Vector3 fDrag = Vector3.zero;
+                float m00 = _mBody, m01 = 0f, m02 = 0f, m11 = _mBody, m12 = 0f, m22 = _mBody;
+                float half = 0.5f * RhoWater * _cd;
+                float tauYaw = rTip.x * fThrustW.z - rTip.z * fThrustW.x;         // thrust torque (yaw), about the COM (§3.5)
+                float iYaw = 0f;                                                   // structural + added-mass yaw inertia (§3.6)
+                for (int j = 0; j < _segs.Count; j++)
+                {
+                    var sg = _segs[j];
+                    Vector3 dPos = _pos[j] - comBF;                                // body-frame arm from COM
+                    Vector3 rj = _orientation * dPos;                             // world moment arm (§3.1)
+                    Quaternion R = _orientation * _rot[j];                        // world segment rotation (§3.3)
+                    Vector3 uj = _vCom + Vector3.Cross(omegaVec, rj)              // rigid COM + rotation ...
+                                 + _orientation * ((_pos[j] - _prevPos[j]) / Dt); // ... + gait velocity (rotated to world) (§3.2)
+                    Vector3 vloc = Quaternion.Inverse(R) * uj;                    // segment velocity in local frame
+                    // AXIAL-ONLY form drag on the streamwise local +z (form UNCHANGED from Step; §3.3). The
+                    // lateral broadside terms stay unmodelled -- that momentum is REACTIVE (the EBT m_t below).
+                    Vector3 floc = new Vector3(0f, 0f, -half * sg.areaZ * Mathf.Abs(vloc.z) * vloc.z);
+                    Vector3 fworld = R * floc;
+                    fDrag += fworld;
+
+                    // M_eff += R * diag(maX,maY,maZ) * R^T  (world-frame added-mass tensor; EXISTING assembly)
+                    Vector3 cx = R * Vector3.right, cy = R * Vector3.up, cz = R * Vector3.forward;
+                    float ax = sg.maX, ay = sg.maY, az = sg.maZ;
+                    m00 += ax * cx.x * cx.x + ay * cy.x * cy.x + az * cz.x * cz.x;
+                    m01 += ax * cx.x * cx.y + ay * cy.x * cy.y + az * cz.x * cz.y;
+                    m02 += ax * cx.x * cx.z + ay * cy.x * cy.z + az * cz.x * cz.z;
+                    m11 += ax * cx.y * cx.y + ay * cy.y * cy.y + az * cz.y * cz.y;
+                    m12 += ax * cx.y * cx.z + ay * cy.y * cy.z + az * cz.y * cz.z;
+                    m22 += ax * cx.z * cx.z + ay * cy.z * cy.z + az * cz.z * cz.z;
+
+                    // drag torque about the COM (yaw component of r × F) (§3.5)
+                    tauYaw += rj.x * fworld.z - rj.z * fworld.x;
+
+                    // yaw inertia: structural (body-frame == world for a yaw-only orientation, §3.6) + added-mass
+                    // (REUSES the cx/cy/cz columns just built -- the (y,y) reduction of the world added-mass tensor)
+                    iYaw += sg.mass * (dPos.x * dPos.x + dPos.z * dPos.z);
+                    float ex = cx.x * rj.z - cx.z * rj.x;
+                    float ey = cy.x * rj.z - cy.z * rj.x;
+                    float ez = cz.x * rj.z - cz.z * rj.x;
+                    iYaw += ax * ex * ex + ay * ey * ey + az * ez * ez;
+                }
+
+                // ---- LINEAR (semi-implicit, EXISTING structure): NO vertical terms (§11.4), _vCom.y forced 0 ----
+                Vector3 fStream = fThrustW + fDrag;                               // 2a: no buoyancy/depth (§11.4)
+                Vector3 dv = SolveSym3(m00, m01, m02, m11, m12, m22, fStream * Dt);
+                _vCom += dv;
+                _vCom.y = 0f;                                                     // stay in the horizontal plane (§11.4)
+                _xCom += _vCom * Dt;                                              // COM-DIRECT: _xCom IS the COM (§11.3)
+
+                // ---- ANGULAR MOMENTUM (§11.2): integrate L, derive ω = L/I (NOT ω with a varying I) ----
+                iYaw = Mathf.Max(iYaw, 1e-4f);                                    // epsilon-guard the degenerate body (§3.6)
+                _Lyaw += tauYaw * Dt;
+                _omegaY = _Lyaw / iYaw;
+                _omegaY *= (1f - AngDampK * Dt);                                  // dissipative yaw form-drag (provisional; §6.4)
+                _omegaY = Mathf.Clamp(_omegaY, -MaxOmega, MaxOmega);             // numerical backstop only (§7.2/§11.1)
+                _orientation = Quaternion.Normalize(
+                    Quaternion.AngleAxis(_omegaY * Dt * Mathf.Rad2Deg, Vector3.up) * _orientation);
+
+                // ---- finite guard, each substep (§6.2): the persistent path has no Sanitize ----
+                if (!IsFinite(_vCom)) _vCom = Vector3.zero;
+                if (!IsFinite(_omegaY)) _omegaY = 0f;
+                if (!IsFinite(_Lyaw)) _Lyaw = 0f;
+                if (!IsFinite(_xCom)) _xCom = _lastGoodXCom; else _lastGoodXCom = _xCom;
+            }
         }
 
         /// THE PUBLIC ENTRY. Pure, deterministic: same BodyGenome -> bit-identical SwimPerf.
@@ -633,6 +761,7 @@ namespace ProceduralWorld.Life
         }
 
         static bool IsFinite(float f) => !float.IsNaN(f) && !float.IsInfinity(f);
+        static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
 
         /// Solve M * x = rhs for a symmetric positive-definite 3x3 M = [[m00,m01,m02],[m01,m11,m12],[m02,m12,m22]].
         static Vector3 SolveSym3(float m00, float m01, float m02, float m11, float m12, float m22, Vector3 rhs)
