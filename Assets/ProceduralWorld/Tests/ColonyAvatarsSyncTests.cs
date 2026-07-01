@@ -13,6 +13,8 @@ namespace ProceduralWorld.Life.Tests
         public void ClampBelowSurface(float seaY) { }
         public Vector3 DesiredHeading { set => lastHeading = value; }
         public Vector3 WaterVel { set => lastWaterVel = value; }
+        public int ticks;
+        public void Tick(float fixedDt) { ticks++; }
     }
     class FakeFactory : IAvatarFactory
     {

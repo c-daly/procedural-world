@@ -20,6 +20,7 @@ namespace ProceduralWorld.Life
         void ClampBelowSurface(float seaY);      // was: the per-rigidbody over-surface push-down loop
         Vector3 DesiredHeading { set; }          // was: sw.desiredHeading = ...
         Vector3 WaterVel { set; }                // was: sw.waterVel = ...
+        void Tick(float fixedDt);                // deterministic near-field fixed-step advance (self-steering EBT bodies); PhysX Swimmers no-op (they self-tick in FixedUpdate)
     }
 
     internal interface IAvatarFactory
@@ -67,6 +68,10 @@ namespace ProceduralWorld.Life
 
         public Vector3 DesiredHeading { set { if (_sw != null) _sw.desiredHeading = value; } }
         public Vector3 WaterVel { set { if (_sw != null) _sw.waterVel = value; } }
+
+        // No-op: a PhysX Swimmer integrates itself inside its own FixedUpdate; the colony's fixed-step
+        // near-field drive (ColonyAvatars.FixedTick) only advances self-steering EBT bodies, never Swimmers.
+        public void Tick(float fixedDt) { }
     }
 
     // Owns all GameObject/physics construction for near-field swimmers; holds _skinnedCount so
@@ -216,6 +221,23 @@ namespace ProceduralWorld.Life
                 hc = Color.Lerp(hc, new Color(0.60f, 0.66f, 0.72f, 0.55f), tg);  // grey = tough
                 hc = Color.Lerp(hc, new Color(0.72f, 0.40f, 0.78f, 0.55f), tx);  // purple = toxic
                 var hm = _haze.main; hm.startColor = hc;
+            }
+        }
+
+        // Deterministic fixed-step near-field drive, called from OceanColony.FixedUpdate BEFORE FarTick,
+        // in pop[] order. Only self-steering EBT bodies are advanced here; PhysX Swimmers self-tick in
+        // their own FixedUpdate and are skipped by type. INERT at this stage: the only avatar type that
+        // exists is SwimmerAvatar, so this draws NOTHING (no FoodHeading/CurrentVel, no rng) and mutates
+        // nothing -> it cannot perturb the seeded far-creature draw order (golden byte-identical at
+        // maxAvatars=0, where _avatars is always empty and this returns immediately).
+        public void FixedTick(List<Ent> pop, float fixedDt)
+        {
+            if (_avatars.Count == 0) return;   // nothing near-field (always true at maxAvatars=0) -> provably no side effects
+            for (int i = 0; i < pop.Count; i++)
+            {
+                if (!_avatars.TryGetValue(pop[i].id, out var a) || !a.IsAlive) continue;
+                if (a is SwimmerAvatar) continue;   // PhysX swimmers self-tick; nothing to drive here
+                // (future) EBT bodies: latch FoodHeading/CurrentVel then a.Tick(fixedDt). None exist yet -> loop is a true no-op.
             }
         }
 

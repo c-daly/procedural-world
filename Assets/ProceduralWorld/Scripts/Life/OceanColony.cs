@@ -839,6 +839,7 @@ namespace ProceduralWorld.Life
                 if (fieldReady && ventsReady) { SeedColony(); seeded = true; }   // determinism: currents must be live before tick 1 so the seed pins the run
                 return;
             }
+            _avatars.FixedTick(pop, Time.fixedDeltaTime);   // near-field fixed-step drive for self-steering bodies (BEFORE FarTick; inert for PhysX Swimmers -> no rng draw -> far-creature order unchanged)
             FarTick(dt);
             _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted, AFTER FarTick, BEFORE Log
