@@ -666,6 +666,15 @@ namespace ProceduralWorld.Life
                 if (a > maxOmega && a > 1e-9f) { float r = maxOmega / a; _omegaY *= r; _Lyaw *= r; }
             }
 
+            /// Depth-column clamp (spec §7): keep the COM's Y within [minY, maxY]. In STEP 2a there is no vertical
+            /// DOF (_vCom.y is forced 0 in StepLive), so the COM holds its spawn depth and this is a pure position
+            /// safety net -- the wrapper's mirror of Move's below-surface push-down. Live path only (_xCom IS the COM).
+            internal void ClampColumn(float minY, float maxY)
+            {
+                if (_xCom.y > maxY) _xCom.y = maxY;
+                else if (_xCom.y < minY) _xCom.y = minY;
+            }
+
             // ======================================================================================
             // StepLive -- ONE deterministic rigid-body substep on the PARALLEL LIVE path (Task 3).
             //
