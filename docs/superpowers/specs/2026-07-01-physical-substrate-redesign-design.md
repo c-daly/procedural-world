@@ -32,9 +32,9 @@ from the trailing-edge Lighthill force law already built. Determinism is preserv
 substrate is pure EBT — **never PhysX**; PhysX demotes to a render skin.
 
 This is an **inversion, not a teardown**, executed incrementally behind the existing `IAvatar` seam. The prior
-"data-far / physics-near" LOD split — which existed *only* to avoid embodying everyone — collapses to a **render** LOD.
-The far-tier aggregate (`FarTick`) is retained behind a feature flag as the LOD-vs-embodied **ablation baseline** (a
-reportable paper result), not the spine.
+"data-far / physics-near" LOD split — which existed *only* to avoid embodying everyone — collapses to a **render-only** LOD (off-camera creatures still run the identical EBT step; "far" means *undrawn*, never
+a different law). The far `Move` path and its proxy scaffolding are **deleted** at SP4 — recoverable from git if a
+comparison is ever wanted, but not carried forward.
 
 **Two decisions from the 2026-07-01 brainstorm shape everything below:**
 
@@ -50,8 +50,9 @@ reportable paper result), not the spine.
 The adversarial faithfulness lens produced the key reframe: **a run large enough to need the far tier is evolving under
 a mongrel of two laws (embodied physics near the camera, mean-field proxy far from it) and cannot support the
 form-is-function claim.** The all-embodied *small* run is therefore not a compromise — it is the *only* configuration in
-which "form is function" is even true for the whole population. The large hybrid run becomes the **ablation**, not the
-hero result.
+which "form is function" is even true for the whole population. A run large enough to need a far tier is simply not a
+valid configuration for the claim — so the hero result comes only from the all-embodied small run; no aggregate
+"baseline" is kept alongside it.
 
 This validates the owner's instinct exactly: *"I'd rather see a small version genuinely work than a big version stuck in
 aggregate abstraction."* That is now load-bearing, not a convenience.
@@ -100,7 +101,7 @@ trophic balance, the field/economy — is neglected or detonated. This is explic
   movement enters the whole ecology* — foraging rate, encounter rate, metabolic cost — precisely so the effort lands on
   what ties movement into the whole sim's boom-bust equilibrium, not on polishing one gait.
 - **Incremental, small, reversible, gated.** No mega-commits; each SP keeps the whole sim runnable and balanced (default-
-  OFF gated seams; the ablation flag preserves a runnable reference). "Can't be greedy yet" = do not chase movement
+  OFF gated seams; each step revertible via git). "Can't be greedy yet" = do not chase movement
   perfection or a single facet ahead of whole-sim stability.
 
 ---
@@ -198,7 +199,7 @@ the prey-**sensing** field (`PreyAt`/`Sense3` → `FoodHeading`).
                                      │
    Environment UNTOUCHED: plants mean-field · plankton/snow/chemistry/currents/vents · census/taxonomy/genetics
    Whole-sim GATE every SP: per-guild [CAP] i/m (D/R/S), trophic matrix, niche diversity — chemo guild = canary (§3)
-   PhysX → render skin only.  FarTick → ablation flag (the reproducible reference).
+   PhysX → render skin only.  NO far tier — one embodied law for all; "far" = undrawn (same physics).
 ```
 
 **Migration vehicle:** flip `OceanColony.cs:385` to `EbtAvatarFactory` (behind a flag) and fill `FixedTick`'s
@@ -225,8 +226,7 @@ non-Swimmer branch (`ColonyAvatars.cs:240`). Nothing else references the concret
 
 Each SP **that changes sim behavior** carries a **whole-sim per-guild balance gate** (§3) — `[CAP]` i/m per D/R/S guild,
 trophic matrix, niche diversity, chemo canary; **SP0a/SP0b carry inertness/render-only proofs** (the balance gate first
-bites at SP1). Default-OFF gated seams; golden-gated against the *then-current* recorded baseline; small commits; the
-ablation flag (§8) keeps a runnable reference. The order was corrected because SP2/SP3 are only coherent at *full*
+bites at SP1). Default-OFF gated seams; golden-gated against the *then-current* recorded baseline; small commits; each step is revertible via git. The order was corrected because SP2/SP3 are only coherent at *full*
 embodiment and cost-before-benefit starves movement.
 
 ### SP0a — Headless embodied body (no render). *De-risk first.*
@@ -255,7 +255,7 @@ embodiment and cost-before-benefit starves movement.
   (`carryingCap`) so *everyone* is embodied; short-circuit the far `Move` + mean-field paths **for this config** (part of
   the LOD collapse moves up to here).
 - **Capture a NEW golden oracle** over the embodied small-world config — the reproducibility gate for SP2+. Keep
-  `maxAvatars=0` as the LOD-ablation baseline. Add a **determinism test at `maxAvatars>0` across two `Update`
+  `maxAvatars=0` golden stays valid only while embodiment is flag-off (through SP0). Add a **determinism test at `maxAvatars>0` across two `Update`
   framerates** asserting identical census (proves the clock-split fix; the old golden cannot catch this).
 - **Viability calibration (whole-guild):** confirm founders (not optimized swimmers) can forage without the `speedFloor`
   (the proxy pipeline silently provided it; embodiment removes it; Task 7 turning must be calibrated first or "homing" is
@@ -285,25 +285,28 @@ land together (predation-benefit ready as cost ramps).
   avoid)**; all against the SP1 oracle.
 
 ### SP4 — Collapse LOD to render-only + finalize.
-- Delete the demoted scaffolding: the `e.speed` proxy pipeline, `SpeciesSwimCache` as production, the `LocoCostGain`
-  dual-branch. Keep `FarTick` behind the (now-canonical) **ablation flag** with its own frozen oracle.
-- **Honesty:** "FarTick-off is byte-preserving" is FALSE across scaffolding deletion (the gain=0 `e.speed` collapses to
-  an exact float expression; deleting the lerp/clamp stack changes op-order). Either FREEZE the exact residual arithmetic
-  of the ablation path, or DOCUMENT a re-baseline of the ablation oracle at SP4. Do not present it as automatically
-  byte-preserving.
-- **Gate:** re-baseline; ablation oracle recorded; whole-sim **per-guild `[CAP]` i/m + trophic matrix + chemo survival**
-  hold (same specificity as SP1/SP2).
+- Delete the far `Move` path and the demoted scaffolding outright: the `e.speed` proxy pipeline, `SpeciesSwimCache`, and
+  the `LocoCostGain` dual-branch (the grid-cell predation law was already replaced at SP3). "Far" now survives only as a
+  render distinction — an undrawn creature still runs the identical EBT step. The old aggregate law lives on in git
+  history if a comparison is ever wanted; it is not carried forward.
+- **Honesty:** deleting the scaffolding changes the byte-stream by design (the gain=0 `e.speed` collapses to an exact
+  float expression; removing the lerp/clamp stack changes op-order). This is a deliberate **re-baseline of the embodied
+  oracle**, not a regression.
+- **Gate:** embodied oracle re-baselined; whole-sim **per-guild `[CAP]` i/m + trophic matrix + chemo survival** hold
+  (same specificity as SP1/SP2).
 
 ---
 
 ## 8. Determinism + golden strategy
 
-- **Two baselines going forward:** (a) the legacy `maxAvatars=0` D=39 oracle survives as the **LOD-ablation** reference;
-  (b) a **new embodied small-world oracle** is captured with SP1 and is the reproducibility gate for SP2–SP4. Every ramp
-  re-measures and records a fresh baseline — a post-ramp divergence is by design, not a regression.
-- **The ablation is ONE config toggle**, named "the ablation flag" throughout: its two poles are the *FarTick aggregate
-  law* (the legacy world = today's `maxAvatars=0` all-far config) and *everyone-embodied* (the hero config). SP4
-  preserves the FarTick pole behind this flag as the runnable reference — it is not a second, separate switch.
+- **Two golden phases, not two tiers:** (a) through SP0 (embodiment flag OFF) the legacy `maxAvatars=0` D=39 golden holds
+  — the embodied path is inert, so the migration steps are byte-checked against today's world; (b) from SP1 (everyone
+  embodied) a **new full-precision embodied oracle** — fixed seed + fixed small-world config — is captured and becomes
+  THE reproducibility gate for SP1–SP4. Every ramp re-baselines; a post-ramp divergence is by design, not a regression.
+- **Why this suffices with no far tier:** the whole embodied run is pure/deterministic EBT — there is no PhysX to
+  isolate, which is *why* `maxAvatars=0` was the isolation mechanism before and isn't needed now. Determinism is simply
+  *same seed + same config → same checksum*. After SP4 there is a single embodied law; "far" is only whether a creature
+  is drawn. The old aggregate law is recoverable from git if a comparison is ever wanted.
 - **The gate is reproducibility hygiene, not a reward dial** (`form-is-function-shape-is-it`): default-OFF gates decide
   *whether* a coupling is active, never *how much movement is worth*.
 - **Validation is full-precision** (IEEE-bit, order-independent checksum of the load-bearing per-Ent quantities), not the
@@ -408,4 +411,5 @@ hand-waved.
 same deterministic Lighthill force law, foraging/encounter/cost all physical, the environment and every guild kept
 coherent and balanced, and the honest small-scale run as the scientifically load-bearing configuration. Frontiers
 (sensing, coloration, learning, vertical DOF) are named and queued, not smuggled. The whole-sim-coherence rule (§3) gates
-every step; the ablation flag keeps the old world runnable as a measured baseline.
+every step. There is no far tier — one embodied law for every motile creature, "far" meaning only *undrawn*. Moving
+forward, simulating everything we can, and not looking back.
