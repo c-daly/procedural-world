@@ -601,6 +601,28 @@ namespace ProceduralWorld.Life
             meanAbsYaw = n > 0 ? sYaw / n : 0f;
         }
 
+        // SP1 W3b: full-precision, order-INDEPENDENT checksum of the load-bearing per-Ent state (IEEE bits, FNV-1a per
+        // creature, XOR-combined so pop[] order doesn't matter). The EMBODIED reproducibility gate (SP2+); NOT the
+        // F2-rounded [LIFE] diagnostic. id is folded in so two creatures with identical state don't XOR-cancel.
+        internal uint EmbodiedChecksum()
+        {
+            uint acc = 0;
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                uint h = 2166136261u;
+                h = (h ^ (uint)System.BitConverter.SingleToInt32Bits(c.pos.x))    * 16777619u;
+                h = (h ^ (uint)System.BitConverter.SingleToInt32Bits(c.pos.y))    * 16777619u;
+                h = (h ^ (uint)System.BitConverter.SingleToInt32Bits(c.pos.z))    * 16777619u;
+                h = (h ^ (uint)System.BitConverter.SingleToInt32Bits(c.energy))   * 16777619u;
+                h = (h ^ (uint)System.BitConverter.SingleToInt32Bits(c.carnivory))* 16777619u;
+                h = (h ^ (uint)c.plan) * 16777619u;
+                h = (h ^ (uint)c.id)   * 16777619u;
+                acc ^= h;
+            }
+            return acc;
+        }
+
         // SP1 W3: common death cleanup (was duplicated inline at all 5 death sites). Byte-neutral -- same pool ops in
         // the same order -- plus the new per-creature Sim release. SinkCorpse/RecordDeath + the pop swap-remove stay at
         // the call site (RecordDeath's cause and the lysis site's avLysisAcc vary; the pool return does not).
