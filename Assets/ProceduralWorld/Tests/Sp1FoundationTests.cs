@@ -52,5 +52,21 @@ namespace ProceduralWorld.Life.Tests
             Assert.IsTrue(c.alwaysScanAnalytics);
             Object.DestroyImmediate(go);
         }
+
+        // Passive filter-intake (Wave 2): inert at gain 0 (economy safety), proportional above it, and
+        // mouth/travel-free by signature (no such args). Conservation/depletion is in the FarTick block (live-verified).
+        [Test]
+        public void FilterIntake_InertAtZeroGain_ProportionalAbove()
+        {
+            // Inert default: gain 0 => exactly 0 (the guarded FarTick block won't fire -> byte-identical economy).
+            Assert.AreEqual(0f, OceanColony.FilterIntake(density: 5f, propArea: 2f, filterGain: 0f, dt: 0.02f));
+            // Proportional to density * propArea * gain * dt; no mouth/travel args exist -> gape/travel-independent.
+            float a = OceanColony.FilterIntake(density: 4f, propArea: 2f, filterGain: 0.5f, dt: 0.02f);
+            Assert.That(a, Is.EqualTo(4f * 2f * 0.5f * 0.02f).Within(1e-6f));
+            // Linear in propArea (the filter-area term).
+            Assert.That(OceanColony.FilterIntake(4f, 4f, 0.5f, 0.02f), Is.EqualTo(2f * a).Within(1e-6f));
+            // Empty/negative density yields no intake (clamped).
+            Assert.AreEqual(0f, OceanColony.FilterIntake(density: -3f, propArea: 2f, filterGain: 0.5f, dt: 0.02f));
+        }
     }
 }

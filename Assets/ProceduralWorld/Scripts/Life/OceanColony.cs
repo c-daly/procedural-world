@@ -39,6 +39,11 @@ namespace ProceduralWorld.Life
         public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
         public float deepGraze = 0.6f;   // weight a F_Detritus microbe-grazer adds to plankton microbivory (eats co-located deep microbes via the photo branch); inert today because deep plankton biomass ~0 until the deep producers are switched on
         public float planktonRefuge = 0.1f;   // a low-density refuge grazers can't reach -> a patch never strips to zero -> no drifter boom-bust, so the surface supports a large STABLE guild
+        // SP1 Wave 2: passive filter-intake. A body filters ambient plankton by its propArea (filter surface),
+        // INDEPENDENT of mouth gape and travel -> a low-mouth / low-thrust filter-feeder can still eat without
+        // swimming (spec §4 coupling 1). Default 0 => inert (the FarTick block is guarded off) -> byte-identical.
+        // Ramp live in SP2 once shape-emergent sessility makes it load-bearing.
+        public float filterGain = 0f;
         public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
         public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
         public float fecalToSnow = 0.15f;   // BIOLOGICAL PUMP: fraction of a grazer's ASSIMILATED intake egested as fecal detritus -> marine snow at its own column (sinks to the deep detritivores). Photo + chemo grazers only -- detritivores excluded (no same-trophic self-loop). Strictly lossy: a sub-1 fraction of already-eaten matter, added AFTER energy is banked so it is NEVER debited from the grazer -> D/R economics unchanged. Auto-scales with TOTAL consumption, so a healthy drifter colony genuinely feeds the snow guild.
@@ -607,6 +612,11 @@ namespace ProceduralWorld.Life
             return v;
         }
 
+        // Passive filter intake for this tick: filterGain * (grazeable ambient density) * propArea * dt.
+        // No mouth term and no distance term BY CONSTRUCTION -> travel- and gape-independent. Clamps density >= 0.
+        internal static float FilterIntake(float density, float propArea, float filterGain, float dt)
+            => filterGain * Mathf.Max(0f, density) * propArea * dt;
+
         float[] MutateEff(float[] src)
         {
             // audit #15: reuse a pooled eff[] if available (same length == F_Count), zero it before filling.
@@ -1065,6 +1075,22 @@ namespace ProceduralWorld.Life
                     float stockDep = grazeImpact * grazeable * palat * micro * feedArea * herb * cDt;
                     float fluxDep  = grazeImpact * grazeable * pshare * palat * cDt;
                     plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
+                }
+                // PASSIVE FILTER-INTAKE (SP1 Wave 2) -- ambient plankton filtered by propArea, independent of mouth
+                // gape and travel. Default filterGain=0 -> this block does not execute (byte-identical). When ramped,
+                // it depletes the plankton it filters (conservation) and can never draw below the refuge.
+                if (filterGain > 0f && c.propArea > 0f)
+                {
+                    int fband = plankton.BandOf(seaY - c.pos.y);
+                    float fgrazeable = Mathf.Max(0f, plankton.DensityAt(c.pos.x, c.pos.z, fband) - planktonRefuge);
+                    float filterIntake = FilterIntake(fgrazeable, c.propArea, filterGain, cDt);
+                    if (filterIntake > 0f)
+                    {
+                        c.energy += filterIntake;
+                        c.intakeThisTick += filterIntake;
+                        c.inSrc[(int)Src.Photo] += filterIntake;   // OBSERVATION-ONLY: filtered plankton = photic source
+                        plankton.Deplete(c.pos.x, c.pos.z, fband, filterIntake);   // conservation: remove filtered stock
+                    }
                 }
                 // CHEMOSYNTHETIC base -- rifters at vents eat two ways: (1) Src.Bacteria = graze the standing
                 // bacterial mat (chemoautotroph producer the vent regrows from its mat-flux share); (2) Src.Chemo =
