@@ -46,6 +46,11 @@ namespace ProceduralWorld.Life.Tests
                 "Exactly one OceanColony must run during capture; a second doubles the [LIFE] census.");
             Assert.AreEqual(20260621, colony.seed, "Golden master is pinned to seed 20260621.");
             colony.maxAvatars = 0;  // isolate the deterministic data tier — no near-field physics bodies during capture
+            // SP1: PIN the behavior-changing flags to the legacy path so a value serialized in the scene can't divert
+            // this golden. smallWorld=true routes movement through the embodied StepBodies path (its OWN oracle, W3b),
+            // not the D=39 legacy Move path; filterGain>0 would perturb intake. Both default off, but pin them anyway.
+            colony.smallWorld = false;
+            colony.filterGain = 0f;
 
             // Gate on CurrentsReady so the async OceanField (Start line 352) is active from a deterministic
             // tick before we trust any captured [LIFE] line.
