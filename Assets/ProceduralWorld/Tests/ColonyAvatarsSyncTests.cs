@@ -15,6 +15,7 @@ namespace ProceduralWorld.Life.Tests
         public Vector3 WaterVel { set => lastWaterVel = value; }
         public int ticks;
         public void Tick(float fixedDt) { ticks++; }
+        public void SyncRender() { }
     }
     class FakeFactory : IAvatarFactory
     {

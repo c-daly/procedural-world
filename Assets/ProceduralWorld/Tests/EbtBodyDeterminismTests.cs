@@ -400,6 +400,31 @@ namespace ProceduralWorld.Life.Tests
             Assert.That(cmd, Is.GreaterThan(0f), "a non-maxed gait must retain SOME turn authority (non-trivial)");
         }
 
+        [Test]
+        public void EbtBody_FillSegmentPoses_MatchesComAndSegmentCount()
+        {
+            var segs = SwimEval.Reconstruct(Swimmer(), out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            Vector3 spawn = new Vector3(5f, -2f, 7f);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, 2f, Vector3.forward, spawn);
+
+            Assert.That(sim.SegCount, Is.EqualTo(segs.Count), "one pose per reconstructed segment");
+            var pos = new Vector3[sim.SegCount]; var rot = new Quaternion[sim.SegCount];
+            sim.FillSegmentPoses(pos, rot);
+
+            // At t=0 (before any StepLive) the mass-weighted mean of the segment world positions is the COM (spawn).
+            Vector3 mean = Vector3.zero; float mt = 0f;
+            for (int j = 0; j < segs.Count; j++) { mean += segs[j].mass * pos[j]; mt += segs[j].mass; }
+            mean /= Mathf.Max(mt, 1e-6f);
+            Assert.That(mean, Is.EqualTo(sim.ComNow()).Using(Vec()), "mass-weighted mean of segment world poses == COM");
+            Assert.That(sim.ComNow(), Is.EqualTo(spawn).Using(Vec()), "COM seeded at spawn");
+
+            // deterministic: two fills are bit-identical
+            var pos2 = new Vector3[sim.SegCount]; var rot2 = new Quaternion[sim.SegCount];
+            sim.FillSegmentPoses(pos2, rot2);
+            for (int j = 0; j < segs.Count; j++) Assert.That(pos2[j], Is.EqualTo(pos[j]).Using(Vec()));
+        }
+
         // ---------- hashing / bit-exact helpers ----------
         static void AssertBitEqual(float a, float b, int i, string what)
             => Assert.That(System.BitConverter.SingleToInt32Bits(a), Is.EqualTo(System.BitConverter.SingleToInt32Bits(b)),

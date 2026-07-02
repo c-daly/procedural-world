@@ -390,7 +390,7 @@ namespace ProceduralWorld.Life
                 Debug.Log($"[PLANTSCAFFOLD] species {plantSpecies.Count} | P_Count {PlanktonField.P_Count} | formVec.len {pfv.Length} | assert OK");
             }
             IAvatarFactory avatarFactory = useEbtBodies
-                ? (IAvatarFactory)new EbtAvatarFactory()
+                ? (IAvatarFactory)new EbtAvatarFactory(transform)
                 : new SwimmerAvatarFactory(transform);
             _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
             _warper = new Warper(this);   // observer-mobility: teleport-to-target (finds the FPC itself)

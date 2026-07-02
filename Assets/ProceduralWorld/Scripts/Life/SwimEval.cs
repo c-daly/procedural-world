@@ -89,6 +89,7 @@ namespace ProceduralWorld.Life
             public float phase;           // gait phase = -depth * swimWave (rad)
             public bool hasJoint;         // parentIndex >= 0 -> carries a hinge actuator (live: parentRb != null)
             public bool isTail;           // the trailing edge (posterior-most segment, largest +z reach)
+            public PartGene gene;         // the source part gene (render/skin metadata: size, type); no float coupling
         }
 
         // Threaded through the reconstruction DFS (mirrors SwimmerBuilder.Ctx, data-only).
@@ -190,6 +191,7 @@ namespace ProceduralWorld.Life
                 phase = phase,
                 hasJoint = hasJoint,
                 isTail = false,
+                gene = p,
             });
             int myIndex = ctx.segs.Count - 1;
 
@@ -540,6 +542,24 @@ namespace ProceduralWorld.Life
             // Task 7 test accessor: the derived AmpMax-safe turn-bias cap for this body.
             internal float MaxTurnCmd => _maxTurnCmd;
             internal static float MaxOmegaBackstop => MaxOmega;   // [EBT] instrumentation: the §11.1 numerical yaw-rate cap
+
+            // Segment count (== reconstructed parts). Render/skin bone count.
+            internal int SegCount => _pos.Length;
+
+            // Fill the per-segment WORLD pose for the LIVE path (COM-direct), Unity-light (writes caller arrays).
+            // World pos = COM + orientation*(bodyFrameSegPos - bodyFrameCom); world rot = orientation*bodyFrameSegRot.
+            // Reads the current gait pose (set by the last Pose(_t) in StepLive). Render-only accessor.
+            internal void FillSegmentPoses(Vector3[] pos, Quaternion[] rot)
+            {
+                Vector3 comBF = Vector3.zero;
+                for (int j = 0; j < _segs.Count; j++) comBF += _segs[j].mass * _pos[j];
+                comBF = _mBody > 1e-6f ? comBF / _mBody : Vector3.zero;
+                for (int j = 0; j < _pos.Length; j++)
+                {
+                    pos[j] = _xCom + _orientation * (_pos[j] - comBF);
+                    rot[j] = _orientation * _rot[j];
+                }
+            }
 
             // Tail TIP world point in the body frame (excludes _xCom): the tail CENTER plus the tail's OWN
             // flexed +z axis times its half-length c. Unlike _pos[_tail] (the center), the tip MOVES with the

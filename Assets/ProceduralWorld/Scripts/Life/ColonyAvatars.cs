@@ -22,6 +22,7 @@ namespace ProceduralWorld.Life
         Vector3 DesiredHeading { set; }          // was: sw.desiredHeading = ...
         Vector3 WaterVel { set; }                // was: sw.waterVel = ...
         void Tick(float fixedDt);                // deterministic near-field fixed-step advance (self-steering EBT bodies); PhysX Swimmers no-op (they self-tick in FixedUpdate)
+        void SyncRender();                       // render-only per-frame pose pump (EBT bodies); PhysX Swimmers no-op
     }
 
     internal interface IAvatarFactory
@@ -73,6 +74,7 @@ namespace ProceduralWorld.Life
         // No-op: a PhysX Swimmer integrates itself inside its own FixedUpdate; the colony's fixed-step
         // near-field drive (ColonyAvatars.FixedTick) only advances self-steering EBT bodies, never Swimmers.
         public void Tick(float fixedDt) { }
+        public void SyncRender() { }             // PhysX drives the Swimmer's own part transforms
     }
 
     // Owns all GameObject/physics construction for near-field swimmers; holds _skinnedCount so
@@ -212,7 +214,7 @@ namespace ProceduralWorld.Life
                 float d2 = (e.pos - center).sqrMagnitude;
                 if (d2 >= keepR2) continue;
                 _nearIds.Add(e.id);
-                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } if (a is SwimmerAvatar) { a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } } }   // write-back+clamp for all near bodies; the shared-navRng latch is SwimmerAvatar-only -- self-steering EBT bodies latch FoodHeadingFixed on the FIXED step (FixedTick) for determinism, and their e.pos write-back there is authoritative (FixedTick runs before FarTick; this Update write is harmlessly superseded)
+                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } if (a is SwimmerAvatar) { a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } a.SyncRender(); } }   // ... a.SyncRender() pumps EBT bones from the sim pose (render-only); Swimmer no-ops
                 else if (d2 < addR2 && _avatars.Count < maxAvatars) _avatars[e.id] = _factory.Make(e);
             }
 

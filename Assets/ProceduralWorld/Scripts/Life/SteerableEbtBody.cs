@@ -20,7 +20,23 @@ namespace ProceduralWorld.Life
         // bit-reproducible substep sequence.
         float _accum;
 
-        internal SteerableEbtBody(SwimEval.Sim sim) { _sim = sim; }
+        // Render (optional): a flat GameObject hierarchy -- one bone Transform per segment under _renderRoot --
+        // driven each frame from the Sim pose. NULL for the GameObject-free unit tests (sim-only ctor).
+        readonly GameObject _renderRoot;
+        readonly Transform[] _bones;
+        readonly Vector3[] _bonePos;
+        readonly Quaternion[] _boneRot;
+
+        internal SteerableEbtBody(SwimEval.Sim sim) { _sim = sim; }   // sim-only (tests): no render
+
+        internal SteerableEbtBody(SwimEval.Sim sim, GameObject renderRoot, Transform[] bones)
+        {
+            _sim = sim; _renderRoot = renderRoot; _bones = bones;
+            _bonePos = new Vector3[bones.Length];
+            _boneRot = new Quaternion[bones.Length];
+        }
+
+        internal GameObject RenderRoot => _renderRoot;
 
         internal SwimEval.Sim Sim => _sim;
 
@@ -57,6 +73,18 @@ namespace ProceduralWorld.Life
             }
         }
 
+        // Render pump (called from ColonyAvatars.Sync, Update): drive each bone Transform from the deterministic
+        // Sim pose, and keep the render root at the COM so the (static-bounds) renderer never false-culls. Render
+        // ONLY -- reads sim state, writes Transforms; never the reverse. No-op when there is no render (tests).
+        public void SyncRender()
+        {
+            if (_renderRoot == null) return;
+            _sim.FillSegmentPoses(_bonePos, _boneRot);
+            for (int j = 0; j < _bones.Length; j++)
+                if (_bones[j] != null) _bones[j].SetPositionAndRotation(_bonePos[j], _boneRot[j]);
+            _renderRoot.transform.position = _sim.ComNow();
+        }
+
         // Depth safety clamp (matches SwimmerAvatar / Move): keep the COM below the surface. In 2a there is no
         // vertical DOF (_vCom.y == 0), so the COM holds its spawn depth -- this only bites if spawned too shallow.
         public void ClampBelowSurface(float seaY) => _sim.ClampColumn(seaY - 320f, seaY - 1.5f);
@@ -68,14 +96,53 @@ namespace ProceduralWorld.Life
     // FixedTick. Spec §7.
     internal sealed class EbtAvatarFactory : IAvatarFactory
     {
+        readonly Transform _root;   // null => headless (unit tests); non-null => build a render body
+        static Material _mat;
+
+        internal EbtAvatarFactory() { _root = null; }
+        internal EbtAvatarFactory(Transform root) { _root = root; }
+
         public IAvatar Make(Ent e)
         {
             var segs = SwimEval.Reconstruct(e.genome, out int tail);
             SwimEval.CenterOfMass(segs, out float mBody);
             var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, e.genome.swimFreq, Vector3.forward, e.pos);
-            return new SteerableEbtBody(sim);
+            if (_root == null) return new SteerableEbtBody(sim);   // headless (tests)
+
+            var root = new GameObject("EbtSwimmer");
+            root.transform.SetParent(_root, true);
+            root.transform.SetPositionAndRotation(e.pos, Quaternion.identity);
+            var bones = new Transform[segs.Count];
+            for (int j = 0; j < segs.Count; j++)
+            {
+                var go = CreatureMeshes.MakeSphereGO("EbtPart");
+                go.transform.SetParent(root.transform, true);
+                var g = segs[j].gene;
+                float ey = (g.type == PartType.Surface) ? 0.1f : Mathf.Max(0.12f, g.size.y);
+                go.transform.localScale = new Vector3(Mathf.Max(0.12f, g.size.x), ey, Mathf.Max(0.3f, g.size.z));
+                go.GetComponent<Renderer>().sharedMaterial = Mat();
+                bones[j] = go.transform;
+            }
+            return new SteerableEbtBody(sim, root, bones);
         }
 
-        public void Destroy(IAvatar a) { if (a is SteerableEbtBody b) b.Kill(); }
+        public void Destroy(IAvatar a)
+        {
+            if (a is SteerableEbtBody b)
+            {
+                b.Kill();
+                if (b.RenderRoot != null) Object.Destroy(b.RenderRoot);
+            }
+        }
+
+        static Material Mat()
+        {
+            if (_mat == null)
+            {
+                var sh = Shader.Find("ProceduralWorld/CreatureLit") ?? Shader.Find("Universal Render Pipeline/Lit");
+                _mat = new Material(sh) { enableInstancing = true };
+            }
+            return _mat;
+        }
     }
 }
