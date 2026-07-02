@@ -68,5 +68,20 @@ namespace ProceduralWorld.Life.Tests
             // Empty/negative density yields no intake (clamped).
             Assert.AreEqual(0f, OceanColony.FilterIntake(density: -3f, propArea: 2f, filterGain: 0.5f, dt: 0.02f));
         }
+
+        // W3 Task 1: MakeBody reconstructs a live per-creature Sim from the genome, RNG-free (same reconstruction the
+        // factory uses). This is the per-Ent physics the fixed-step loop (Task 2) will drive.
+        [Test]
+        public void MakeBody_ReconstructsLiveSim_FromGenome()
+        {
+            var go = new GameObject("colony");
+            var c = go.AddComponent<OceanColony>();
+            var g = new BodyGenome { swimFreq = 2f, swimWave = 1f };
+            g.root = new PartGene { type = PartType.Segment, size = new Vector3(0.5f, 0.35f, 0.7f), density = 4f, attach = Vector3.zero };
+            var e = new Ent { id = 1, genome = g, pos = new Vector3(0f, -50f, 0f) };
+            var sim = c.MakeBody(e);
+            Assert.IsNotNull(sim, "a valid genome must reconstruct a live Sim (RNG-free)");
+            Object.DestroyImmediate(go);
+        }
     }
 }

@@ -32,6 +32,7 @@ namespace ProceduralWorld.Life
         public float fineness, girth, propArea, asymmetry, compactness, swimProxy, agility;
         public int plan = -1;   // Leg C cosine cluster index (unbounded); -1 = not yet assigned
         public float[] genoVec; // cached whole-genome fingerprint (body-plan + eff + carnivory genes, fixed for life) for species clustering / centroid
+        internal SwimEval.Sim body;   // SP1 W3: per-creature EBT physics Sim, created at birth (fixed-step drive), released at death; null when !smallWorld
         // Perf cache: pre-move plankton cell shared by PASS 1b/1c (hoisted; same value, computed once).
         public int cellPre;
         // Perf cache: eff[]-immutable invariants. eff never mutates during a creature's life (reproduction

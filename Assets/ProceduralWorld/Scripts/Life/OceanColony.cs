@@ -535,6 +535,26 @@ namespace ProceduralWorld.Life
             if (e.inSrc == null || e.inSrc.Length < SrcCount) e.inSrc = new float[SrcCount]; else System.Array.Clear(e.inSrc, 0, e.inSrc.Length);   // length check, not just null (same domain-reload empty-array guard as _dietPull)   // OBSERVATION-ONLY: lazy-alloc + zero per-source intake (reused across pooling)
             e.births         = 0;   // G7: analytics counter reset on pooled reuse so reused Ent starts clean
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
+            e.body           = null; // SP1 W3: cleared on pooled reuse; Add() creates the real Sim after this (smallWorld)
+        }
+
+        // SP1 W3: reconstruct a live per-creature EBT Sim from the genome (RNG-free -> birth stays deterministic).
+        // Identical reconstruction to EbtAvatarFactory; here the Sim lives on the Ent so physics runs for every creature.
+        internal SwimEval.Sim MakeBody(Ent e)
+        {
+            var segs = SwimEval.Reconstruct(e.genome, out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            return SwimEval.Sim.CreateLive(segs, tail, mBody, e.genome.swimFreq, Vector3.forward, e.pos);
+        }
+
+        // SP1 W3: common death cleanup (was duplicated inline at all 5 death sites). Byte-neutral -- same pool ops in
+        // the same order -- plus the new per-creature Sim release. SinkCorpse/RecordDeath + the pop swap-remove stay at
+        // the call site (RecordDeath's cause and the lysis site's avLysisAcc vary; the pool return does not).
+        void Reap(Ent c)
+        {
+            if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff);
+            c.body = null;   // release the per-creature Sim (managed; GC reclaims). No GameObject here.
+            entPool.Push(c);
         }
 
         Ent Add(BodyGenome g, Vector3 at, float energy, bool vent, float[] eff = null, int gen = 0, float carnivory = 0f, int prevPlan = -1)
@@ -545,6 +565,7 @@ namespace ProceduralWorld.Life
             float[] effArr = eff ?? (effPool.Count > 0 ? effPool.Pop() : new float[F_Count]);
             if (eff == null) System.Array.Clear(effArr, 0, effArr.Length);   // zero pooled array (it held a dead creature's effs)
             ResetEnt(e, g, at, energy, vent, effArr, gen, carnivory, nextId++, m);
+            if (smallWorld) e.body = MakeBody(e);   // SP1 W3: every embodied creature owns its EBT Sim from birth (inert until W3 Task 2 drives it)
             // Speciation — LINEAGE-BASED + WHOLE-GENOME (heritable; animals do NOT float between species).
             // The species signature is the unified GENOME FINGERPRINT (body-plan genes + eff[] trait genes incl.
             // trophy + carnivory; see GenomeVec), cached on the Ent. Placement is delegated to the emergent rank
@@ -1254,7 +1275,7 @@ namespace ProceduralWorld.Life
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
 
-                if (c.energy <= 0f || float.IsNaN(c.energy) || float.IsInfinity(c.energy)) { SinkCorpse(c, 1f); RecordDeath(c, 0); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                if (c.energy <= 0f || float.IsNaN(c.energy) || float.IsInfinity(c.energy)) { SinkCorpse(c, 1f); RecordDeath(c, 0); Reap(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PRESSURE IS DANGEROUS BOTH WAYS. Too deep -> the hull is CRUSHED. Too shallow for a
                 // deep-adapted body -> it DECOMPRESSES (gas expands, deep-tuned tissues fail). The body is
@@ -1267,7 +1288,7 @@ namespace ProceduralWorld.Life
                 float damage = Mathf.Max(0f, crush) + Mathf.Max(0f, decomp);
                 if (damage > 0f) c.integrity -= crushRate * damage * cDt;
                 else if (c.integrity < 1f) c.integrity += crushHeal * cDt;
-                if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); Reap(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
                 if (predPressure != null)
@@ -1284,7 +1305,7 @@ namespace ProceduralWorld.Life
                     float risk = othersSat * predLethality * (1f + predConserve * predKillBoost) * cDt / defense;   // predKillBoost ramps lethality UP so crowds become LETHAL; predKillBoost=0 (default) -> x1 -> byte-identical kill rate
                     float alert = lateralEvade * c.eff[F_Lateral] + senseEvade * cPerc;   // DETECT the predator: lateral line feels the strike (short range) + sight/smell see/smell it coming (long range, cPerc -- same Perception that lets hunters find prey). Senses pay off for prey too.
                     risk *= 1f - Mathf.Clamp01(alert);
-                    if (risk > 0f && rng.NextDouble() < risk) { if (_avatars.Has(c.id)) _avatars.HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                    if (risk > 0f && rng.NextDouble() < risk) { if (_avatars.Has(c.id)) _avatars.HuntFlashAt(c.pos); SinkCorpse(c, 0.3f); RecordDeath(c, 1); Reap(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 // LYSIS: animal-virus kill-the-winner. virulenceA=0 outer gate -> rng never drawn -> byte-identical.
@@ -1299,7 +1320,7 @@ namespace ProceduralWorld.Life
                     if (lysisRisk > 0f && rng.NextDouble() < lysisRisk)
                     {
                         SinkCorpse(c, 1f); RecordDeath(c, 4); avLysisAcc[cCell] += match * c.mass;
-                        if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue;
+                        Reap(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue;
                     }
                 }
 
@@ -1310,7 +1331,7 @@ namespace ProceduralWorld.Life
                 {
                     float ageOver = (Time.time - c.bornTime) - matureAge;
                     if (ageOver > 0f && rng.NextDouble() < senesceRate * ageOver * cDt)
-                    { SinkCorpse(c, 1f); RecordDeath(c, 3); if (c.eff != null && c.eff.Length == F_Count) effPool.Push(c.eff); entPool.Push(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
+                    { SinkCorpse(c, 1f); RecordDeath(c, 3); Reap(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
                 }
 
                 // density-dependent: reproduction chance falls to 0 as pop -> carryingCap, so births can't outrun the cap however weak predation is (route-independent brake)
