@@ -86,9 +86,9 @@ namespace ProceduralWorld.Life
         {
             if (_renderRoot == null) return;
             _sim.FillSegmentPoses(_bonePos, _boneRot);
+            _renderRoot.transform.position = _sim.ComNow();   // move the PARENT first, so the child bones' world poses below land exactly (setting a child's world pose is relative to the current parent)
             for (int j = 0; j < _bones.Length; j++)
                 if (_bones[j] != null) _bones[j].SetPositionAndRotation(_bonePos[j], _boneRot[j]);
-            _renderRoot.transform.position = _sim.ComNow();
         }
 
         // Depth safety clamp (matches SwimmerAvatar / Move): keep the COM below the surface. In 2a there is no
