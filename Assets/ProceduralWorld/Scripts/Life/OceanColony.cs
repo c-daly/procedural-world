@@ -325,7 +325,10 @@ namespace ProceduralWorld.Life
             Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
             rng = new System.Random(seed);
             navRng = new System.Random(99173);    // determinism: reset per run (static/persistent state otherwise carries across editor play sessions)
+            ebtNavRng = new System.Random(99174); // determinism: reset the dedicated EBT-nav stream per run
             BodyGenome.ResetGeneRng();             // determinism: reset per run (static field persists under fast-enter-play-mode / disabled domain reload)
+            if (!Mathf.Approximately(Time.fixedDeltaTime, 0.02f))
+                Debug.LogWarning($"[EBT] Time.fixedDeltaTime={Time.fixedDeltaTime} != 0.02 -- the EBT substep accumulator (Dt=1/120) assumes 0.02; embodied determinism depends on it.");
             binHysteresisStatic    = binHysteresis;   // Leg C: mirror serialized dial into static so Narrative.PlanCode can read it
             binMarginPartsStatic   = binMarginParts;
             binMarginBuildStatic   = binMarginBuild;
@@ -1301,6 +1304,7 @@ namespace ProceduralWorld.Life
 
         // --- IAvatarHost: the near-field bodies read navigation + sea level through this seam ---
         Vector3 IAvatarHost.FoodHeading(Ent e) => FoodHeading(e);
+        Vector3 IAvatarHost.FoodHeadingFixed(Ent e) => FoodHeadingFixed(e);
         Vector3 IAvatarHost.CurrentVel(Vector3 pos) => CurrentVel(pos);
         float IAvatarHost.SeaY => seaY;
 
@@ -1386,7 +1390,14 @@ namespace ProceduralWorld.Life
         // Separate RNG for the proportional hunt-vs-graze heading choice, so it does NOT consume the
         // shared `rng` stream that drives seeded selection/mutation (preserves that draw order).
         System.Random navRng = new System.Random(99173);
-        Vector3 FoodHeading(Ent c)
+        System.Random ebtNavRng = new System.Random(99174);   // DEDICATED EBT-body navigation stream: drawn on the fixed
+                                                               // step by FoodHeadingFixed, so embodiment never perturbs the
+                                                               // shared navRng order that drives far-creature navigation.
+        // The shared-navRng heading (Update path + FarTick.Move) and the dedicated-ebtNavRng fixed-step heading
+        // (EBT bodies) share ALL logic via FoodHeadingCore; only which RNG rolls the hunt-vs-graze choice differs.
+        Vector3 FoodHeading(Ent c) => FoodHeadingCore(c, navRng);
+        Vector3 FoodHeadingFixed(Ent c) => FoodHeadingCore(c, ebtNavRng);
+        Vector3 FoodHeadingCore(Ent c, System.Random nav)
         {
             int troph = c.troph;   // perf: == TrophyOf(c); eff immutable post-birth, cached in ResetEnt
             if (troph == 1 && c.ventIdx >= 0 && food != null)
@@ -1399,7 +1410,7 @@ namespace ProceduralWorld.Life
             float probe = 35f + 60f * Mathf.Clamp01(Perception(c)) + reachFromSpeed * (c.speed - 1f);
             // Omnivore continuum: a creature heads toward prey with probability = its carnivory, so a
             // 30%-carnivore seeks prey ~30% of the time and grazes the rest -- smooth from 0, no threshold.
-            bool hunt = navRng.NextDouble() < c.carnivory;
+            bool hunt = nav.NextDouble() < c.carnivory;   // was navRng; parameterized so EBT bodies use ebtNavRng
             int mode = hunt ? 1 : (troph == 2 ? 2 : 0);   // 0 plankton, 1 prey, 2 snow -- branch, no per-call delegate allocation
             int sband = plankton.BandOf(seaY - p.y);
             float best = Sense3(mode, p.x, p.z, sband); Vector3 dir = Vector3.zero;

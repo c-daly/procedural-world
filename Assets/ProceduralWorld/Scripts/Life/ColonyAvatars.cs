@@ -7,7 +7,8 @@ namespace ProceduralWorld.Life
     // The simulation provides navigation + sea level to the near-field bodies through this seam.
     internal interface IAvatarHost
     {
-        Vector3 FoodHeading(Ent e);
+        Vector3 FoodHeading(Ent e);          // shared-navRng heading (Update path / SwimmerAvatars, FarTick.Move)
+        Vector3 FoodHeadingFixed(Ent e);     // dedicated-ebtNavRng heading, drawn on the FIXED step (EBT bodies)
         Vector3 CurrentVel(Vector3 pos);
         float SeaY { get; }
     }

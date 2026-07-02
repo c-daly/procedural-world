@@ -26,6 +26,7 @@ namespace ProceduralWorld.Life.Tests
     class FakeHost : IAvatarHost
     {
         public Vector3 FoodHeading(Ent e) => Vector3.forward;
+        public Vector3 FoodHeadingFixed(Ent e) => Vector3.forward;
         public Vector3 CurrentVel(Vector3 pos) => Vector3.zero;
         public float SeaY => 100f;
     }

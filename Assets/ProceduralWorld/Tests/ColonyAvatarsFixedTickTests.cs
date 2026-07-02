@@ -15,8 +15,9 @@ namespace ProceduralWorld.Life.Tests
         // Counts navigation draws so a test can assert FixedTick pulls NOTHING from the host (no navRng path).
         class CountingHost : IAvatarHost
         {
-            public int foodHeadingCalls, currentVelCalls;
+            public int foodHeadingCalls, foodHeadingFixedCalls, currentVelCalls;
             public Vector3 FoodHeading(Ent e) { foodHeadingCalls++; return Vector3.forward; }
+            public Vector3 FoodHeadingFixed(Ent e) { foodHeadingFixedCalls++; return Vector3.forward; }
             public Vector3 CurrentVel(Vector3 pos) { currentVelCalls++; return Vector3.zero; }
             public float SeaY => 100f;
         }
