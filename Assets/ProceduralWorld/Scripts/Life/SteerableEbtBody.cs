@@ -24,6 +24,10 @@ namespace ProceduralWorld.Life
 
         internal SwimEval.Sim Sim => _sim;
 
+        // Mechanical work the body has done on the fluid so far (shed-wake KE + axial-drag dissipation),
+        // accumulated by StepLive. SP2 debits energy from this; here it is exposed but consumed by nothing.
+        internal float WorkDone => _sim.LiveWork;
+
         public bool IsAlive => _alive;
         internal void Kill() => _alive = false;
 

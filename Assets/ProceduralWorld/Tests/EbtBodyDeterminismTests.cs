@@ -329,6 +329,40 @@ namespace ProceduralWorld.Life.Tests
             AssertBitEqual(drift.Velocity.z, ctrl.Velocity.z, 0, "vCom.z unchanged by drift");
         }
 
+        // A single-segment (root-only) body: no joints -> no gait -> no tail crossflow and (from rest) no motion,
+        // so the live work ledger stays ~0. The strongest available "rigid" control for the work-ledger litmus.
+        static BodyGenome RootOnly()
+        {
+            var g = new BodyGenome { swimFreq = 2f, swimWave = 1f };
+            g.root = Seg(new Vector3(0.5f, 0.35f, 0.7f), 4f, Vector3.zero);
+            return g;
+        }
+
+        [Test]
+        public void EbtBody_StepLive_LedgersMechanicalWork_UndulatorPositive_RootOnlyZero()
+        {
+            // Undulator: does positive mechanical work on the fluid each StepLive (shed-wake KE + axial drag).
+            var su = SwimEval.Reconstruct(Swimmer(), out int tu);
+            SwimEval.CenterOfMass(su, out float mu);
+            var u = SwimEval.Sim.CreateLive(su, tu, mu, 2f, Vector3.forward, Vector3.zero);
+            for (int i = 0; i < 600; i++) u.StepLive();
+            Assert.That(u.LiveWork, Is.GreaterThan(0f), "an undulator accumulates positive live mechanical work");
+
+            // Root-only control: ~no work (no gait, no motion from rest).
+            var sr = SwimEval.Reconstruct(RootOnly(), out int tr);
+            SwimEval.CenterOfMass(sr, out float mr);
+            var r = SwimEval.Sim.CreateLive(sr, tr, mr, 2f, Vector3.forward, Vector3.zero);
+            for (int i = 0; i < 600; i++) r.StepLive();
+            Assert.That(r.LiveWork, Is.LessThan(u.LiveWork * 0.05f), "a root-only body does ~no mechanical work");
+
+            // Deterministic: two identical runs accumulate a BIT-identical ledger.
+            var u2seg = SwimEval.Reconstruct(Swimmer(), out int tu2);
+            SwimEval.CenterOfMass(u2seg, out float mu2);
+            var u2 = SwimEval.Sim.CreateLive(u2seg, tu2, mu2, 2f, Vector3.forward, Vector3.zero);
+            for (int i = 0; i < 600; i++) u2.StepLive();
+            AssertBitEqual(u.LiveWork, u2.LiveWork, 600, "LiveWork");
+        }
+
         // ---------- hashing / bit-exact helpers ----------
         static void AssertBitEqual(float a, float b, int i, string what)
             => Assert.That(System.BitConverter.SingleToInt32Bits(a), Is.EqualTo(System.BitConverter.SingleToInt32Bits(b)),

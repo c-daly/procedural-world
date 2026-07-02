@@ -402,6 +402,9 @@ namespace ProceduralWorld.Life
 
             public float ReactiveImpulse, DragImpulse, MechWork;   // accumulated only while measuring
             public float ForwardThrustImpulse;                     // SIGNED streamwise thrust impulse Sum(T_react*Dt); for the L6 ledger
+            public float LiveWork;                                 // (STEP 2a LIVE path) mechanical work the body does on the fluid
+                                                                    // (shed-wake KE + axial-drag dissipation), accumulated by StepLive.
+                                                                    // Inert on the one-shot path (StepLive never runs there). SP2 burns from this.
 
             public Sim(List<Segment> segs, int tail, float mBody, float swimFreq, Vector3 fThrust, float cd, Vector3 v0)
             {
@@ -724,10 +727,13 @@ namespace ProceduralWorld.Life
                 float Vt = Vector3.Dot(vTip, latWorld);
                 float s = Vector3.Dot(_orientation * (_rot[_tail] * Vector3.forward), latWorld);   // tail-backbone slope
                 float tReact = ReactiveThrust(_mt, Vt, U, s);
+                float Wt = Crossflow(Vt, U, s);                                    // crossflow shed at the tail (work ledger)
+                float pWake = WakePower(_mt, Mathf.Max(0f, U), Wt);               // irrecoverable shed-wake power (mirrors Step)
                 Vector3 fThrustW = tReact * fwdWorld;                              // thrust vector, applied at the tail tip
 
                 // ---- ONE segment loop: world drag (§3.3) + M_eff (existing) + drag torque (§3.5) + I_yaw (§3.6) ----
                 Vector3 fDrag = Vector3.zero;
+                float wDrag = 0f;                                                  // dissipated axial-drag power (work ledger; mirrors Step)
                 float m00 = _mBody, m01 = 0f, m02 = 0f, m11 = _mBody, m12 = 0f, m22 = _mBody;
                 float half = 0.5f * RhoWater * _cd;
                 float tauYaw = rTip.x * fThrustW.z - rTip.z * fThrustW.x;         // thrust torque (yaw), about the COM (§3.5)
@@ -746,6 +752,7 @@ namespace ProceduralWorld.Life
                     Vector3 floc = new Vector3(0f, 0f, -half * sg.areaZ * Mathf.Abs(vloc.z) * vloc.z);
                     Vector3 fworld = R * floc;
                     fDrag += fworld;
+                    wDrag += Mathf.Max(0f, -Vector3.Dot(fworld, uj));            // dissipated power (>= 0), mirrors Step
 
                     // M_eff += R * diag(maX,maY,maZ) * R^T  (world-frame added-mass tensor; EXISTING assembly)
                     Vector3 cx = R * Vector3.right, cy = R * Vector3.up, cz = R * Vector3.forward;
@@ -796,6 +803,8 @@ namespace ProceduralWorld.Life
                 if (!IsFinite(_omegaY)) _omegaY = 0f;
                 if (!IsFinite(_Lyaw)) _Lyaw = 0f;
                 if (!IsFinite(_xCom)) _xCom = _lastGoodXCom; else _lastGoodXCom = _xCom;
+
+                if (IsFinite(pWake) && IsFinite(wDrag)) LiveWork += (pWake + wDrag) * Dt;   // live mechanical-work ledger (SP2 consumes this)
             }
         }
 
