@@ -9,7 +9,8 @@ namespace ProceduralWorld.Life
     // Segments. Returns false (caller keeps the Phase-1 ellipsoids) on a degenerate graph or failure.
     public static class CreatureSkin
     {
-        const int RING = 10;
+        const int RING = 20;   // radial verts per cross-section ring. 10 read as straight-edged facets on elliptical
+                               // sections; 20 gives a smooth silhouette. Render-only (mesh loft), byte-neutral to the sim.
 
         // Reused per build so a spawn doesn't allocate (the per-spawn new-mesh + new-lists GC was the fps stutter).
         static readonly List<Vector3> _V = new List<Vector3>(256);
