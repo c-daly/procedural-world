@@ -313,6 +313,10 @@ namespace ProceduralWorld.Life
                                               // SteerableEbtBody (EBT). Flip only for embodied runs (SP1+). Default
                                               // OFF keeps the golden byte-identical.
         public bool logEbt = false;           // [EBT] instrumentation: population cruise/turn-rate/|ω|-ratio, on the 8s log
+
+        [Header("SP1 — small-world embodiment (default OFF: legacy golden stays byte-identical)")]
+        public bool smallWorld = false;   // ON: apply the ~600 coupled tuple + embody everyone (see Start)
+        public int  fieldRes   = 256;     // plankton/snow grid resolution; smallWorld tuple sets 128. Was a hardcoded 256 literal.
         ColonyAvatars _avatars;
         Warper _warper;
         Transform viewer;
@@ -346,10 +350,22 @@ namespace ProceduralWorld.Life
             _worldSize = sampler.Settings.worldSize;
             Shader.SetGlobalFloat("_SeaLevelY", seaY);   // feeds CreatureLit's depth-fade water-depth term
             atmo = FindFirstObjectByType<Atmosphere>();
+            if (smallWorld)
+            {
+                // SP1 coupled tuple (~600 pop). worldSize is a world-gen param (sampler.Settings) tuned separately;
+                // this sets the colony-side knobs BEFORE field/factory construction below. Field res co-shrinks so
+                // the plankton cell size stays ~physical at the smaller world. maxAvatars > carryingCap so EVERY
+                // creature is embodied (the far Move fork short-circuits for all); nearRadius spans the small world.
+                fieldRes     = 128;
+                carryingCap  = 600f;
+                maxAvatars   = 4000;
+                nearRadius   = 1_000_000f;
+                useEbtBodies = true;
+            }
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
-            plankton = new PlanktonField(sampler.Settings.worldSize, 256, seed + 7, 1f,
+            plankton = new PlanktonField(sampler.Settings.worldSize, fieldRes, seed + 7, 1f,
                 sampler.Settings.equatorZ, sampler.Settings.poleDistance, plantBands, seaY, sampler) { baseGrowth = planktonGrowth };
-            marineSnow = new MarineSnowField(sampler.Settings.worldSize, 256);
+            marineSnow = new MarineSnowField(sampler.Settings.worldSize, fieldRes);
             preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
             preyEnergy0    = new float[plankton.Cells]; prevPreyEnergy0 = new float[plankton.Cells];
             preyEnergyPool = new float[plankton.Cells];
