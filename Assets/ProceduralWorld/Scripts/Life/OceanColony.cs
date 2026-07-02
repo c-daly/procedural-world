@@ -858,8 +858,8 @@ namespace ProceduralWorld.Life
                 logTimer = 0f; RecomputeBinQuantiles(); Log();
                 if (logEbt && useEbtBodies)
                 {
-                    _avatars.EbtStats(out int en, out float ec, out float ey, out float er);
-                    Debug.Log($"[EBT] n={en} cruise={ec:F2} m/s | mean|ω|={ey:F3} rad/s | max|ω|/MaxOmega={er:F2} (must be <1 = drag-set)");
+                    _avatars.EbtStats(out int en, out float enc, out float ec, out float ey, out float er);
+                    Debug.Log($"[EBT] n={en} netCruise={enc:F2} m/s | |vCom|={ec:F2} m/s | mean|ω|={ey:F3} rad/s | max|ω|/MaxOmega={er:F2} (must be <1 = drag-set; netCruise ~0.7 m/s per the eval = real swimming, not a circling artifact)");
                 }
             }
         }

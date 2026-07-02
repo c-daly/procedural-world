@@ -193,17 +193,20 @@ namespace ProceduralWorld.Life
         public bool TryGet(int id, out IAvatar a) => _avatars.TryGetValue(id, out a);
         public int Count => _avatars.Count;
 
-        // [EBT] instrumentation (diagnostic, order-independent): population count + mean cruise + mean |yaw rate| +
-        // the worst |ω|/MaxOmega ratio across live EBT bodies. The ratio must stay < 1 (turns are drag-set, §11.1).
-        public void EbtStats(out int n, out float meanSpeed, out float meanAbsYaw, out float maxOmegaRatio)
+        // [EBT] instrumentation (diagnostic, order-independent): population count + mean WINDOWED net-displacement
+        // cruise (H4: apples-to-apples with the eval's net-displacement cruiseSpeed -- a circling body cannot
+        // inflate this) + mean instantaneous |vCom| + mean |yaw rate| + the worst |ω|/MaxOmega ratio across live
+        // EBT bodies. The ratio must stay < 1 (turns are drag-set, §11.1).
+        public void EbtStats(out int n, out float meanNetCruise, out float meanSpeed, out float meanAbsYaw, out float maxOmegaRatio)
         {
-            n = 0; float sSpeed = 0f, sYaw = 0f; maxOmegaRatio = 0f;
+            n = 0; float sNetCruise = 0f, sSpeed = 0f, sYaw = 0f; maxOmegaRatio = 0f;
             foreach (var kv in _avatars)
                 if (kv.Value is SteerableEbtBody b && b.IsAlive)
                 {
-                    n++; sSpeed += b.Speed; sYaw += Mathf.Abs(b.YawRate);
+                    n++; sNetCruise += b.NetCruise; sSpeed += b.Speed; sYaw += Mathf.Abs(b.YawRate);
                     if (b.OmegaRatio > maxOmegaRatio) maxOmegaRatio = b.OmegaRatio;
                 }
+            meanNetCruise = n > 0 ? sNetCruise / n : 0f;
             meanSpeed = n > 0 ? sSpeed / n : 0f;
             meanAbsYaw = n > 0 ? sYaw / n : 0f;
         }

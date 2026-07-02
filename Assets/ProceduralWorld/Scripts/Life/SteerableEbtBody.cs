@@ -50,8 +50,22 @@ namespace ProceduralWorld.Life
         // accumulated by StepLive. SP2 debits energy from this; here it is exposed but consumed by nothing.
         internal float WorkDone => _sim.LiveWork;
         internal float YawRate => _sim.OmegaNow();                                  // rad/s (yaw)
-        internal float Speed => _sim.Velocity.magnitude;                            // m/s (COM)
+        internal float Speed => _sim.Velocity.magnitude;                            // m/s (COM), INSTANTANEOUS -- misleading for a turning/circling body (H4)
         internal float OmegaRatio => Mathf.Abs(_sim.OmegaNow()) / SwimEval.Sim.MaxOmegaBackstop;   // |ω|/MaxOmega -- must stay < 1 (drag-set turns, §11.1)
+
+        // [EBT] instrumentation (H4, telemetry only): windowed NET COM displacement / time, apples-to-apples
+        // with SwimEval.Sim's Evaluate() cruiseSpeed (net displacement over its 5 s MeasureSeconds window,
+        // not an instantaneous |v|). A circling body can hold a high instantaneous Speed while its net
+        // displacement -- and this readout -- stays near zero, so this is the honest field cruise number; Speed
+        // alone can never again be mistaken for over-thrust. Window timing accumulates off the fixed-step `Dt`
+        // passed into Tick (deterministic, no Time.* here); the value updates once per CLOSED window and holds
+        // between closes (a render-time readout is fine -- diagnostic-only, never fed back into `_sim`).
+        const float NetCruiseWindowSeconds = 5f;   // mirrors SwimEval.Sim's private MeasureSeconds (the eval's measure window)
+        Vector3 _netWindowStart;
+        float _netWindowElapsed;
+        bool _netWindowInit;
+        float _netCruise;
+        internal float NetCruise => _netCruise;    // m/s, |ΔCOM| / Δt over the last CLOSED window (0 until the first window closes)
 
         public bool IsAlive => _alive;
         internal void Kill() => _alive = false;
@@ -76,6 +90,23 @@ namespace ProceduralWorld.Life
             {
                 _sim.StepLive();
                 _sim.AddWorldDrift(_waterVel * SwimEval.Dt);
+            }
+            TickNetCruise(fixedDt);
+        }
+
+        // [EBT] instrumentation (H4): advance the net-displacement window by the same fixedDt Tick was driven
+        // with (not Time.*), and close+re-open the window once it reaches NetCruiseWindowSeconds. Read-only on
+        // `_sim` (Center is a pure COM read) -- no dynamics change, cannot perturb the trajectory hash.
+        void TickNetCruise(float fixedDt)
+        {
+            if (!_netWindowInit) { _netWindowStart = Center; _netWindowInit = true; return; }
+            _netWindowElapsed += fixedDt;
+            if (_netWindowElapsed >= NetCruiseWindowSeconds)
+            {
+                Vector3 now = Center;
+                _netCruise = (now - _netWindowStart).magnitude / _netWindowElapsed;
+                _netWindowStart = now;
+                _netWindowElapsed = 0f;
             }
         }
 
