@@ -321,7 +321,11 @@ namespace ProceduralWorld.Life
         public bool logEbt = false;           // [EBT] instrumentation: population cruise/turn-rate/|ω|-ratio, on the 8s log
 
         [Header("SP1 — small-world embodiment (default OFF: legacy golden stays byte-identical)")]
-        public bool smallWorld = false;   // ON: apply the ~600 coupled tuple + embody everyone (see Start)
+        public bool smallWorld = false;   // ON: apply the ~600 coupled tuple + embody everyone (see Start).
+        // START-TIME LATCH -- read ONCE in Start(): it builds plankton at fieldRes and sets carryingCap/maxAvatars/
+        // nearRadius/useEbtBodies. Live-toggling it mid-run does NOT re-apply the tuple (plankton is already built) and
+        // strands creatures born under the old value (flip->true leaves them e.body-null + Move-forked-off = frozen;
+        // flip->false leaves e.body un-stepped until death). To change it, set it while STOPPED and re-enter Play.
         public int  fieldRes   = 256;     // plankton/snow grid resolution; smallWorld tuple sets 128. Was a hardcoded 256 literal.
         // SP1: independent TOGGLE — run the 0.5s analytics scan even when F3 is closed, so every F3 tab accumulates
         // from play start (not just after first open). Default OFF: the scan is O(N), so it stays gated at full scale.
@@ -556,18 +560,28 @@ namespace ProceduralWorld.Life
         // both the near-field avatar drive AND the far Move gradient. FoodHeadingFixed draws the DEDICATED ebtNavRng in
         // pop INDEX order (serial) -- same order/count as the ColonyAvatars.FixedTick it replaces -- so later
         // parallelization can hoist the draw and stay deterministic. Write-back + depth clamp match FixedTick exactly.
+        Vector3[] _headings;   // SP1 W3b: reusable heading buffer for the serial pre-pass (no per-tick alloc)
         void StepBodies(float fixedDt)
         {
-            for (int i = 0; i < pop.Count; i++)
+            int n = pop.Count;
+            if (_headings == null || _headings.Length < n) _headings = new Vector3[Mathf.Max(n, 64)];
+            // SERIAL pre-pass: draw the SHARED ebtNavRng in pop INDEX order (deterministic) -> one heading per body.
+            for (int i = 0; i < n; i++)
+                _headings[i] = pop[i].body != null ? FoodHeadingFixed(pop[i]) : Vector3.zero;
+            // PARALLEL advance: bodies are INDEPENDENT (each writes only its own e.body/e.pos); NO rng here; SwimEval is
+            // pure (SwimEval.cs:22 -- no Time/Random/Debug, no mutable statics) so Tick/StepLive are thread-safe, and
+            // CurrentVel reads the field read-only. Order-independent -> bit-identical to the serial version regardless
+            // of thread scheduling (asserted by the two-run gate, not assumed).
+            System.Threading.Tasks.Parallel.For(0, n, i =>
             {
                 var c = pop[i];
-                if (c.body == null) continue;
-                c.body.DesiredHeading = FoodHeadingFixed(c);   // ebtNavRng, serial pop order
+                if (c.body == null) return;
+                c.body.DesiredHeading = _headings[i];
                 c.body.WaterVel = CurrentVel(c.pos);
-                c.body.Tick(fixedDt);                          // accumulator + substeps + drift + LatchTurnCmd (reused)
+                c.body.Tick(fixedDt);                          // accumulator + substeps + drift + LatchTurnCmd (reused, per-instance)
                 c.pos = c.body.Center;
                 if (c.pos.y > seaY - 1.5f) { c.body.ClampBelowSurface(seaY); c.pos.y = seaY - 1.5f; }
-            }
+            });
         }
 
         // SP1 W3: [EBT] telemetry over the EMBODIED pop (smallWorld) -- the physics is on e.body now, not _avatars.

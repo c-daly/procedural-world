@@ -51,6 +51,16 @@ namespace ProceduralWorld.Life.Tests
             // not the D=39 legacy Move path; filterGain>0 would perturb intake. Both default off, but pin them anyway.
             colony.smallWorld = false;
             colony.filterGain = 0f;
+            // CRITICAL: the pins above only affect the ONGOING ticks. smallWorld is latched ONCE in Start(), which
+            // IRREVERSIBLY builds plankton at fieldRes=128 and sets carryingCap=600 if the colony Start()ed under
+            // smallWorld=true (serialized in the scene, or a reused Play session that was flipped true). A post-Start
+            // reset canNOT undo that -> the census would silently diverge (D~28 not D~39). So assert the LEGACY
+            // environment and fail LOUDLY with a fix instruction rather than producing a misleading mismatch.
+            Assert.AreEqual(256, colony.fieldRes,
+                "OceanColony.Start() already latched the smallWorld=true tuple (scene/reused Play session had smallWorld=1). " +
+                "Set smallWorld=false in the scene, then reload/replay from a FRESH Start() before running this golden.");
+            Assert.AreEqual(3000f, colony.carryingCap, 1e-3f,
+                "carryingCap latched to the smallWorld=600 value -- same Start()-latch cause as the fieldRes assertion above.");
 
             // Gate on CurrentsReady so the async OceanField (Start line 352) is active from a deterministic
             // tick before we trust any captured [LIFE] line.
