@@ -310,6 +310,7 @@ namespace ProceduralWorld.Life
         public bool useEbtBodies = false;     // SP0a: OFF -> SwimmerAvatar (PhysX render body). ON -> deterministic
                                               // SteerableEbtBody (EBT). Flip only for embodied runs (SP1+). Default
                                               // OFF keeps the golden byte-identical.
+        public bool logEbt = false;           // [EBT] instrumentation: population cruise/turn-rate/|ω|-ratio, on the 8s log
         ColonyAvatars _avatars;
         Warper _warper;
         Transform viewer;
@@ -852,7 +853,15 @@ namespace ProceduralWorld.Life
             _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted, AFTER FarTick, BEFORE Log
             logTimer += dt;
-            if (logTimer >= 8f) { logTimer = 0f; RecomputeBinQuantiles(); Log(); }   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
+            if (logTimer >= 8f)   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
+            {
+                logTimer = 0f; RecomputeBinQuantiles(); Log();
+                if (logEbt && useEbtBodies)
+                {
+                    _avatars.EbtStats(out int en, out float ec, out float ey, out float er);
+                    Debug.Log($"[EBT] n={en} cruise={ec:F2} m/s | mean|ω|={ey:F3} rad/s | max|ω|/MaxOmega={er:F2} (must be <1 = drag-set)");
+                }
+            }
         }
 
         // Near-field LOD: entities within nearRadius of the camera get a visible body that follows their

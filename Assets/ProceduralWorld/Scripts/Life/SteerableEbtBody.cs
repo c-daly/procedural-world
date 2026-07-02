@@ -27,6 +27,9 @@ namespace ProceduralWorld.Life
         // Mechanical work the body has done on the fluid so far (shed-wake KE + axial-drag dissipation),
         // accumulated by StepLive. SP2 debits energy from this; here it is exposed but consumed by nothing.
         internal float WorkDone => _sim.LiveWork;
+        internal float YawRate => _sim.OmegaNow();                                  // rad/s (yaw)
+        internal float Speed => _sim.Velocity.magnitude;                            // m/s (COM)
+        internal float OmegaRatio => Mathf.Abs(_sim.OmegaNow()) / SwimEval.Sim.MaxOmegaBackstop;   // |ω|/MaxOmega -- must stay < 1 (drag-set turns, §11.1)
 
         public bool IsAlive => _alive;
         internal void Kill() => _alive = false;

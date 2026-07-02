@@ -183,6 +183,21 @@ namespace ProceduralWorld.Life
         public bool TryGet(int id, out IAvatar a) => _avatars.TryGetValue(id, out a);
         public int Count => _avatars.Count;
 
+        // [EBT] instrumentation (diagnostic, order-independent): population count + mean cruise + mean |yaw rate| +
+        // the worst |ω|/MaxOmega ratio across live EBT bodies. The ratio must stay < 1 (turns are drag-set, §11.1).
+        public void EbtStats(out int n, out float meanSpeed, out float meanAbsYaw, out float maxOmegaRatio)
+        {
+            n = 0; float sSpeed = 0f, sYaw = 0f; maxOmegaRatio = 0f;
+            foreach (var kv in _avatars)
+                if (kv.Value is SteerableEbtBody b && b.IsAlive)
+                {
+                    n++; sSpeed += b.Speed; sYaw += Mathf.Abs(b.YawRate);
+                    if (b.OmegaRatio > maxOmegaRatio) maxOmegaRatio = b.OmegaRatio;
+                }
+            meanSpeed = n > 0 ? sSpeed / n : 0f;
+            meanAbsYaw = n > 0 ? sYaw / n : 0f;
+        }
+
         // Near-field LOD sweep (was OceanColony.Update's LOD loop): add bodies within nearRadius (hysteresis),
         // drive physics->data position write-back + navigation, cull out-of-range/dead bodies, update the haze.
         public void Sync(List<Ent> pop, Vector3 center, float nearRadius, int maxAvatars, PlanktonField plankton)

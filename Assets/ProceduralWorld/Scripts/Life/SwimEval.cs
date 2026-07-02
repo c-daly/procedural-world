@@ -538,6 +538,7 @@ namespace ProceduralWorld.Life
 
             // Task 7 test accessor: the derived AmpMax-safe turn-bias cap for this body.
             internal float MaxTurnCmd => _maxTurnCmd;
+            internal static float MaxOmegaBackstop => MaxOmega;   // [EBT] instrumentation: the §11.1 numerical yaw-rate cap
 
             // Tail TIP world point in the body frame (excludes _xCom): the tail CENTER plus the tail's OWN
             // flexed +z axis times its half-length c. Unlike _pos[_tail] (the center), the tip MOVES with the
