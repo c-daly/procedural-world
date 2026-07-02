@@ -873,7 +873,7 @@ namespace ProceduralWorld.Life
             _avatars.FixedTick(pop, Time.fixedDeltaTime);   // near-field fixed-step drive for self-steering bodies (BEFORE FarTick; inert for PhysX Swimmers -> no rng draw -> far-creature order unchanged)
             FarTick(dt);
             _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
-            _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted, AFTER FarTick, BEFORE Log
+            _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted||alwaysScanAnalytics, AFTER FarTick, BEFORE Log
             logTimer += dt;
             if (logTimer >= 8f)   // 8s (was 4s): halves the heavy [LIFE] LINQ+census log spike
             {
