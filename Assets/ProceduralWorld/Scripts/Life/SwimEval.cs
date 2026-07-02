@@ -384,8 +384,9 @@ namespace ProceduralWorld.Life
             Vector3 _waterVel;                             // latched world transport (CurrentVel)
             Vector3 _lastGoodXCom;                         // last finite COM -- finite-guard fallback (§6.2)
 
-            // ---- PROVISIONAL angular constants (Task 7 DERIVES these at construction from segment data,
-            // spec §6.4 / §E). Placeholder values now so StepLive is exercisable; commented as provisional. ----
+            // ---- angular NUMERICAL BACKSTOP (§7.2/§11.1): a pure anti-explosion clamp, NOT a design dial and NOT
+            // derived -- a normal turn is drag-set by _Cyaw and must never reach it. (Task 7 derived only _maxTurnCmd,
+            // below; MaxOmega/MinSpeedSq stay fixed backstops by design.) ----
             const float MaxOmega = 8f;     // yaw-rate NUMERICAL BACKSTOP (rad/s), NOT a design dial (§7.2/§11.1);
                                            // a normal turn is DRAG-set by _Cyaw and must NEVER reach this (Task 4/7 guard)
 
