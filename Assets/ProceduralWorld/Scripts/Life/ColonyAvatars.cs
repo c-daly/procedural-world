@@ -197,7 +197,7 @@ namespace ProceduralWorld.Life
                 float d2 = (e.pos - center).sqrMagnitude;
                 if (d2 >= keepR2) continue;
                 _nearIds.Add(e.id);
-                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive && a is SwimmerAvatar) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } }   // SwimmerAvatars drive here (Update, PhysX); self-steering EBT bodies drive on the FIXED step (FixedTick) for determinism
+                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } if (a is SwimmerAvatar) { a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } } }   // write-back+clamp for all near bodies; the shared-navRng latch is SwimmerAvatar-only -- self-steering EBT bodies latch FoodHeadingFixed on the FIXED step (FixedTick) for determinism, and their e.pos write-back there is authoritative (FixedTick runs before FarTick; this Update write is harmlessly superseded)
                 else if (d2 < addR2 && _avatars.Count < maxAvatars) _avatars[e.id] = _factory.Make(e);
             }
 
