@@ -192,15 +192,21 @@ namespace ProceduralWorld.Life.Tests
         // pins the force/torque/inertia math + integration against any silent regression. The literal is
         // SEEDED BY THE OWNER after the first green USER-RUN (StepLive is USER-RUN, never run by the agent);
         // until then EXPECTED==0u and the test self-ignores rather than red-failing on an unseeded literal.
-        const uint EXPECTED = 0u;   // TODO: fill from the first USER-RUN green (owner seeds this literal)
+        const uint EXPECTED = 0u;   // SEED ME: set to the 0x…u literal printed by the [EBTHASH] log below on a green run.
 
         [Test]
         public void EbtBody_GoldenHash()
         {
-            if (EXPECTED == 0u)
-                Assert.Ignore("golden hash literal not yet seeded -- fill EXPECTED from the first USER-RUN green.");
             RunEbtTrajectory(Swimmer(), 600, 0.1f, out var pos, out var rot);
-            Assert.That(Fnv1a(pos, rot), Is.EqualTo(EXPECTED));
+            uint hash = Fnv1a(pos, rot);
+            if (EXPECTED == 0u)
+            {
+                // Not seeded yet: compute + PRINT the literal (StepLive is USER-RUN), then self-ignore rather than
+                // red-fail. Copy the value into EXPECTED above to arm the trajectory guard.
+                Debug.Log($"[EBTHASH] EbtBody_GoldenHash not seeded -- set EXPECTED = 0x{hash:X8}u;");
+                Assert.Ignore($"golden hash not yet seeded -- set EXPECTED = 0x{hash:X8}u; (also in the [EBTHASH] console log).");
+            }
+            Assert.That(hash, Is.EqualTo(EXPECTED));
         }
 
         // ==========================================================================================
