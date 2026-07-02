@@ -449,15 +449,21 @@ namespace ProceduralWorld.Life
             }
 
             // Yaw FORM-DRAG coefficient Cyaw (Part A / §11.1), a PHYSICAL per-body constant approximated at the
-            // REST pose: Cyaw = 0.5·ρ·Cd · Σ_j ( lateralArea_j · rPlanar_j² ), where lateralArea_j is the segment's
+            // REST pose: Cyaw = 0.5·ρ·YawCd · Σ_j ( lateralArea_j · rPlanar_j³ ), where lateralArea_j is the segment's
             // broadside (side) face `areaX` = (2b)(2c) -- the drag-relevant lateral face a body sweeps through the
-            // water as it yaws -- and rPlanar_j² = dx² + dz² is the PLANAR moment arm² about the rest-pose body-frame
-            // COM (`CenterOfMass`, the same mass-weighted restPos centroid the rest of Sim uses). Folded into tauYaw
-            // as -Cyaw·ω|ω| (quadratic, echoing the axial 0.5·ρ·Cd·areaZ·v² drag) so the STEADY turn rate is set by
-            // the physics (τ_thrust = Cyaw·ω² at the drag-limited ω), momentum-integrated -- not clamp-set.
+            // water as it yaws -- and rPlanar_j³ (rPlanar_j = sqrt(dx²+dz²), the PLANAR moment arm) is the correct
+            // TORQUE exponent (Σ ½ρ·YawCd·A_j·(ω r_j)²·r_j = ½ρ·YawCd·ω²·Σ A_j r_j³), about the rest-pose body-frame
+            // COM (`CenterOfMass`, the same mass-weighted restPos centroid the rest of Sim uses). YawCd is a BROADSIDE
+            // bluff-body coefficient (~1), not the streamlined AXIAL `cd`/DragCoeff (~0.1) -- a body sweeping sideways
+            // as it yaws presents a bluff face, not a streamlined one. Folded into tauYaw as -Cyaw·ω|ω| (quadratic,
+            // echoing the axial 0.5·ρ·Cd·areaZ·v² drag) so the STEADY turn rate is set by the physics (τ_thrust =
+            // Cyaw·ω² at the drag-limited ω), momentum-integrated -- not clamp-set.
             // APPROXIMATION (documented): evaluated once at the rest pose; the gait's per-step variation of the arms
             // and the tilt of each face are a second-order modulation of the DC dissipation, so a constant coeff is
             // a faithful, cheap, allocation-free stand-in (no per-step recompute in the hot loop).
+            const float YawCd = 1.0f;   // BROADSIDE crossflow drag coefficient for the yawing body (bluff-body ~1),
+                                        // NOT the streamlined AXIAL DragCoeff=0.1 -- a body sweeping sideways as it
+                                        // yaws is a bluff obstacle. Faithful magnitude, not a tuning dial.
             static float ComputeCyaw(List<Segment> segs, float cd)
             {
                 if (segs.Count == 0) return 0f;
@@ -467,9 +473,10 @@ namespace ProceduralWorld.Life
                 {
                     float dx = segs[j].restPos.x - com.x;
                     float dz = segs[j].restPos.z - com.z;      // planar arm (yaw is about world/body up)
-                    sum += segs[j].areaX * (dx * dx + dz * dz); // areaX = broadside (side) face = (2b)(2c)
+                    float r = Mathf.Sqrt(dx * dx + dz * dz);        // planar moment arm
+                    sum += segs[j].areaX * r * r * r;               // areaX·r³ -> a TORQUE coefficient (N·m·s²), not a force (was r²)
                 }
-                return 0.5f * RhoWater * cd * sum;
+                return 0.5f * RhoWater * YawCd * sum;               // broadside YawCd, not the axial cd
             }
 
             // AmpMax-safe turn-bias cap (Task 7): keeps the biased peak posed angle (ampDeg_j + turnCmd*depth_j) within
