@@ -13,7 +13,7 @@ namespace ProceduralWorld.Life.Tests
     public class EmbodiedOracleTests
     {
         const int Ticks = 900;        // fixed-updates past CurrentsReady before checksumming -- deterministic tick count
-        const uint EXPECTED = 0u;     // OWNER seeds after a fresh smallWorld=true run (Assert.Ignore prints the literal)
+        const uint EXPECTED = 0x53727248u;   // seeded 2026-07-02 from a fresh smallWorld=true run; reproduced identically across two runs. The embodied full-precision reproducibility gate is now armed.
 
         static OceanColony EnsureColony()
         {
