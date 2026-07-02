@@ -314,6 +314,7 @@ namespace ProceduralWorld.Life
         [Header("Near-field (LOD)")]
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
         public int maxAvatars = 150;          // safety cap on instantiated near-field bodies
+        public int maxRender  = 40;           // SP1 W3: cap on near-camera RENDER rigs (smallWorld); far = undrawn -> the GPU win
         public bool useEbtBodies = false;     // SP0a: OFF -> SwimmerAvatar (PhysX render body). ON -> deterministic
                                               // SteerableEbtBody (EBT). Flip only for embodied runs (SP1+). Default
                                               // OFF keeps the golden byte-identical.
@@ -327,6 +328,7 @@ namespace ProceduralWorld.Life
         // Byte-neutral: ColonyAnalytics draws no RNG and mutates no Ent. Flip live via inspector / set_property.
         public bool alwaysScanAnalytics = false;
         ColonyAvatars _avatars;
+        CreatureRender _render;   // SP1 W3: near-camera render overlay for the embodied (smallWorld) config
         Warper _warper;
         Transform viewer;
 
@@ -420,6 +422,7 @@ namespace ProceduralWorld.Life
                 ? (IAvatarFactory)new EbtAvatarFactory(transform)
                 : new SwimmerAvatarFactory(transform);
             _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
+            _render  = new CreatureRender(transform);   // SP1 W3: near-camera render overlay (smallWorld); reads e.body, never writes
             _warper = new Warper(this);   // observer-mobility: teleport-to-target (finds the FPC itself)
             _inspector = new ColonyInspector(this);   // on-screen creature inspector (finds the FPC itself)
             _analytics = new ColonyAnalytics(this);   // observation unit (reads colony state via IColonyView)
@@ -949,6 +952,7 @@ namespace ProceduralWorld.Life
             // render is the separate near-camera overlay (Task 3) -- so the old Sync spawn/write-back must NOT run here
             // (it would clobber e.pos from an un-driven avatar).
             if (!smallWorld) _avatars.Sync(pop, viewer.position, nearRadius, maxAvatars, plankton);
+            else _render.Sync(pop, viewer.position, nearRadius, maxRender);   // SP1 W3: near-camera render overlay (reads e.body, never writes -> sim determinism untouched)
             _inspector.Tick();
         }
 
