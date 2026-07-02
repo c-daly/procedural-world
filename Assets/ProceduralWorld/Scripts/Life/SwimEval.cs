@@ -392,16 +392,43 @@ namespace ProceduralWorld.Life
             const float MaxOmega = 8f;     // yaw-rate NUMERICAL BACKSTOP (rad/s), NOT a design dial (§7.2/§11.1);
                                            // a normal turn is DRAG-set by _Cyaw and must NEVER reach this (Task 4/7 guard)
 
-            // ---- motor-policy constants (spec §4.2). ----
-            const float _gainK = 1.0f;      // CONTROL-POLICY parameter (the placeholder "brain-slot" steering gain),
-                                            // NOT derived physics: it sets how hard the P-controller steers toward the
-                                            // goal. The turn RATE itself is real physics (yaw form-drag _Cyaw); this is
-                                            // the control-decision layer, a named frontier gap-filler (spec: sensing/
-                                            // steering-from-form). Chosen over-damped (monotone homing). Honest constant.
+            // ---- motor-policy constants (spec §4.2; Task 4 CONTROL fix -- H2). All CONTROL-POLICY parameters
+            // below are the honest placeholder "brain-slot": a P(+damping) steering policy, NOT derived physics.
+            // The turn RATE itself stays real physics (yaw form-drag _Cyaw, StepLive); these only decide WHAT
+            // gait-bias to command. ----
+
+            // Reference heading-error magnitude at which the P-controller reaches FULL command authority
+            // (± _maxTurnCmd). Calibrates _gainK to THIS body's own (usually small, AmpMax-derived) _maxTurnCmd
+            // scale, so saturation is an INTENTIONAL "hard turn at a genuinely large error" response -- not an
+            // accident of comparing a fixed rad->deg/level slope against a per-body cap it was never scaled to
+            // (H2: the old const _gainK=1 saturated for almost any real error, regardless of _maxTurnCmd). Below
+            // this error the command is PROPORTIONAL (linear P response); at/above it, clamped.
+            const float FullAuthorityErrRad = 60f * Mathf.PI / 180f;   // ~1.047 rad (60 deg)
+            readonly float _gainK;           // (deg/level)/rad, DERIVED at construction (Task 4) = _maxTurnCmd /
+                                             // FullAuthorityErrRad. Replaces the old fixed const 1.0 rad^-1, which
+                                             // ignored this body's own _maxTurnCmd scale (the H2 unit mismatch).
             readonly float _maxTurnCmd;     // AmpMax-safe DC gait-bias cap (deg/level), DERIVED at construction: the Pose
                                             // bias adds turnCmd*depth° to a jointed segment already at ampDeg°, so we bound
                                             // turnCmd s.t. maxAmpDeg + turnCmd*maxDepth <= AmpMax (safe: ampDeg_j<=maxAmpDeg,
                                             // depth_j<=maxDepth) -> the biased gait never exceeds the evolved joint range.
+
+            // Per-LATCH slew-rate limit on _turnCmd (Task 4, H2 defect 2), as a FRACTION of _maxTurnCmd per
+            // LatchTurnCmd() call. "Per latch" (not per-second) is the natural dt-free rate unit here: the live
+            // wrapper (SteerableEbtBody.Tick) calls LatchTurnCmd() exactly ONCE per external FixedTick, the SAME
+            // cadence SetDesiredHeading is latched on (spec §6.5) -- no Time.* in this file. Bounds how fast the
+            // commanded gait-bias can swing so a jittering (cardinal-quantized, H2) goal cannot flip _turnCmd
+            // between +-_maxTurnCmd tick to tick. 0.2 => a full -max->+max reversal takes ~5 latches (a small
+            // fraction of a second of sim time) -- fast enough to still home briskly (negligible against the
+            // ~40 s NoOvershoot test budget) but rejects single-latch jitter.
+            const float SlewFractionPerLatch = 0.2f;
+
+            // Per-LATCH low-pass blend factor for the latched _desiredHeading (Task 4, H2 defect 3): how far
+            // toward a new raw heading sample _desiredHeading moves EACH SetDesiredHeading() call (Slerp
+            // fraction, 0=frozen, 1=snap/no smoothing). FoodHeadingFixed is a cardinal-quantized probe that can
+            // flip by up to ~180 deg tick-to-tick; smoothing it means the controller chases a settled goal, not
+            // the raw jitter. 0.35 => a full reversal is ~65% resolved within 2 latches, ~95% within ~6 latches.
+            const float HeadingLowPassAlpha = 0.35f;
+
             const float MinSpeedSq = 0.04f; // (0.2 u/s)^2: below this the COM travel direction is ill-defined
                                             // (spawn / at rest), so LatchTurnCmd falls back to the body axis.
 
@@ -419,6 +446,7 @@ namespace ProceduralWorld.Life
                 _mt = segs.Count > 0 ? TailMassPerLength(segs[tail]) : 0f;
                 _Cyaw = ComputeCyaw(segs, cd);                              // rest-pose yaw form-drag coeff (Part A/§11.1)
                 _maxTurnCmd = DeriveMaxTurnCmd(segs);                       // Task 7: AmpMax-safe turn-bias cap
+                _gainK = _maxTurnCmd / FullAuthorityErrRad;                 // Task 4: reconcile rad-error -> deg/level scale
                 _pos = new Vector3[segs.Count];
                 _prevPos = new Vector3[segs.Count];
                 _rot = new Quaternion[segs.Count];
@@ -664,25 +692,39 @@ namespace ProceduralWorld.Life
             // ======================================================================================
 
             /// Latch the XZ goal heading (from FoodHeading, drawn on the fixed step). Stored horizontal + unit;
-            /// a degenerate (near-zero) input leaves the previous heading unchanged.
+            /// a degenerate (near-zero) input leaves the previous heading unchanged. Task 4 (H2 defect 3): the
+            /// stored heading is LOW-PASSED (Slerp toward the new sample by HeadingLowPassAlpha per call), not
+            /// snapped -- FoodHeadingFixed is a cardinal-quantized probe (spec) that can flip up to ~180 deg
+            /// tick-to-tick, so the controller should chase a settled goal, not the raw jitter. Slerp (not Lerp)
+            /// because both operands are unit headings -- a constant-ANGULAR-rate blend, so even a near-180 deg
+            /// flip doesn't pass through a near-zero (direction-less) magnitude dip. The very first call has no
+            /// history to blend against, so it snaps directly to the sample (exact, not partial).
             internal void SetDesiredHeading(Vector3 xz)
             {
                 Vector3 h = Horizontal(xz);
-                if (h.sqrMagnitude > 1e-8f) _desiredHeading = h.normalized;
+                if (h.sqrMagnitude <= 1e-8f) return;                 // degenerate input -> keep the previous heading
+                h = h.normalized;
+                _desiredHeading = _desiredHeading.sqrMagnitude > 1e-8f
+                    ? Vector3.Slerp(_desiredHeading, h, HeadingLowPassAlpha).normalized
+                    : h;                                              // first latch: no history yet -- snap to it
             }
 
             /// Latch the world-frame water transport (from CurrentVel). Applied as passive DRIFT into the COM by
             /// AddWorldDrift each substep -- NEVER injected as a _vCom impulse (spec §6.3 / §11 determinism table).
             internal void SetWaterVel(Vector3 v) => _waterVel = v;
 
-            /// The motor policy (spec §4.2): a deterministic P-controller on heading error. `errRad` is the signed
-            /// yaw (rad) FROM the current heading (fThrustWorld = _orientation*forward) TO _desiredHeading; the
-            /// command `_turnCmd = clamp(errRad*_gainK, ±_maxTurnCmd)` is the DC gait-curvature bias that the
-            /// emergent force law (Pose +_turnCmd*depth -> asymmetric wake -> net yaw torque) turns into a real
-            /// turn. Sign: for heading +Z & goal +X, SignedAngle(+Z,+X,up)=+90° => +errRad => +_turnCmd; the +C-bend
-            /// curves the backbone toward +X, the mean r_tip.x>0 gives a +yaw torque (heading rotates toward the
-            /// goal) => NEGATIVE feedback with _gainK>0 (reasoned; USER-RUN homing test confirms). New bit-exact
-            /// Unity dep on the LIVE path only: Vector3.SignedAngle.
+            /// The motor policy (spec §4.2; Task 4 CONTROL fix): a deterministic, OVER-DAMPED P-controller on
+            /// heading error with a slew-limited output. `errRad` is the signed yaw (rad) FROM the current
+            /// heading (fThrustWorld = _orientation*forward) TO _desiredHeading; the raw target
+            /// `clamp(-errRad*_gainK, ±_maxTurnCmd)` is the DC gait-curvature bias that the emergent force law
+            /// (Pose +_turnCmd*depth -> asymmetric wake -> net yaw torque) turns into a real turn. Sign: for
+            /// heading +Z & goal +X, SignedAngle(+Z,+X,up)=+90° => +errRad => the NEGATED target is +turnCmd; the
+            /// +C-bend curves the backbone toward +X, the mean r_tip.x>0 gives a +yaw torque (heading rotates
+            /// toward the goal) => NEGATIVE feedback with _gainK>0 (reasoned; USER-RUN homing test confirms).
+            /// `_gainK` is now DERIVED from THIS body's own _maxTurnCmd (H2 defect 1, see FullAuthorityErrRad
+            /// above) so saturation only happens for a genuinely large error, and the output is additionally
+            /// slew-limited (H2 defect 2, SlewFractionPerLatch) so a jittering goal cannot hold _turnCmd pinned
+            /// at ±_maxTurnCmd. New bit-exact Unity deps on the LIVE path only: Vector3.SignedAngle, Mathf.MoveTowards.
             internal void LatchTurnCmd()
             {
                 // Heading is the direction of TRAVEL (COM velocity), NOT the recoiling nose (spec §4.2). The body
@@ -694,7 +736,13 @@ namespace ProceduralWorld.Life
                 float errRad = Vector3.SignedAngle(head, _desiredHeading, Vector3.up) * Mathf.Deg2Rad;
                 // Sign: a +turnCmd yields a -yaw of the TRAJECTORY (measured, turn-authority probe), so the
                 // corrective command NEGATES the error (turnCmd = -gainK*errRad) for negative feedback.
-                _turnCmd = Mathf.Clamp(-errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
+                float target = Mathf.Clamp(-errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
+                // Task 4 (H2 defect 2): SLEW-LIMIT the change in _turnCmd this latch (a fraction of _maxTurnCmd,
+                // see SlewFractionPerLatch above) so a jittering goal -- or the heading low-pass still settling --
+                // cannot flip the command between +-_maxTurnCmd tick to tick; the controller now chases `target`
+                // smoothly instead of bang-banging onto it.
+                float slew = SlewFractionPerLatch * _maxTurnCmd;
+                _turnCmd = Mathf.MoveTowards(_turnCmd, target, slew);
             }
 
             /// Passive water transport (spec §6.3 / §11 determinism table): add world drift `d` to the COM (_xCom
