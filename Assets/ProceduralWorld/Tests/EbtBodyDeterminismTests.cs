@@ -363,6 +363,37 @@ namespace ProceduralWorld.Life.Tests
             AssertBitEqual(u.LiveWork, u2.LiveWork, 600, "LiveWork");
         }
 
+        // A moderately stiff, deep chain: ampDeg = clamp(jAmp+20,32,58) = 45 for jAmp=25, depth up to 5.
+        static BodyGenome StiffChain()
+        {
+            var g = new BodyGenome { swimFreq = 1.3f, swimWave = 1f };
+            g.root = Seg(new Vector3(0.5f, 0.35f, 0.7f), 4f, Vector3.zero);
+            PartGene cur = g.root;
+            for (int d = 0; d < 5; d++)   // depths 1..5
+            {
+                var ch = Seg(new Vector3(0.3f, 0.25f, 0.5f), 4f, new Vector3(0f, 0f, 0.5f), jAmp: 25f);
+                cur.children.Add(ch); cur = ch;
+            }
+            return g;
+        }
+
+        [Test]
+        public void EbtBody_MaxTurnCmd_KeepsBiasedGaitWithinAmpMax()
+        {
+            // Task 7: the DERIVED _maxTurnCmd must keep the biased peak joint angle (ampDeg_j + turnCmd*depth_j)
+            // within the evolved gait clamp AmpMax=58 for EVERY jointed segment, on a stiff/deep genome.
+            var segs = SwimEval.Reconstruct(StiffChain(), out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, 1.3f, Vector3.forward, Vector3.zero);
+            float cmd = sim.MaxTurnCmd;
+            Assert.That(cmd, Is.GreaterThanOrEqualTo(0f), "the turn-bias cap is non-negative");
+            for (int j = 0; j < segs.Count; j++)
+                if (segs[j].hasJoint)
+                    Assert.That(segs[j].ampDeg + cmd * segs[j].depth, Is.LessThanOrEqualTo(58f + 1e-3f),
+                        $"seg {j}: biased peak {segs[j].ampDeg + cmd * segs[j].depth}° must be <= AmpMax (58°)");
+            Assert.That(cmd, Is.GreaterThan(0f), "a non-maxed gait must retain SOME turn authority (non-trivial)");
+        }
+
         // ---------- hashing / bit-exact helpers ----------
         static void AssertBitEqual(float a, float b, int i, string what)
             => Assert.That(System.BitConverter.SingleToInt32Bits(a), Is.EqualTo(System.BitConverter.SingleToInt32Bits(b)),

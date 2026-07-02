@@ -389,14 +389,16 @@ namespace ProceduralWorld.Life
             const float MaxOmega = 8f;     // yaw-rate NUMERICAL BACKSTOP (rad/s), NOT a design dial (§7.2/§11.1);
                                            // a normal turn is DRAG-set by _Cyaw and must NEVER reach this (Task 4/7 guard)
 
-            // ---- PROVISIONAL motor-policy constants (Task 4 control layer, spec §4.2; Task 7 DERIVES these from
-            // segment data per §6.4). Named with the spec's `_`-prefix so Task 7's const->readonly-field swap needs
-            // NO call-site change in LatchTurnCmd. ----
-            const float _gainK = 1.0f;      // provisional P-gain: (deg/level DC gait bias) per (rad heading error),
-                                            // applied to the TRAVEL-direction error (spec §4.2). Validated over-damped
-                                            // (monotone homing, no overshoot at this gain); Task 7 derives the §6.4 bound.
-            const float _maxTurnCmd = 5f;   // provisional DC gait-bias cap (deg/level); the spec's §4.1 representative
-                                            // value. Task 7 derives the exact AmpMax-safe bound (peak_total <= AmpMax).
+            // ---- motor-policy constants (spec §4.2). ----
+            const float _gainK = 1.0f;      // CONTROL-POLICY parameter (the placeholder "brain-slot" steering gain),
+                                            // NOT derived physics: it sets how hard the P-controller steers toward the
+                                            // goal. The turn RATE itself is real physics (yaw form-drag _Cyaw); this is
+                                            // the control-decision layer, a named frontier gap-filler (spec: sensing/
+                                            // steering-from-form). Chosen over-damped (monotone homing). Honest constant.
+            readonly float _maxTurnCmd;     // AmpMax-safe DC gait-bias cap (deg/level), DERIVED at construction: the Pose
+                                            // bias adds turnCmd*depth° to a jointed segment already at ampDeg°, so we bound
+                                            // turnCmd s.t. maxAmpDeg + turnCmd*maxDepth <= AmpMax (safe: ampDeg_j<=maxAmpDeg,
+                                            // depth_j<=maxDepth) -> the biased gait never exceeds the evolved joint range.
             const float MinSpeedSq = 0.04f; // (0.2 u/s)^2: below this the COM travel direction is ill-defined
                                             // (spawn / at rest), so LatchTurnCmd falls back to the body axis.
 
@@ -413,6 +415,7 @@ namespace ProceduralWorld.Life
                 _nThrust = Vector3.Cross(Vector3.up, fThrust).normalized;   // lateral horizontal unit
                 _mt = segs.Count > 0 ? TailMassPerLength(segs[tail]) : 0f;
                 _Cyaw = ComputeCyaw(segs, cd);                              // rest-pose yaw form-drag coeff (Part A/§11.1)
+                _maxTurnCmd = DeriveMaxTurnCmd(segs);                       // Task 7: AmpMax-safe turn-bias cap
                 _pos = new Vector3[segs.Count];
                 _prevPos = new Vector3[segs.Count];
                 _rot = new Quaternion[segs.Count];
@@ -466,6 +469,22 @@ namespace ProceduralWorld.Life
                 return 0.5f * RhoWater * cd * sum;
             }
 
+            // AmpMax-safe turn-bias cap (Task 7): keeps the biased peak posed angle (ampDeg_j + turnCmd*depth_j) within
+            // the evolved gait clamp AmpMax for every jointed segment. Safe single bound: maxAmpDeg + turnCmd*maxDepth
+            // <= AmpMax. A fully-maxed gait (maxAmpDeg == AmpMax) yields 0 authority; a normal gait retains a positive cap.
+            static float DeriveMaxTurnCmd(List<Segment> segs)
+            {
+                float maxAmp = 0f; int maxDepth = 0;
+                for (int j = 0; j < segs.Count; j++)
+                    if (segs[j].hasJoint)
+                    {
+                        if (segs[j].ampDeg > maxAmp) maxAmp = segs[j].ampDeg;
+                        if (segs[j].depth > maxDepth) maxDepth = segs[j].depth;
+                    }
+                if (maxDepth <= 0) return 0f;                               // no biasable jointed segment
+                return Mathf.Max(0f, (AmpMax - maxAmp) / maxDepth);        // AmpMax = 58 (SwimmerBuilder clamp)
+            }
+
             public Vector3 Velocity => _vCom;
 
             // Forward kinematics: pose every segment in the body frame at time `time`, applying each
@@ -516,6 +535,9 @@ namespace ProceduralWorld.Life
             // Yaw angular velocity (rad/s) accessor -- the §11.1 guard test asserts |OmegaNow()| never reaches
             // MaxOmega during a normal turn (drag-set, not clamp-set). Read-only view of _omegaY.
             internal float OmegaNow() => _omegaY;
+
+            // Task 7 test accessor: the derived AmpMax-safe turn-bias cap for this body.
+            internal float MaxTurnCmd => _maxTurnCmd;
 
             // Tail TIP world point in the body frame (excludes _xCom): the tail CENTER plus the tail's OWN
             // flexed +z axis times its half-length c. Unlike _pos[_tail] (the center), the tip MOVES with the
