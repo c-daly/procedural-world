@@ -1083,7 +1083,9 @@ namespace ProceduralWorld.Life
                 {
                     int fband = plankton.BandOf(seaY - c.pos.y);
                     float fgrazeable = Mathf.Max(0f, plankton.DensityAt(c.pos.x, c.pos.z, fband) - planktonRefuge);
-                    float filterIntake = FilterIntake(fgrazeable, c.propArea, filterGain, cDt);
+                    // Clamp to the grazeable stock so credited energy == depleted stock EXACTLY, at any filterGain
+                    // (else a large gain could credit more than the cell holds while Deplete floors at 0 -> free energy).
+                    float filterIntake = Mathf.Min(FilterIntake(fgrazeable, c.propArea, filterGain, cDt), fgrazeable);
                     if (filterIntake > 0f)
                     {
                         c.energy += filterIntake;
