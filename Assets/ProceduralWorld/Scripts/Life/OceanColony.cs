@@ -570,6 +570,23 @@ namespace ProceduralWorld.Life
             }
         }
 
+        // SP1 W3: [EBT] telemetry over the EMBODIED pop (smallWorld) -- the physics is on e.body now, not _avatars.
+        // Mirrors ColonyAvatars.EbtStats: order-independent means + the worst |ω|/MaxOmega (must stay < 1 = drag-set).
+        void EbtStatsPop(out int n, out float meanNetCruise, out float meanSpeed, out float meanAbsYaw, out float maxOmegaRatio)
+        {
+            n = 0; float sNet = 0f, sSpd = 0f, sYaw = 0f; maxOmegaRatio = 0f;
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var b = pop[i].body;
+                if (b == null || !b.IsAlive) continue;
+                n++; sNet += b.NetCruise; sSpd += b.Speed; sYaw += Mathf.Abs(b.YawRate);
+                if (b.OmegaRatio > maxOmegaRatio) maxOmegaRatio = b.OmegaRatio;
+            }
+            meanNetCruise = n > 0 ? sNet / n : 0f;
+            meanSpeed = n > 0 ? sSpd / n : 0f;
+            meanAbsYaw = n > 0 ? sYaw / n : 0f;
+        }
+
         // SP1 W3: common death cleanup (was duplicated inline at all 5 death sites). Byte-neutral -- same pool ops in
         // the same order -- plus the new per-creature Sim release. SinkCorpse/RecordDeath + the pop swap-remove stay at
         // the call site (RecordDeath's cause and the lysis site's avLysisAcc vary; the pool return does not).
@@ -935,7 +952,10 @@ namespace ProceduralWorld.Life
                 logTimer = 0f; RecomputeBinQuantiles(); Log();
                 if (logEbt && useEbtBodies)
                 {
-                    _avatars.EbtStats(out int en, out float enc, out float ec, out float ey, out float er);
+                    int en; float enc, ec, ey, er;
+                    // SP1 W3: under smallWorld the physics lives on e.body (StepBodies), not _avatars -> read the pop.
+                    if (smallWorld) EbtStatsPop(out en, out enc, out ec, out ey, out er);
+                    else _avatars.EbtStats(out en, out enc, out ec, out ey, out er);
                     Debug.Log($"[EBT] n={en} netCruise={enc:F2} m/s | |vCom|={ec:F2} m/s | mean|ω|={ey:F3} rad/s | max|ω|/MaxOmega={er:F2} (must be <1 = drag-set; netCruise ~0.7 m/s per the eval = real swimming, not a circling artifact)");
                 }
             }
