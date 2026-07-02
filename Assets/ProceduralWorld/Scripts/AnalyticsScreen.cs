@@ -347,11 +347,17 @@ namespace ProceduralWorld
                 }
             }
 
-            if (!show || colony == null) return;
+            // Series accumulation runs whenever the scan produced new data (AnalyticsEpoch advances). With the
+            // alwaysScanAnalytics toggle the scan runs F3-closed, so PushAllSeries must NOT sit behind `show` -- else
+            // the POPULATION/ECONOMY/[CAP] charts stay empty until first open (the owner-reported "fresh start").
+            // Only the RENDER (texture rebuild + cached text) is gated on `show`. When alwaysScan is off + F3 closed
+            // the scan is frozen (epoch == lastEpoch) so this early-returns exactly as before -- unchanged at full scale.
+            if (colony == null) return;
             int epoch = colony.AnalyticsEpoch;
             if (epoch == lastEpoch) return;
             lastEpoch = epoch;
             PushAllSeries();
+            if (!show) return;
             RenderActiveTab();
             RebuildCachedText();
             RebuildHeaderCache(epoch);   // header dynamic bits update per epoch
