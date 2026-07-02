@@ -543,6 +543,7 @@ namespace ProceduralWorld.Life
             e.births         = 0;   // G7: analytics counter reset on pooled reuse so reused Ent starts clean
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
             e.body           = null; // SP1 W3: cleared on pooled reuse; Add() creates the real Sim after this (smallWorld)
+            e.workPrev       = 0f;   // SP2: fresh body starts LiveWork=0; increment baseline
         }
 
         // SP1 W3: reconstruct a live per-creature EBT body from the genome (RNG-free -> birth stays deterministic).
@@ -1298,31 +1299,38 @@ namespace ProceduralWorld.Life
                     float burnBase = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;   // burn WITHOUT the dragTax factor
                     float burnDrag = burnBase * dragTax;   // the old proxy-cost burn (== the gain-0 value)
                     float dELoco = 0f;
-                    int serial = _taxonomy.SerialOf(c.plan);
-                    if (serial >= 0 && _swimCache.TryGetPerf(serial, out var perf))
+                    if (c.body != null)
                     {
-                        // REALIZED SWIMMING displacement since last tick (post-Move for far bodies; latest
-                        // ColonyAvatars.Sync write for avatars, fixing the old posPreMove dist~0). c.posLoco is
-                        // advanced AFTER the burn block below, so (c.pos - c.posLoco) is last tick's end-pos delta.
-                        // DRIFT-VS-SWIM RESOLVED (was the flagged caveat): a neutrally-buoyant body carried by the
-                        // current does ZERO hydrodynamic work, so the cost is charged on motion RELATIVE TO THE LOCAL
-                        // WATER, not the ground frame. Passive drift over this interval is CurrentVel(c.pos)*cDt -- the
-                        // SAME current Move(c,cDt) integrated, over the SAME one-processing-tick interval posLoco spans
-                        // (Move runs once per processing tick, posLoco advances right after). Subtracting it leaves only
-                        // the active swim: a pure drifter -> swimDelta~0 -> ~0 loco cost; a body swimming against/across
-                        // the current still pays for that real relative motion.
-                        Vector3 swimDelta = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;
-                        float dist = swimDelta.magnitude;
-                        float work = perf.costOfTransport * c.mBodyEval * dist;   // SI mechanical work [J] (abstract density cancels)
-                        dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
-                        if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
-                        // [LOCO] REALIZED-cost census (OBSERVATIONAL; byte-neutral -- writes only instance scratch, never
-                        // burn/energy/rng): fold this creature's un-scaled (gain=1, i.e. the pre-Lerp) water-relative
-                        // loco/basal into the window accumulator so the [LOCO] log reports the cost the population
-                        // ACTUALLY pays, not just the cruise-speed potential. dELoco is energy over cDt -> /cDt for
-                        // per-second, matching the cruise number's basal = metabolicRate*c.mass [sim-energy/s].
-                        float basalPerSec = metabolicRate * c.mass;
-                        if (basalPerSec > 1e-6f) { _locoRealRatioSum += (dELoco / cDt) / basalPerSec; _locoRealCount++; }
+                        // EMBODIED (smallWorld): debit the body's REAL integrated mechanical work this tick. LiveWork is
+                        // SI Joules (pWake + wDrag, RhoWater=1000) and DRIFT-FREE (AddWorldDrift does no work) -> no
+                        // CurrentVel subtraction, no species cache. Increment only (LiveWork is monotone), sanitized finite.
+                        float wLive = c.body.WorkDone;
+                        float dW = wLive - c.workPrev;
+                        c.workPrev = wLive;
+                        if (dW > 0f)
+                        {
+                            dELoco = dW / SimUnits.JoulesPerSimEnergy(metabolicRate);
+                            if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;
+                            float basalLive = metabolicRate * c.mass;
+                            if (basalLive > 1e-6f) { _locoRealRatioSum += (dELoco / cDt) / basalLive; _locoRealCount++; }
+                        }
+                    }
+                    else
+                    {
+                        // LEGACY (non-smallWorld far body, no live Sim): the pre-embodiment species-cache path.
+                        // COT_eval·mBodyEval·|Δpos_water| / N -- charged on motion RELATIVE TO THE LOCAL WATER (drift
+                        // does zero hydrodynamic work) so a pure drifter pays ~0. Retired when the far tier is deleted.
+                        int serial = _taxonomy.SerialOf(c.plan);
+                        if (serial >= 0 && _swimCache.TryGetPerf(serial, out var perf))
+                        {
+                            Vector3 swimDelta = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;
+                            float dist = swimDelta.magnitude;
+                            float work = perf.costOfTransport * c.mBodyEval * dist;   // SI mechanical work [J] (abstract density cancels)
+                            dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
+                            if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
+                            float basalPerSec = metabolicRate * c.mass;
+                            if (basalPerSec > 1e-6f) { _locoRealRatioSum += (dELoco / cDt) / basalPerSec; _locoRealCount++; }
+                        }
                     }
                     float burnLoco = burnBase + dELoco * SessileGate(c);
                     burn = Mathf.Lerp(burnDrag, burnLoco, LocoCostGain);

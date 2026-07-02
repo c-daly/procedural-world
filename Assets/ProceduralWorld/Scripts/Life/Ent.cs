@@ -17,6 +17,11 @@ namespace ProceduralWorld.Life
         // Seeded to the spawn pos in ResetEnt (first-tick dist ~0); written EVERY tick; READ only on LocoCostGain>0.
         // Plain per-Ent scratch: no RNG, not serialized, not in any census/checksum -> deterministic + byte-neutral at gain 0.
         public Vector3 posLoco;
+        // SP2 (energy-from-work): last tick's cumulative body.WorkDone (SI Joules). The per-tick increment
+        // (WorkDone - workPrev) is the real mechanical work this body did (shed-wake KE + axial-drag dissipation,
+        // drift-free by construction), debited to c.energy /N. Reset in ResetEnt; init 0 (a fresh body's LiveWork=0).
+        // Plain per-Ent scratch: no RNG, not serialized, not in any census/checksum -> byte-neutral at gain 0.
+        public float workPrev;
         // SwimEval's OWN reconstructed body mass for this creature's genome -- the mass that PAIRS with the cached
         // species costOfTransport so the abstract density gene CANCELS in the COT·mBodyEval product (= real SI
         // MechWork Joules). NEVER c.mass: Morpho.mass uses a FIXED density (4), not the gene, so multiplying it by
