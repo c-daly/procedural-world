@@ -139,11 +139,13 @@ namespace ProceduralWorld.Life
         public float binMinWidthParts = 10f;    // Frame axis: if tertile span < this, widen to this
         public float binMinWidthBuild = 1.5f;   // Build axis
         public float binMinWidthGait  = 3.0f;   // Gait axis
-        // Leg C cosine speciation: species = cosine cluster around a founding archetype body vector.
-        // A child stays in its parent's species while cosine(child, archetype) >= speciesThreshold.
-        // Mirror-flip-robust: a single-axis jump (e.g. asymmetry 0.49→0.51) barely moves the 7-D cosine.
-        // Archetype is set ONCE (the founding form) and never updated: divergence is measured cumulatively
-        // from the species origin, so each new split founds a fresh cluster around the diverging body.
+        // Leg C cosine speciation: a species is a cosine cluster in genome space. A child stays in its parent's
+        // species while cosine(child, species centroid) >= speciesThreshold, and BUDS a daughter (a fresh cluster
+        // seeded at the diverging genome) when it falls past it. Mirror-flip-robust: a single-axis jump (e.g.
+        // asymmetry 0.49→0.51) barely moves the 34-D cosine. The centroid is the species' MOVING mean -- the
+        // living members' fingerprint, recomputed each census in Taxonomy.EndCensus -- NOT a frozen founding
+        // archetype: "different" is measured against what the species IS NOW, so uniform drift of the whole cloud
+        // does not split it; a member pulling away from its CURRENT kin does (see the MOVING CENTROID note below).
         // OPEN-ENDED: clusters grow without bound; gradualness is governed ONLY by speciesThreshold + mutation.
         public float speciesThreshold = 0.90f;  // cosine cutoff on the genome fingerprint; HIGHER = stricter = more species. 0.90 = coarse/visible (starts at 3 guilds, slow budding); ~0.95 = fine (~75). Retune with speciesGeneWeight (signature is the 34-D whole-genome fingerprint, not the old 7-D morphology).
         public float genusThreshold  = 0.80f;  // coarser cosine cutoff: a species founds a new genus only when its centroid falls < genusThreshold from its genus centroid (genus budding, one rank above species).
