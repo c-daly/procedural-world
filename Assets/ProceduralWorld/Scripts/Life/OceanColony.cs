@@ -317,6 +317,10 @@ namespace ProceduralWorld.Life
         [Header("SP1 — small-world embodiment (default OFF: legacy golden stays byte-identical)")]
         public bool smallWorld = false;   // ON: apply the ~600 coupled tuple + embody everyone (see Start)
         public int  fieldRes   = 256;     // plankton/snow grid resolution; smallWorld tuple sets 128. Was a hardcoded 256 literal.
+        // SP1: independent TOGGLE — run the 0.5s analytics scan even when F3 is closed, so every F3 tab accumulates
+        // from play start (not just after first open). Default OFF: the scan is O(N), so it stays gated at full scale.
+        // Byte-neutral: ColonyAnalytics draws no RNG and mutates no Ent. Flip live via inspector / set_property.
+        public bool alwaysScanAnalytics = false;
         ColonyAvatars _avatars;
         Warper _warper;
         Transform viewer;
@@ -1379,6 +1383,7 @@ namespace ProceduralWorld.Life
         bool IColonyView.BirthRateLog => birthRateLog;
         float IColonyView.WorldDays => atmo != null ? atmo.WorldDays : 0f;
         bool IColonyView.AnalyticsWanted => AnalyticsWanted;
+        bool IColonyView.AlwaysScan => alwaysScanAnalytics;
         float IColonyView.LifeBucketSeconds => LifeBucketSeconds;
 
         // --- read-only Ent/census seam (SP2.4): the analytics unit reads Ents + taxonomy + plankton through here ---

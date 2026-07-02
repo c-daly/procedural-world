@@ -17,6 +17,7 @@ namespace ProceduralWorld.Life
         bool BirthRateLog { get; }
         float WorldDays { get; }
         bool AnalyticsWanted { get; }
+        bool AlwaysScan { get; }   // SP1: force the 0.5s scan on even when F3 is closed (the alwaysScanAnalytics toggle)
         float LifeBucketSeconds { get; }
 
         // --- read-only Ent/census seam (SP2.4): zero-alloc cursor + taxonomy + plankton-census reads ---
@@ -454,7 +455,7 @@ namespace ProceduralWorld.Life
         // scan reads intake/burn + death totals written by FarTick this same tick) and BEFORE the 8s Log().
         public void Tick(float dt)
         {
-            if (!_view.AnalyticsWanted) return;
+            if (!_view.AnalyticsWanted && !_view.AlwaysScan) return;   // SP1: alwaysScanAnalytics forces the scan on (F3 closed)
             _analyticsTimer += dt;
             if (_analyticsTimer < 0.5f) return;
             _analyticsTimer = 0f;
