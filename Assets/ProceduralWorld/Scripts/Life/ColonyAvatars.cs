@@ -23,6 +23,7 @@ namespace ProceduralWorld.Life
         Vector3 WaterVel { set; }                // was: sw.waterVel = ...
         void Tick(float fixedDt);                // deterministic near-field fixed-step advance (self-steering EBT bodies); PhysX Swimmers no-op (they self-tick in FixedUpdate)
         void SyncRender();                       // render-only per-frame pose pump (EBT bodies); PhysX Swimmers no-op
+        void SetHighlight(float v);              // set the _Highlight shader prop on this body's renderers
     }
 
     internal interface IAvatarFactory
@@ -31,8 +32,8 @@ namespace ProceduralWorld.Life
         void Destroy(IAvatar a);   // was: skin-return + _skinnedCount-- + Object.Destroy(sw.gameObject)
     }
 
-    // Wraps a Swimmer for the IAvatar seam; the internal Sw property lets ApplyHighlight (same file)
-    // access renderers without leaking Swimmer through the interface.
+    // Wraps a Swimmer for the IAvatar seam; the internal Sw property lets SwimmerAvatarFactory (same file)
+    // reach the Swimmer's renderers/gameObject for skin-return + destroy without leaking Swimmer through the interface.
     internal class SwimmerAvatar : IAvatar
     {
         readonly Swimmer _sw;
@@ -75,6 +76,14 @@ namespace ProceduralWorld.Life
         // near-field drive (ColonyAvatars.FixedTick) only advances self-steering EBT bodies, never Swimmers.
         public void Tick(float fixedDt) { }
         public void SyncRender() { }             // PhysX drives the Swimmer's own part transforms
+
+        static readonly int ID_Highlight = Shader.PropertyToID("_Highlight");
+        public void SetHighlight(float v)
+        {
+            if (_sw == null) return;
+            var mpb = new MaterialPropertyBlock();
+            foreach (var r in _sw.GetComponentsInChildren<Renderer>()) { r.GetPropertyBlock(mpb); mpb.SetFloat(ID_Highlight, v); r.SetPropertyBlock(mpb); mpb.Clear(); }
+        }
     }
 
     // Owns all GameObject/physics construction for near-field swimmers; holds _skinnedCount so
@@ -169,7 +178,6 @@ namespace ProceduralWorld.Life
         readonly List<int> _toCull = new();
         ParticleSystem _haze;
 
-        static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
         int _highlightedId = -1;
 
         // --- hunt-kill flash: a brief red pop at a NEAR-FIELD predation kill so kills read as events ---
@@ -297,15 +305,8 @@ namespace ProceduralWorld.Life
         void ApplyHighlight(int id, float v)
         {
             if (id < 0) return;
-            if (!_avatars.TryGetValue(id, out var a) || !(a is SwimmerAvatar sa) || !sa.IsAlive) return;
-            var mpb = new MaterialPropertyBlock();
-            foreach (var r in sa.Sw.GetComponentsInChildren<Renderer>())
-            {
-                r.GetPropertyBlock(mpb);
-                mpb.SetFloat(ID_Highlight, v);
-                r.SetPropertyBlock(mpb);
-                mpb.Clear();
-            }
+            if (!_avatars.TryGetValue(id, out var a) || !a.IsAlive) return;
+            a.SetHighlight(v);
         }
 
         // The plankton made visible: a drifting green haze of motes in the surface layer around the player.

@@ -94,6 +94,14 @@ namespace ProceduralWorld.Life
         // Depth safety clamp (matches SwimmerAvatar / Move): keep the COM below the surface. In 2a there is no
         // vertical DOF (_vCom.y == 0), so the COM holds its spawn depth -- this only bites if spawned too shallow.
         public void ClampBelowSurface(float seaY) => _sim.ClampColumn(seaY - 320f, seaY - 1.5f);
+
+        static readonly int ID_Highlight = Shader.PropertyToID("_Highlight");
+        public void SetHighlight(float v)
+        {
+            if (_renderRoot == null) return;
+            var mpb = new MaterialPropertyBlock();
+            foreach (var r in _renderRoot.GetComponentsInChildren<Renderer>()) { r.GetPropertyBlock(mpb); mpb.SetFloat(ID_Highlight, v); r.SetPropertyBlock(mpb); mpb.Clear(); }
+        }
     }
 
     // Builds SteerableEbtBody instances from an Ent's genome -- PURE / deterministic, NO GameObjects/PhysX and
@@ -104,6 +112,11 @@ namespace ProceduralWorld.Life
     {
         readonly Transform _root;   // null => headless (unit tests); non-null => build a render body
         static Material _mat;
+
+        int _skinnedCount;
+        const int MaxSkins = 18;
+        static readonly int ID_GuildColor = Shader.PropertyToID("_GuildColor");
+        static readonly int ID_Thickness  = Shader.PropertyToID("_Thickness");
 
         internal EbtAvatarFactory() { _root = null; }
         internal EbtAvatarFactory(Transform root) { _root = root; }
@@ -133,8 +146,15 @@ namespace ProceduralWorld.Life
             for (int j = 0; j < segs.Count; j++)
                 builds.Add(new PartBuild { gene = segs[j].gene, xf = bones[j], rb = null, parentIndex = segs[j].parentIndex, depth = segs[j].depth, side = segs[j].side });
             SkinnedMeshRenderer smr = null;
-            if (CreatureSkin.Build(builds, root.transform, Mat(), out smr))
-                foreach (var mr in root.GetComponentsInChildren<MeshRenderer>()) mr.enabled = false;   // smooth skin replaces the ellipsoids
+            if (_skinnedCount < MaxSkins && CreatureSkin.Build(builds, root.transform, Mat(), out smr))
+            {
+                _skinnedCount++;
+                foreach (var mr in root.GetComponentsInChildren<MeshRenderer>()) mr.enabled = false;
+            }
+            int troph = TraitSchema.TrophyOf(e.eff);
+            Color col = e.vent ? new Color(1f, 0.5f, 0.2f) : (troph == 2 ? new Color(0.82f, 0.85f, 0.92f) : new Color(0.45f, 0.85f, 0.55f));
+            col = Color.Lerp(col, new Color(0.95f, 0.13f, 0.1f), Mathf.Clamp01(e.carnivory * 1.5f));
+            Tint(root, col);
             return new SteerableEbtBody(sim, root, bones, smr);
         }
 
@@ -143,7 +163,21 @@ namespace ProceduralWorld.Life
             if (a is SteerableEbtBody b)
             {
                 b.Kill();
+                if (b.Smr != null && b.Smr.sharedMesh != null) { CreatureSkin.Return(b.Smr.sharedMesh); _skinnedCount--; }
                 if (b.RenderRoot != null) Object.Destroy(b.RenderRoot);
+            }
+        }
+
+        void Tint(GameObject go, Color c)
+        {
+            var mpb = new MaterialPropertyBlock();
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                r.GetPropertyBlock(mpb);
+                mpb.SetColor(ID_GuildColor, c);
+                mpb.SetFloat(ID_Thickness, r is SkinnedMeshRenderer ? 1f : 0.6f);
+                r.SetPropertyBlock(mpb);
+                mpb.Clear();
             }
         }
 

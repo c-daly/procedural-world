@@ -16,6 +16,7 @@ namespace ProceduralWorld.Life.Tests
         public int ticks;
         public void Tick(float fixedDt) { ticks++; }
         public void SyncRender() { }
+        public void SetHighlight(float v) { }
     }
     class FakeFactory : IAvatarFactory
     {
