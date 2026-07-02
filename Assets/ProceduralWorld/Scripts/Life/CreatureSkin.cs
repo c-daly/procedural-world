@@ -36,7 +36,7 @@ namespace ProceduralWorld.Life
                 var bones = new Transform[n];
                 var bind = new Matrix4x4[n];
                 Matrix4x4 meshL2W = root.localToWorldMatrix;   // verts authored in root-local space; bindpose maps bone->root-local
-                for (int i = 0; i < n; i++) { bones[i] = builds[i].rb.transform; bind[i] = bones[i].worldToLocalMatrix * meshL2W; }
+                for (int i = 0; i < n; i++) { bones[i] = builds[i].xf; bind[i] = bones[i].worldToLocalMatrix * meshL2W; }
 
                 var spine = AxialSpine(builds);
                 if (spine.Count < 2) return false;

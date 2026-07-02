@@ -26,17 +26,23 @@ namespace ProceduralWorld.Life
         readonly Transform[] _bones;
         readonly Vector3[] _bonePos;
         readonly Quaternion[] _boneRot;
+        readonly SkinnedMeshRenderer _smr;
 
         internal SteerableEbtBody(SwimEval.Sim sim) { _sim = sim; }   // sim-only (tests): no render
 
         internal SteerableEbtBody(SwimEval.Sim sim, GameObject renderRoot, Transform[] bones)
+            : this(sim, renderRoot, bones, null) { }
+
+        internal SteerableEbtBody(SwimEval.Sim sim, GameObject renderRoot, Transform[] bones, SkinnedMeshRenderer smr)
         {
-            _sim = sim; _renderRoot = renderRoot; _bones = bones;
+            _sim = sim; _renderRoot = renderRoot; _bones = bones; _smr = smr;
             _bonePos = new Vector3[bones.Length];
             _boneRot = new Quaternion[bones.Length];
         }
 
         internal GameObject RenderRoot => _renderRoot;
+
+        internal SkinnedMeshRenderer Smr => _smr;
 
         internal SwimEval.Sim Sim => _sim;
 
@@ -123,7 +129,13 @@ namespace ProceduralWorld.Life
                 go.GetComponent<Renderer>().sharedMaterial = Mat();
                 bones[j] = go.transform;
             }
-            return new SteerableEbtBody(sim, root, bones);
+            var builds = new System.Collections.Generic.List<PartBuild>(segs.Count);
+            for (int j = 0; j < segs.Count; j++)
+                builds.Add(new PartBuild { gene = segs[j].gene, xf = bones[j], rb = null, parentIndex = segs[j].parentIndex, depth = segs[j].depth, side = segs[j].side });
+            SkinnedMeshRenderer smr = null;
+            if (CreatureSkin.Build(builds, root.transform, Mat(), out smr))
+                foreach (var mr in root.GetComponentsInChildren<MeshRenderer>()) mr.enabled = false;   // smooth skin replaces the ellipsoids
+            return new SteerableEbtBody(sim, root, bones, smr);
         }
 
         public void Destroy(IAvatar a)
