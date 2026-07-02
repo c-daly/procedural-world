@@ -361,9 +361,10 @@ namespace ProceduralWorld.Life
             readonly float _cd;
             readonly Vector3 _fThrust, _nThrust;     // frozen heading (forward) + lateral unit, horizontal
             readonly float _mt;                      // trailing-edge transverse added mass per unit length
-            readonly float _Cyaw;                    // yaw FORM-DRAG coefficient (Part A / §11.1): τ_drag = -Cyaw·ω|ω|,
-                                                     // = 0.5·ρ·Cd·Σ_j(areaX_j·rPlanar_j²) at the REST pose (per-body
-                                                     // constant, physical -- NOT a free dial). Read ONLY by StepLive
+            readonly float _Cyaw;                    // yaw FORM-DRAG TORQUE coefficient (Part A / §11.1): τ_drag = -Cyaw·ω|ω|,
+                                                     // = 0.5·ρ·YawCd·Σ_j(areaX_j·rPlanar_j³) at the REST pose (per-body
+                                                     // constant, physical -- NOT a free dial; r³ so Cyaw·ω² is a TORQUE,
+                                                     // and broadside YawCd~1 for the sideways sweep). Read ONLY by StepLive
                                                      // (live path); inert on the one-shot Evaluate/RunEpisode path.
 
             readonly Vector3[] _pos, _prevPos;
@@ -417,8 +418,8 @@ namespace ProceduralWorld.Life
             // wrapper (SteerableEbtBody.Tick) calls LatchTurnCmd() exactly ONCE per external FixedTick, the SAME
             // cadence SetDesiredHeading is latched on (spec §6.5) -- no Time.* in this file. Bounds how fast the
             // commanded gait-bias can swing so a jittering (cardinal-quantized, H2) goal cannot flip _turnCmd
-            // between +-_maxTurnCmd tick to tick. 0.2 => a full -max->+max reversal takes ~5 latches (a small
-            // fraction of a second of sim time) -- fast enough to still home briskly (negligible against the
+            // between +-_maxTurnCmd tick to tick. 0.2 => a full -max->+max reversal (spanning 2·_maxTurnCmd)
+            // takes ~10 latches (a small fraction of a second of sim time) -- fast enough to still home briskly (negligible against the
             // ~40 s NoOvershoot test budget) but rejects single-latch jitter.
             const float SlewFractionPerLatch = 0.2f;
 
@@ -426,7 +427,7 @@ namespace ProceduralWorld.Life
             // toward a new raw heading sample _desiredHeading moves EACH SetDesiredHeading() call (Slerp
             // fraction, 0=frozen, 1=snap/no smoothing). FoodHeadingFixed is a cardinal-quantized probe that can
             // flip by up to ~180 deg tick-to-tick; smoothing it means the controller chases a settled goal, not
-            // the raw jitter. 0.35 => a full reversal is ~65% resolved within 2 latches, ~95% within ~6 latches.
+            // the raw jitter. 0.35 => a full reversal is ~58% resolved within 2 latches (1-0.65^2), ~92% within 6 (1-0.65^6).
             const float HeadingLowPassAlpha = 0.35f;
 
             const float MinSpeedSq = 0.04f; // (0.2 u/s)^2: below this the COM travel direction is ill-defined
