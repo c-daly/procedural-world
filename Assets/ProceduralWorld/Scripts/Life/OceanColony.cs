@@ -538,13 +538,33 @@ namespace ProceduralWorld.Life
             e.body           = null; // SP1 W3: cleared on pooled reuse; Add() creates the real Sim after this (smallWorld)
         }
 
-        // SP1 W3: reconstruct a live per-creature EBT Sim from the genome (RNG-free -> birth stays deterministic).
-        // Identical reconstruction to EbtAvatarFactory; here the Sim lives on the Ent so physics runs for every creature.
-        internal SwimEval.Sim MakeBody(Ent e)
+        // SP1 W3: reconstruct a live per-creature EBT body from the genome (RNG-free -> birth stays deterministic).
+        // Identical reconstruction to EbtAvatarFactory; wrapped in the SIM-ONLY SteerableEbtBody (no GameObject) so it
+        // carries the tested fixed-step accumulator + drift + control. Render is a separate near-camera overlay (Task 3).
+        internal SteerableEbtBody MakeBody(Ent e)
         {
             var segs = SwimEval.Reconstruct(e.genome, out int tail);
             SwimEval.CenterOfMass(segs, out float mBody);
-            return SwimEval.Sim.CreateLive(segs, tail, mBody, e.genome.swimFreq, Vector3.forward, e.pos);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, e.genome.swimFreq, Vector3.forward, e.pos);
+            return new SteerableEbtBody(sim);
+        }
+
+        // SP1 W3: advance EVERY creature's own EBT body on the fixed step (physics-for-all, per-individual). Replaces
+        // both the near-field avatar drive AND the far Move gradient. FoodHeadingFixed draws the DEDICATED ebtNavRng in
+        // pop INDEX order (serial) -- same order/count as the ColonyAvatars.FixedTick it replaces -- so later
+        // parallelization can hoist the draw and stay deterministic. Write-back + depth clamp match FixedTick exactly.
+        void StepBodies(float fixedDt)
+        {
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                if (c.body == null) continue;
+                c.body.DesiredHeading = FoodHeadingFixed(c);   // ebtNavRng, serial pop order
+                c.body.WaterVel = CurrentVel(c.pos);
+                c.body.Tick(fixedDt);                          // accumulator + substeps + drift + LatchTurnCmd (reused)
+                c.pos = c.body.Center;
+                if (c.pos.y > seaY - 1.5f) { c.body.ClampBelowSurface(seaY); c.pos.y = seaY - 1.5f; }
+            }
         }
 
         // SP1 W3: common death cleanup (was duplicated inline at all 5 death sites). Byte-neutral -- same pool ops in
@@ -901,7 +921,8 @@ namespace ProceduralWorld.Life
                 if (fieldReady && ventsReady) { SeedColony(); seeded = true; }   // determinism: currents must be live before tick 1 so the seed pins the run
                 return;
             }
-            _avatars.FixedTick(pop, Time.fixedDeltaTime);   // near-field fixed-step drive for self-steering bodies (BEFORE FarTick; inert for PhysX Swimmers -> no rng draw -> far-creature order unchanged)
+            // SP1 W3: smallWorld -> physics-for-all on the fixed step (StepBodies); legacy -> near-field avatar drive.
+            if (smallWorld) StepBodies(dt); else _avatars.FixedTick(pop, dt);   // BEFORE FarTick so e.pos is current when foraging reads it
             FarTick(dt);
             _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted||alwaysScanAnalytics, AFTER FarTick, BEFORE Log
@@ -924,7 +945,10 @@ namespace ProceduralWorld.Life
         {
             if (!seeded) return;
             if (viewer == null) { var cam = Camera.main; if (cam == null) return; viewer = cam.transform; }
-            _avatars.Sync(pop, viewer.position, nearRadius, maxAvatars, plankton);
+            // SP1 W3: legacy near-field avatars only. Under smallWorld the physics is on e.body (StepBodies) and the
+            // render is the separate near-camera overlay (Task 3) -- so the old Sync spawn/write-back must NOT run here
+            // (it would clobber e.pos from an un-driven avatar).
+            if (!smallWorld) _avatars.Sync(pop, viewer.position, nearRadius, maxAvatars, plankton);
             _inspector.Tick();
         }
 
@@ -1052,7 +1076,7 @@ namespace ProceduralWorld.Life
             {
                 var c = pop[i];
                 if (cK > 1 && (c.id % cK) != cPhase) continue;   // amortize: not this creature's tick -> it does nothing (NOT removed)
-                if (!_avatars.Has(c.id)) Move(c, cDt);   // far bodies move by the gradient; the visible near bodies move by their OWN physics -- the whole point
+                if (!smallWorld && !_avatars.Has(c.id)) Move(c, cDt);   // SP1 W3: embodied creatures already moved via their own e.body (StepBodies, above); legacy far bodies move by gradient
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
