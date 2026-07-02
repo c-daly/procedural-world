@@ -307,6 +307,9 @@ namespace ProceduralWorld.Life
         [Header("Near-field (LOD)")]
         public float nearRadius = 110f;       // entities within this of the camera get a visible body
         public int maxAvatars = 150;          // safety cap on instantiated near-field bodies
+        public bool useEbtBodies = false;     // SP0a: OFF -> SwimmerAvatar (PhysX render body). ON -> deterministic
+                                              // SteerableEbtBody (EBT). Flip only for embodied runs (SP1+). Default
+                                              // OFF keeps the golden byte-identical.
         ColonyAvatars _avatars;
         Warper _warper;
         Transform viewer;
@@ -385,7 +388,9 @@ namespace ProceduralWorld.Life
                 plantSpecies.Add(new PlantSpeciesState(pg, peff, pfv) { name = "Phyton-seed" });
                 Debug.Log($"[PLANTSCAFFOLD] species {plantSpecies.Count} | P_Count {PlanktonField.P_Count} | formVec.len {pfv.Length} | assert OK");
             }
-            var avatarFactory = new SwimmerAvatarFactory(transform);
+            IAvatarFactory avatarFactory = useEbtBodies
+                ? (IAvatarFactory)new EbtAvatarFactory()
+                : new SwimmerAvatarFactory(transform);
             _avatars = new ColonyAvatars(transform, this, avatarFactory);   // owns the near-field bodies + haze (builds the haze)
             _warper = new Warper(this);   // observer-mobility: teleport-to-target (finds the FPC itself)
             _inspector = new ColonyInspector(this);   // on-screen creature inspector (finds the FPC itself)

@@ -197,7 +197,7 @@ namespace ProceduralWorld.Life
                 float d2 = (e.pos - center).sqrMagnitude;
                 if (d2 >= keepR2) continue;
                 _nearIds.Add(e.id);
-                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } }   // physics drives position; the current CARRIES the body (drift) and the gait pushes against the water (swim)
+                if (_avatars.TryGetValue(e.id, out var a)) { if (a.IsAlive && a is SwimmerAvatar) { e.pos = a.Center; if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; } a.DesiredHeading = _host.FoodHeading(e); a.WaterVel = _host.CurrentVel(e.pos); } }   // SwimmerAvatars drive here (Update, PhysX); self-steering EBT bodies drive on the FIXED step (FixedTick) for determinism
                 else if (d2 < addR2 && _avatars.Count < maxAvatars) _avatars[e.id] = _factory.Make(e);
             }
 
@@ -227,18 +227,25 @@ namespace ProceduralWorld.Life
 
         // Deterministic fixed-step near-field drive, called from OceanColony.FixedUpdate BEFORE FarTick,
         // in pop[] order. Only self-steering EBT bodies are advanced here; PhysX Swimmers self-tick in
-        // their own FixedUpdate and are skipped by type. INERT at this stage: the only avatar type that
-        // exists is SwimmerAvatar, so this draws NOTHING (no FoodHeading/CurrentVel, no rng) and mutates
-        // nothing -> it cannot perturb the seeded far-creature draw order (golden byte-identical at
-        // maxAvatars=0, where _avatars is always empty and this returns immediately).
+        // their own FixedUpdate and are skipped by type. At maxAvatars=0, _avatars is always empty and
+        // this returns immediately -> golden byte-identical.
         public void FixedTick(List<Ent> pop, float fixedDt)
         {
             if (_avatars.Count == 0) return;   // nothing near-field (always true at maxAvatars=0) -> provably no side effects
+            float seaY = _host.SeaY;
             for (int i = 0; i < pop.Count; i++)
             {
-                if (!_avatars.TryGetValue(pop[i].id, out var a) || !a.IsAlive) continue;
-                if (a is SwimmerAvatar) continue;   // PhysX swimmers self-tick; nothing to drive here
-                // (future) EBT bodies: latch FoodHeading/CurrentVel then a.Tick(fixedDt). None exist yet -> loop is a true no-op.
+                var e = pop[i];
+                if (!_avatars.TryGetValue(e.id, out var a) || !a.IsAlive) continue;
+                if (a is SwimmerAvatar) continue;   // PhysX swimmers self-tick in their own FixedUpdate
+                // Self-steering EBT body: latch navigation on the FIXED step (FoodHeadingFixed draws the DEDICATED
+                // ebtNavRng -> the far-creature navRng order is invariant to embodiment), advance, then write the
+                // physics COM back into the data record BEFORE FarTick reads e.pos.
+                a.DesiredHeading = _host.FoodHeadingFixed(e);
+                a.WaterVel = _host.CurrentVel(e.pos);
+                a.Tick(fixedDt);
+                e.pos = a.Center;
+                if (e.pos.y > seaY - 1.5f) { a.ClampBelowSurface(seaY); e.pos.y = seaY - 1.5f; }
             }
         }
 

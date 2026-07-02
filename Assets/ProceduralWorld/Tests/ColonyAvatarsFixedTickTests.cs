@@ -42,23 +42,26 @@ namespace ProceduralWorld.Life.Tests
         }
 
         [Test]
-        public void FixedTick_WithNearFieldBodies_DrivesAndDrawsNothing_AtThisStage()
+        public void FixedTick_DrivesEbtBodies_OnTheFixedStep_UsingFixedHeading()
         {
             var host = new CountingHost();
             var f = new FakeFactory();
             var av = new ColonyAvatars(null, host, f);
             var pop = new List<Ent> { At(1, new Vector3(0, 0, 2)), At(2, new Vector3(0, 0, 3)) };
 
-            av.Sync(pop, Vector3.zero, 10f, 8, null);     // give the colony live (fake) near-field bodies
+            av.Sync(pop, Vector3.zero, 10f, 8, null);     // create fake (non-Swimmer) near-field bodies
             Assert.AreEqual(2, av.Count);
-            host.foodHeadingCalls = 0; host.currentVelCalls = 0;   // isolate FixedTick from Sync's own navigation draws
+            host.foodHeadingCalls = 0; host.foodHeadingFixedCalls = 0; host.currentVelCalls = 0;
+            foreach (var a in f.live) a.ticks = 0;
 
             av.FixedTick(pop, 1f / 60f);
 
-            // Inert at Task 1: FixedTick advances no avatar (Tick never called) and draws no navigation.
-            foreach (var a in f.live) Assert.AreEqual(0, a.ticks, "FixedTick must not call Tick on any body at Task 1");
-            Assert.AreEqual(0, host.foodHeadingCalls, "FixedTick must draw no FoodHeading at Task 1");
-            Assert.AreEqual(0, host.currentVelCalls,  "FixedTick must draw no CurrentVel at Task 1");
+            // Each non-Swimmer body is advanced ONCE and latched from the FIXED-STEP heading (dedicated ebtNavRng),
+            // never the shared Update-path FoodHeading.
+            foreach (var a in f.live) Assert.AreEqual(1, a.ticks, "FixedTick advances each non-Swimmer body once");
+            Assert.AreEqual(2, host.foodHeadingFixedCalls, "FixedTick draws the FIXED-STEP heading once per EBT body");
+            Assert.AreEqual(0, host.foodHeadingCalls, "FixedTick must NOT draw the shared (Update-path) FoodHeading");
+            Assert.AreEqual(2, host.currentVelCalls, "FixedTick latches the current once per EBT body");
         }
 
         [Test]
