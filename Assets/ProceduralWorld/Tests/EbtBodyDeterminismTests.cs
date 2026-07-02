@@ -425,6 +425,30 @@ namespace ProceduralWorld.Life.Tests
             for (int j = 0; j < segs.Count; j++) Assert.That(pos2[j], Is.EqualTo(pos[j]).Using(Vec()));
         }
 
+        [Test]
+        public void EbtBody_SustainedTurn_IsDragSet_NotClampPinned()
+        {
+            // THE live-condition guard (§11.1). Hold a body under CONTINUOUS hard steering (a moving goal, the
+            // real near-field case) and assert its yaw rate settles DRAG-SET below the MaxOmega backstop -- not
+            // pinned at the clamp. Today the reactive thrust is fed the rigid ω×r spin, so tauYaw carries a
+            // self-reinforcing +ω² and |ω| runs to the clamp: this test FAILS until the fidelity fix lands.
+            var segs = SwimEval.Reconstruct(Swimmer(), out int tail);
+            SwimEval.CenterOfMass(segs, out float mBody);
+            var sim = SwimEval.Sim.CreateLive(segs, tail, mBody, 2f, Vector3.forward, Vector3.zero);
+
+            float maxAbs = 0f;
+            // Re-latch toward a SLOWLY ROTATING goal every tick (models a jittering food gradient the body chases).
+            for (int t = 0; t < 1200; t++)
+            {
+                float ang = t * 0.03f;                                  // goal sweeps ~0.03 rad/tick -> never settles
+                sim.SetDesiredHeading(new Vector3(Mathf.Sin(ang), 0f, Mathf.Cos(ang)));
+                sim.LatchTurnCmd();
+                for (int s = 0; s < 2; s++) { sim.StepLive(); maxAbs = Mathf.Max(maxAbs, Mathf.Abs(sim.OmegaNow())); }
+            }
+            Assert.That(maxAbs, Is.LessThan(MaxOmegaMirror * 0.9f),
+                $"a continuously-steering body must be DRAG-SET below the MaxOmega backstop, not clamp-pinned (§11.1). peak|ω|={maxAbs}");
+        }
+
         // ---------- hashing / bit-exact helpers ----------
         static void AssertBitEqual(float a, float b, int i, string what)
             => Assert.That(System.BitConverter.SingleToInt32Bits(a), Is.EqualTo(System.BitConverter.SingleToInt32Bits(b)),
