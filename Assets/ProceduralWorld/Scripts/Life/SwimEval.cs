@@ -760,15 +760,19 @@ namespace ProceduralWorld.Life
 
                 Vector3 omegaVec = new Vector3(0f, _omegaY, 0f);   // yaw-only angular velocity (world up)
 
-                // ---- trailing-edge reactive thrust, sampled in the ROTATED frame w/ the ω tip term (§3.4) ----
+                // ---- trailing-edge reactive thrust, sampled from COM + UNDULATORY gait crossflow (NOT rigid ω×r) (§3.4) ----
                 Vector3 fwdWorld = _orientation * Vector3.forward;                 // == heading (_fThrust)
                 Vector3 latWorld = _orientation * Vector3.right;                   // == lateral (_nThrust)
                 Vector3 tipNow = TailTip();                                        // tail TIP at the new pose (body frame)
                 Vector3 rTip = _orientation * (tipNow - comBF);                    // world tail-tip moment arm from COM
-                Vector3 vTip = _vCom + Vector3.Cross(omegaVec, rTip)               // rigid COM + rotation ...
-                               + _orientation * ((tipNow - prevTip) / Dt);        // ... + gait velocity (rotated to world)
-                float U = Vector3.Dot(vTip, fwdWorld);
-                float Vt = Vector3.Dot(vTip, latWorld);
+                Vector3 gaitVel = _orientation * ((tipNow - prevTip) / Dt);        // UNDULATORY tip velocity (gait ∂h/∂t)
+                // REACTIVE thrust samples the undulatory crossflow relative to the through-flow -- NOT the rigid whole-
+                // body spin (ω×rTip). Rigid rotation is resisted by drag + the yaw form-drag (below), never credited as
+                // trailing-edge thrust; feeding ω×rTip here made tReact quadratic in ω -> a self-reinforcing +ω² yaw
+                // torque -> clamp-pinned pinwheel (diagnosis 2026-07-02). The Lighthill law is unchanged; its INPUT is.
+                Vector3 vReact = _vCom + gaitVel;                                  // (was: _vCom + Cross(omegaVec,rTip) + gaitVel)
+                float U = Vector3.Dot(vReact, fwdWorld);
+                float Vt = Vector3.Dot(vReact, latWorld);
                 float s = Vector3.Dot(_orientation * (_rot[_tail] * Vector3.forward), latWorld);   // tail-backbone slope
                 float tReact = ReactiveThrust(_mt, Vt, U, s);
                 float Wt = Crossflow(Vt, U, s);                                    // crossflow shed at the tail (work ledger)
