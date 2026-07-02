@@ -192,7 +192,7 @@ namespace ProceduralWorld.Life.Tests
         // pins the force/torque/inertia math + integration against any silent regression. The literal is
         // SEEDED BY THE OWNER after the first green USER-RUN (StepLive is USER-RUN, never run by the agent);
         // until then EXPECTED==0u and the test self-ignores rather than red-failing on an unseeded literal.
-        const uint EXPECTED = 0x5603AA8Eu;   // seeded 2026-07-02 from a green USER-RUN ([EBTHASH]); the StepLive trajectory guard is now armed.
+        const uint EXPECTED = 0xC45F3118u;   // re-seeded 2026-07-02 after the turn-dynamics fidelity fix (cce5774..d46f005) changed the StepLive trajectory BY DESIGN; captured from a green USER-RUN ([EBTHASH]). Prior stale value: 0x5603AA8E (pre-fix).
 
         [Test]
         public void EbtBody_GoldenHash()
