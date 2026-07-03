@@ -16,11 +16,15 @@ namespace ProceduralWorld
         public float fromPlankton = 0.6f;  // share of plankton turnover that becomes snow
         public float cap = 4f;             // max standing snow per column (bounds it)
 
-        public MarineSnowField(float worldSize, int n)
+        public MarineSnowField(float worldSize, int n, float startSnow = 0f)
         {
             this.worldSize = worldSize; this.n = Mathf.Max(8, n); cell = worldSize / this.n;
             snow = new float[this.n * this.n];
-            // no starting layer: the guild must live off real fallout from the start (a free pool causes an instant detritivore bloom)
+            // A real ocean already holds accumulated detritus -- a pristine empty t=0 is the artifact that starved the
+            // detritivore founders (no fallout has fallen yet, so they had nothing to eat before dying). Seed a background
+            // standing snow so the guild can bootstrap. The old "no starting layer -> avoid an instant detritivore bloom"
+            // reason is obsolete under the concentration grazing model, which is density-regulated (can't be boomed OR stripped).
+            if (startSnow > 0f) { float s0 = Mathf.Min(cap, startSnow); for (int i = 0; i < snow.Length; i++) snow[i] = s0; }
         }
 
         int Idx(float x, float z) => GridMath.CellOf(x, z, worldSize, cell, n);

@@ -13,7 +13,8 @@ namespace ProceduralWorld.Life.Tests
     public class EmbodiedOracleTests
     {
         const int Ticks = 900;        // fixed-updates past CurrentsReady before checksumming -- deterministic tick count
-        const uint EXPECTED = 0x848982D8u;   // re-seeded 2026-07-03 (=2223604440) after the LatchTurnCmd steering SIGN FIX:
+        const uint EXPECTED = 0u;   // RE-SEED PENDING (2026-07-03): the plankton/snow feeding economy was rewritten (concentration/functional-response model) + grazers re-seeded into blooms -> the embodied trajectory changed BY DESIGN. Run this test to capture the new hash from the [EMBHASH] log and set it here. Prior: 0x848982D8u.
+        const uint EXPECTED_PRIOR = 0x848982D8u;   // (=2223604440) previous seed, after the LatchTurnCmd steering SIGN FIX:
                                              // the closed-loop feedback was inverted (bodies steered AWAY from foraging goals,
                                              // err ran to -180); now they home. The embodied foraging trajectory changed BY
                                              // DESIGN. Prior: 0x042D6EE1 (=70086369, M_eff structural-mass fix); before that

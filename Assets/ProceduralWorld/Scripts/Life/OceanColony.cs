@@ -29,14 +29,11 @@ namespace ProceduralWorld.Life
         // and its line assimilates onto it). 0 = byte-identical (off). Live regime ~0.02-0.06.
         public float larvalScatter = 0f;
 
-        [Header("Carrying capacity (shared-flux)")]
-        public float productivityScale = 1f;          // fps/population knob: linearly scales emergent yields
-        [Range(0, 1)] public float kBlend = 0f;       // 0 = today's flat cap (DEFAULT, behavior-neutral); 1 = pure emergent economy
-        public float[] grazeClaim, snowClaim;         // per plankton cell: total grazing pressure this tick (filled PASS 1c)
-
         [Header("Drifters (plankton grazers)")]
         public float photicTarget = 3f;             // metres below the surface the drifters graze
-        public float grazeRate = 6f, grazeImpact = 0.04f, planktonGrowth = 0.3f;   // faster regrowth so a grazed patch recovers before the colony starves (damps the boom-bust)
+        public float grazeRate = 6f, planktonGrowth = 3.0f;   // grazeRate = CALORIC DENSITY (energy per unit plankton biomass -- captured solar energy); planktonGrowth = logistic regrowth rate (real primary productivity). Raised from 0.3: with the mint gone, the ocean must ACTUALLY PRODUCE the grazers' energy -- 0.3 only ever worked because the 150:1 mint was compensating for under-production.
+        public float assimGraze = 0.35f;   // assimilation efficiency (<1): energy credited = assimGraze * grazeRate * biomass INGESTED (Holling functional response below); the rest egests as snow via the fecal pump. assim<1 keeps feeding conserved (gain <= the biomass's caloric content).
+        public float grazeMaxIngest = 0.25f, grazeHalfSat = 0.1f, grazeDeplete = 0.3f;   // FUNCTIONAL RESPONSE / CONCENTRATION MODEL (2026-07-03). `dens` is a CONCENTRATION (biomass per unit volume of a ~375m cell), not countable plankton. grazeMaxIngest = gut throughput (max intake per feeding-capacity per time); grazeHalfSat = half-saturation concentration (Holling type II). A grazer filters the concentration it swims through (INTAKE, intensive/per-individual -- no 1/N pshare needed), but clears only a small VOLUME of the cell -> grazeDeplete = filtered-volume/cell-volume = the small FRACTION of the concentration one grazer removes. One grazer can't strip the cell; N grazers collectively draw it down (density regulation EMERGES from crowding); and depletion ∝ intake ∝ dens, so it vanishes as the cell empties -> the cell is never stripped to zero.
         public float deepGraze = 0.6f;   // weight a F_Detritus microbe-grazer adds to plankton microbivory (eats co-located deep microbes via the photo branch); inert today because deep plankton biomass ~0 until the deep producers are switched on
         public float planktonRefuge = 0.1f;   // a low-density refuge grazers can't reach -> a patch never strips to zero -> no drifter boom-bust, so the surface supports a large STABLE guild
         // SP1 Wave 2: passive filter-intake. A body filters ambient plankton by its propArea (filter surface),
@@ -46,8 +43,12 @@ namespace ProceduralWorld.Life
         public float filterGain = 0f;
         public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
         public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
-        public float fecalToSnow = 0.15f;   // BIOLOGICAL PUMP: fraction of a grazer's ASSIMILATED intake egested as fecal detritus -> marine snow at its own column (sinks to the deep detritivores). Photo + chemo grazers only -- detritivores excluded (no same-trophic self-loop). Strictly lossy: a sub-1 fraction of already-eaten matter, added AFTER energy is banked so it is NEVER debited from the grazer -> D/R economics unchanged. Auto-scales with TOTAL consumption, so a healthy drifter colony genuinely feeds the snow guild.
-        public float snowGrazeRate = 2f, snowImpact = 0.05f;   // detritivory: snow -> energy (kept below grazing -> snow is a scarcity subsidy, not richer than sunlight), and how fast it's grazed down
+        public float fecalToSnow = 0.12f;   // BIOLOGICAL PUMP: fraction of a grazer's ASSIMILATED intake egested as fecal detritus -> marine snow at its own column (sinks to the deep detritivores). Photo + chemo grazers only -- detritivores excluded (no same-trophic self-loop). Strictly lossy: a sub-1 fraction of already-eaten matter, added AFTER energy is banked so it is NEVER debited from the grazer -> D/R economics unchanged. Auto-scales with TOTAL consumption, so a healthy drifter colony genuinely feeds the snow guild.
+        public float snowGrazeRate = 3.0f;   // detritivory CALORIC DENSITY: energy per unit marine-snow biomass (kept below plankton's -> detritus is a scarcity subsidy, not richer than sunlight)
+        public float assimSnow = 0.3f;   // detritivore assimilation efficiency (<1): energy credited = assimSnow * snowGrazeRate * snow biomass INGESTED (Holling functional response below)
+        public float snowMaxIngest = 1.0f, snowHalfSat = 0.1f, snowDeplete = 0.3f;   // CONCENTRATION MODEL (2026-07-03), mirroring plankton: detritivores filter the marine-snow CONCENTRATION (Holling intake, gut-limited, dark-gated) but clear only a small VOLUME -> snowDeplete = the small fraction of the concentration one grazer removes. One grazer can't strip a cell; N grazers collectively draw it down; depletion vanishes as snow -> 0 (never stripped to zero).
+        public float snowStart = 0.5f;   // background standing marine snow at t=0 (a real ocean already holds accumulated detritus) so the detritivore guild can bootstrap instead of starving before any fallout has fallen. Kept modest so it doesn't seed a bloom.
+        public float snowCap = 1.5f;   // max standing marine snow per column. LOW so detritus stays a SCARCE deep subsidy (a lean, food-limited detritivore guild) rather than an abundant food that lets detritivores out-mass the surface. The surface fallout saturates the field toward this cap; lower = scarcer = fewer detritivores. (Was hardcoded 4 in MarineSnowField.)
         public float detritusDepth = 130f;                      // the layer detritivores sink to (below the photic zone)
         public int detrPerSite = 2;                             // detritivore founders per site
         public float mouthRef = 0.4f, mouthCapMax = 3f;   // mouth gape that yields ~1x feeding; saturation ceiling
@@ -394,12 +395,12 @@ namespace ProceduralWorld.Life
             System.Threading.Tasks.Task.Run(() => { var f = new OceanField(sampler, sampler.Settings); field = f; fieldReady = true; });
             plankton = new PlanktonField(sampler.Settings.worldSize, fieldRes, seed + 7, 1f,
                 sampler.Settings.equatorZ, sampler.Settings.poleDistance, plantBands, seaY, sampler) { baseGrowth = planktonGrowth };
-            marineSnow = new MarineSnowField(sampler.Settings.worldSize, fieldRes);
+            marineSnow = new MarineSnowField(sampler.Settings.worldSize, fieldRes, snowStart);
+            marineSnow.cap = snowCap;   // scarce standing snow -> detritus is a lean deep subsidy, not an abundant food
             preyMass = new float[plankton.Cells]; predPressure = new float[plankton.Cells];
             preyEnergy0    = new float[plankton.Cells]; prevPreyEnergy0 = new float[plankton.Cells];
             preyEnergyPool = new float[plankton.Cells];
             huntTake       = new float[plankton.Cells]; prevHuntTake    = new float[plankton.Cells];
-            grazeClaim = new float[plankton.Cells]; snowClaim = new float[plankton.Cells];
             // Animal-virus scaffold (Task 3): allocate beside preyMass/predPressure.
             // avLoad/avKey start all-zero (default float[]); _Lscratch is the L(c) scratch buffer.
             int avCells = plankton.Cells;
@@ -466,14 +467,22 @@ namespace ProceduralWorld.Life
             // via mutation + selection over generations instead of being seeded at frame 0. Tribes differ
             // only by trophy (StarterEff/VentFounderEff/DetrFounderEff), so the colony starts as ~3 species.
             var starter = BodyGenome.Random(rng);
+            // Precompute the most productive surface patches so PLANKTON GRAZERS are founded in the bloom where their
+            // food actually is. The old code seeded drifters directly above each vent, but vent columns are plankton
+            // deserts (measured surface dens ~0.002) -> every founder starved in ~3s before it could disperse.
+            // Seed each drifter into its OWN productive surface cell (top-N patches, one founder each) so local grazing
+            // pressure stays ~1 grazer/cell -- concentrating them in a few blooms caused an overgrazing collapse (a
+            // cluster strips its patch below the survival break-even faster than it regrows, then starves).
+            int driftTotal = driftPerSite * s;
+            Vector3[] blooms = RichestPlanktonSurfaces(Mathf.Max(8, driftTotal));
+            int driftIdx = 0;
             for (int k = 0; k < s; k++)
             {
                 Vector3 v = (nv > 0) ? food.Vents[k] : new Vector3(1739f, 0f, 8696f);
                 float ventPress = Mathf.Clamp01((seaY - v.y) / pressDepth);       // adapt vent founders to the vent's ACTUAL depth
                 float detrPress = Mathf.Clamp01(detritusDepth / pressDepth);      // and snow-eaters to the snow layer's depth
-                Vector3 photic = new Vector3(v.x, seaY - photicTarget, v.z);
                 for (int i = 0; i < driftPerSite; i++)
-                    Add(starter.Clone(), photic + new Vector3(Rand(22f), Rand(6f), Rand(22f)), startEnergy, false, StarterEff(F_Photo));
+                    Add(starter.Clone(), blooms[(driftIdx++) % blooms.Length] + new Vector3(Rand(20f), Rand(6f), Rand(20f)), startEnergy, false, StarterEff(F_Photo));
                 for (int i = 0; i < riftPerSite; i++)
                     Add(starter.Clone(), v + new Vector3(Rand(6f), 3f + Rand(2f), Rand(6f)), startEnergy, true, VentFounderEff(ventPress));
                 Vector3 mid = new Vector3(v.x, seaY - detritusDepth, v.z);
@@ -491,6 +500,26 @@ namespace ProceduralWorld.Life
             int n = food.Vents.Count, best = rng.Next(n); float bestD = float.MaxValue;
             for (int t = 0; t < 6; t++) { int idx = rng.Next(n); float d = (food.Vents[idx] - from).sqrMagnitude; if (d < bestD) { bestD = d; best = idx; } }
             return food.Vents[best];
+        }
+
+        // The most productive surface patches (top-n plankton cells), as surface positions -- so plankton grazers are
+        // founded in the bloom where their food is, not above a vent (a plankton desert). Deterministic full scan, no
+        // rng draws (does not perturb the shared RNG stream). Falls back to origin if the field is unbuilt.
+        Vector3[] RichestPlanktonSurfaces(int n)
+        {
+            n = Mathf.Max(1, n);
+            var bd = new float[n]; var bp = new Vector3[n];
+            for (int j = 0; j < n; j++) { bd[j] = -1f; bp[j] = new Vector3(0f, seaY - photicTarget, 0f); }
+            int cells = plankton != null ? plankton.Cells : 0;
+            for (int ci = 0; ci < cells; ci++)
+            {
+                if (!plankton.IsOcean(ci)) continue;
+                Vector2 c = plankton.CellCenter(ci);
+                float d = plankton.DensityAt(c.x, c.y, 0);   // surface band density
+                int minIdx = 0; for (int j = 1; j < n; j++) if (bd[j] < bd[minIdx]) minIdx = j;   // replace the current weakest patch if this cell beats it
+                if (d > bd[minIdx]) { bd[minIdx] = d; bp[minIdx] = new Vector3(c.x, seaY - photicTarget, c.y); }
+            }
+            return bp;
         }
 
         // audit #15: founder eff[] also sourced from the pool (pool is empty at colony seed, so these
@@ -1267,27 +1296,6 @@ namespace ProceduralWorld.Life
                 }
             }
 
-            // PASS 1c -- shared-flux claims: each grazer's pressure on its plankton cell + snow column,
-            // so feeding can fall ~1/N as a cell fills (emergent carrying capacity). Same grid + same
-            // weight the feed uses (feedArea * herb * eff[F_*]) -- Task 3 will divide by this total.
-            // Uses plankton.CellOf which wraps GridMath.CellOf(...) -- same index as PASS 1b/feed.
-            if (grazeClaim != null)
-            {
-                System.Array.Clear(grazeClaim, 0, grazeClaim.Length);
-                System.Array.Clear(snowClaim, 0, snowClaim.Length);
-                for (int i = 0; i < pop.Count; i++)
-                {
-                    var c = pop[i];
-                    int cell = c.cellPre;   // perf: reuse the pre-move cell computed in PASS 1b (same position; identical index as PASS 1b)
-                    float herb = 1f - c.carnivory * c.carnivory;
-                    float feedArea = Mathf.Clamp(c.mouth / mouthRef, 0f, mouthCapMax);   // same formula as PASS 2 feedArea
-                    float w = feedArea * herb;
-                    float micro = Microbivory(c);   // SAME expression as the feed pass -> claim + intake share can't drift
-                    if (micro > 0.01f)             grazeClaim[cell] += micro * w;
-                    if (c.eff[F_Detritus] > 0.01f) snowClaim[cell]  += c.eff[F_Detritus] * w;
-                }
-            }
-
             // PASS 2 -- move (toward food) + feed + birth/death
             // AMORTIZED: process only the creatures in this tick's phase (~1/cK of the population) and run
             // their per-creature physics with a cK-scaled timestep (cDt), so the heavy pass spreads across cK
@@ -1323,16 +1331,21 @@ namespace ProceduralWorld.Life
                 {
                     int pband = plankton.BandOf(seaY - c.pos.y);   // graze the plankton band nearest your depth
                     float dens = plankton.DensityAt(c.pos.x, c.pos.z, pband);
-                    float grazeable = Mathf.Max(0f, dens - planktonRefuge);   // can't graze below the refuge -> plankton always recovers -> no crash
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                plankton.ToughAt(c.pos.x, c.pos.z, pband), plankton.ToxicAt(c.pos.x, c.pos.z, pband));
-                    float stockGain = grazeRate * grazeable * palat * micro * fe * feedArea * herb * cDt;
-                    // FLUX path: split grazeable stock ~1/N; lone grazer -> share~1 (founder floor via max(claim,w))
-                    int pcell = plankton.CellOf(c.pos.x, c.pos.z);
-                    float pw = micro * feedArea * herb;
-                    float pshare = pw / Mathf.Max(grazeClaim != null ? grazeClaim[pcell] : pw, pw);
-                    float fluxGain = grazeRate * productivityScale * grazeable * pshare * palat * fe * cDt;
-                    float photoIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    // FUNCTIONAL-RESPONSE FEEDING (2026-07-03): one coupled, form-derived, saturating act. `capacity` is the
+                    // grazer's form (gape x grazing-weight x herbivory); intake follows Holling type II on the STANDING
+                    // density (encounter-limited when plankton is sparse, gut-throughput-limited when dense); the SAME
+                    // biomass both leaves the field (depleted below) and converts to energy at the caloric density
+                    // (grazeRate), assimilated at assim<1. Replaces the two-independent-knobs feeding (energy grazeRate vs
+                    // depletion grazeImpact) whose arbitrary tiny depletion let one patch support ~8000 nibblers, AND the
+                    // flux-only attempt that starved founders on a capped field. No refuge hack -- the half-saturation makes
+                    // intake -> 0 as density -> 0, so the field self-limits.
+                    float capacity = micro * feedArea * herb;                  // form-derived feeding capacity (filtration surface x grazing weight x herbivory)
+                    // INTAKE (energy): the grazer filters the local plankton CONCENTRATION, gut-limited (Holling type II).
+                    // Intensive / per-individual -- `dens` is a concentration, so intake is NOT divided among grazers (no 1/N).
+                    float ingest = grazeMaxIngest * capacity * dens / (dens + grazeHalfSat) * cDt;
+                    float photoIntake = assimGraze * grazeRate * palat * ingest;   // energy = assim x caloric density x filtered biomass x digestibility
                     c.energy += photoIntake;
                     c.intakeThisTick += photoIntake;
                     // OBSERVATION-ONLY (byte-neutral): split photoIntake into surface-plankton vs deep-microbe by the
@@ -1343,9 +1356,12 @@ namespace ProceduralWorld.Life
                     // fecal pump scaled by the PHOTIC share so a pure surface phototroph egests as before, but a deep
                     // microbe-grazer (F_Detritus-driven micro) mints ~0 fresh snow -> no sun-independent snow runaway.
                     if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, photoIntake * fecalToSnow * (c.eff[F_Photo] / Mathf.Max(1e-4f, micro)));   // fecal pump: egest a lossy share of assimilated plankton as snow into this column -> sinks to the deep detritivores
-                    float stockDep = grazeImpact * grazeable * palat * micro * feedArea * herb * cDt;
-                    float fluxDep  = grazeImpact * grazeable * pshare * palat * cDt;
-                    plankton.Deplete(c.pos.x, c.pos.z, pband, Mathf.Lerp(stockDep, fluxDep, kBlend));
+                    // DEPLETION (concentration): the grazer clears only a small VOLUME of the ~375m cell -> it removes a
+                    // small FRACTION (grazeDeplete) of the concentration. One grazer can't strip the cell; N grazers
+                    // collectively draw it down (emergent regulation); depletion is proportional to ingest and to dens, so
+                    // it vanishes as dens -> 0 and the cell is never stripped to zero. NOT a mint (energy is from the
+                    // absolute biomass filtered; the concentration barely moves per grazer).
+                    plankton.Deplete(c.pos.x, c.pos.z, pband, grazeDeplete * ingest);
                 }
                 // PASSIVE FILTER-INTAKE (SP1 Wave 2) -- ambient plankton filtered by propArea, independent of mouth
                 // gape and travel. Default filterGain=0 -> this block does not execute (byte-identical). When ramped,
@@ -1403,19 +1419,20 @@ namespace ProceduralWorld.Life
                     float snow = marineSnow.ConcentrationAt(c.pos.x, c.pos.z);
                     float dark = Mathf.Clamp01((seaY - c.pos.y) / lightDepth);   // 0 surface .. 1 in the dark
                     float gate = 0.25f + 0.75f * dark;
-                    float stockGain = snowGrazeRate * snow * gate * detr * fe * feedArea * herb * cDt;
-                    // FLUX path: split snow stock ~1/N by claim; lone grazer -> sshare~1 (founder floor via max(claim,sw))
-                    int scell = plankton.CellOf(c.pos.x, c.pos.z);
-                    float sw = detr * feedArea * herb;
-                    float sshare = sw / Mathf.Max(snowClaim != null ? snowClaim[scell] : sw, sw);
-                    float fluxGain = snowGrazeRate * productivityScale * snow * gate * sshare * fe * cDt;
-                    float snowIntake = Mathf.Lerp(stockGain, fluxGain, kBlend);
+                    // FUNCTIONAL-RESPONSE FEEDING (2026-07-03): detritivory mirrors plankton grazing -- one coupled,
+                    // form-derived, saturating act on the standing snow, dark-gated (detritus pays off below the photic
+                    // zone). The SAME biomass is depleted and converted to energy at the caloric density (snowGrazeRate),
+                    // assimilated at assim<1.
+                    float snowCapacity = detr * feedArea * herb;               // form-derived feeding capacity
+                    // INTAKE (energy): filter the local marine-snow CONCENTRATION, gut-limited (Holling), dark-gated. Per-individual.
+                    float snowIngest = snowMaxIngest * snowCapacity * gate * snow / (snow + snowHalfSat) * cDt;
+                    float snowIntake = assimSnow * snowGrazeRate * snowIngest;   // energy = assim x caloric density x filtered biomass
                     c.energy += snowIntake;
                     c.intakeThisTick += snowIntake;
                     c.inSrc[(int)Src.Snow] += snowIntake;   // OBSERVATION-ONLY (byte-neutral)
-                    float stockDep = snowImpact * snow * gate * detr * feedArea * herb * cDt;
-                    float fluxDep  = snowImpact * snow * gate * sshare * cDt;
-                    marineSnow.Deplete(c.pos.x, c.pos.z, Mathf.Lerp(stockDep, fluxDep, kBlend));
+                    // DEPLETION (concentration): clears a small VOLUME -> removes a small FRACTION; one grazer can't strip
+                    // the cell, N grazers collectively draw it down, depletion vanishes as snow -> 0. Same as plankton.
+                    marineSnow.Deplete(c.pos.x, c.pos.z, snowDeplete * snowIngest);
                 }
 
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
@@ -2209,7 +2226,7 @@ namespace ProceduralWorld.Life
             string rs = rc > 0 ? $"R {rc,3} e{rEnergy,4:F1} m{rMass:F2} p{rParts:F1}" : "R   0 (extinct)";
             Debug.Log($"[LIFE] {ds}  |  {rs}  | S {sn.Count,3} Splk {snPlk:F2} | plk t{plankton.AverageTough():F2} x{plankton.AverageToxic():F2} vent b{vb:F2} t{vt:F2} x{vx:F2} | Dfood {dPlk:F2}/{dCap:F2} Dcur {dCur:F2} | crack {crAvg:F2} detox {dxAvg:F2} R-press {rpAvg:F2} | inv {invAvg:F2} | carn {carnAvg:F2}/{carnMax:F2} sns {snsAvg:F2} | troph Dp{dPho:F2} Dc{dChm:F2} Rp{rPho:F2} Rc{rChm:F2} den D{dDen:F1} R{rDen:F1} | plkAvg {plankton.AverageDensity():F2} snow {(marineSnow != null ? marineSnow.Average() : 0f):F2} | fps {1f / Mathf.Max(Time.smoothDeltaTime, 1e-4f):F0}");
             // [CAP] per-guild mean intake/metabolism ratio (equilibrium watch; ~1.0 = at K)
-            Debug.Log($"[CAP] kB {kBlend:F2} prod {productivityScale:F2} | D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
+            Debug.Log($"[CAP] D i/m {dRatio:F2} R i/m {rRatio:F2} S i/m {snRatio:F2} (~1.0 = at K)");
             // [TROPHY] OBSERVATION-ONLY: realized diet vs trait tribe, in-transit gap, diet mix, mixotrophy index, and
             // the parent->child trophy transition matrix (off-diagonal = trophic mobility -- the headline signal).
             if (logTrophy)

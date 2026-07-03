@@ -176,9 +176,9 @@ namespace ProceduralWorld
         // Boom-bust sensitive dials: prefixed with ⚠ and tinted warm.
         static readonly HashSet<string> _boomBustFields = new HashSet<string>
         {
-            "reproEnergy", "metabolicRate", "grazeRate", "grazeImpact",
+            "reproEnergy", "metabolicRate", "grazeRate", "assimGraze", "snowGrazeRate", "assimSnow",
             "predGain", "predLethality", "predConserve", "predKillBoost",
-            "densityBrake", "larvalScatter", "productivityScale", "kBlend",
+            "densityBrake", "larvalScatter",
             "senesceRate", "virulenceA", "avBurst", "ventEnergy", "ventGrazeRate",
             "pressPenalty", "crushRate", "effUpkeep", "huntBase",
             "formSelectionStrength", "baseGrowth", "growthGain", "lightGain",
