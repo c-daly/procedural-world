@@ -130,7 +130,7 @@ namespace ProceduralWorld.Life
                 // One coherent body wave: shared frequency, phase lagging by depth -> a tail-ward traveling wave the
                 // drag turns into thrust. Frequency, wavelength, and this joint's amplitude are all EVOLVED genes, so
                 // random bodies swim (with variation) and selection discovers the optimal gait -- structure, not script.
-                ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = ctx.swimFreq, phase = -depth * ctx.swimWave, amp = Mathf.Clamp(p.jAmp + 20f, 32f, 58f) });   // every joint flexes visibly (the wiggle you can SEE); amplitude variation still rides on top
+                ctx.sw.acts.Add(new Swimmer.Act { joint = hj, freq = ctx.swimFreq, phase = -depth * ctx.swimWave, amp = Mathf.Clamp(p.jAmp, 0f, 58f) });   // MIRRORS SwimEval: amplitude floor removed 2026-07-02 -> jAmp maps directly to deg (gentle cruise .. thrash)
             }
 
             foreach (var c in p.children)

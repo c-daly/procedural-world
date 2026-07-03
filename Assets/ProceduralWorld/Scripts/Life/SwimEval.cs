@@ -65,8 +65,11 @@ namespace ProceduralWorld.Life
         const float SurfaceThickness = 0.1f;        // SwimmerBuilder.SurfaceThickness
         const float MinX = 0.12f, MinY = 0.12f, MinZ = 0.3f;   // SwimmerBuilder.cs:106-107 clamps
 
-        // ---- gait amplitude clamp, MIRRORED from SwimmerBuilder.cs:133 ----
-        const float AmpBias = 20f, AmpMin = 32f, AmpMax = 58f;   // amp = clamp(jAmp + 20, 32, 58) degrees
+        // ---- gait amplitude cap, MIRRORED from SwimmerBuilder.cs:133 ----
+        const float AmpMax = 58f;   // physical joint-flex cap (deg). Amplitude FLOOR REMOVED 2026-07-02 (was
+                                    // clamp(jAmp+20, 32, 58)): the +20 bias + 32deg floor forced every body to thrash
+                                    // regardless of genes, blocking efficient-gait evolution. jAmp now maps DIRECTLY to
+                                    // ampDeg so amplitude + head->tail taper can evolve under the loco cost (form-is-function).
 
         /// One reconstructed body part: a scaled unit sphere = ellipsoid, with its rest pose in body frame,
         /// its ellipsoid volume, its box inertial mass (matching live rb.mass), and its diagonal added-mass
@@ -170,7 +173,7 @@ namespace ProceduralWorld.Life
             }
 
             bool hasJoint = parentIndex >= 0;   // live: only non-root parts (parentRb != null) get an actuator
-            float ampDeg = hasJoint ? Mathf.Clamp(p.jAmp + AmpBias, AmpMin, AmpMax) : 0f;
+            float ampDeg = hasJoint ? Mathf.Clamp(p.jAmp, 0f, AmpMax) : 0f;   // jAmp -> deg DIRECTLY (no +20 bias, no 32deg floor): a genome can now express a gentle efficient cruise (low jAmp) OR a thrash (high jAmp)
             float phase = -depth * ctx.swimWave;
 
             ctx.segs.Add(new Segment
