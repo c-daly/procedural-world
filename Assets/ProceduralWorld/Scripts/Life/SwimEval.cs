@@ -58,6 +58,15 @@ namespace ProceduralWorld.Life
         // ---- fixed simulation constants (no Time.*, no tunables read from the sim) ----
         public const float Dt = 1f / 120f;          // fixed integration timestep (s)
         const float RhoWater = 1000f;               // water density (kg/m^3) -- buoyancy + added mass
+        // Structural-mass unit fix (2026-07-02): Reconstruct builds segment mass from the abstract DENSITY GENE
+        // (neutral 4), but the added-mass tensor + all forces use SI RhoWater=1000, so structural inertia entered the
+        // EoM ~250x too light (added-mass-dominated -> the body integrated too light in transients). The gene scale is
+        // linear (gene_density * KgPerSimMass = real kg/m^3), so real SI mass = gene-mass * KgPerSimMass, a UNIVERSAL
+        // factor. Applied ONLY at the inertia terms (m00/m11/m22, iYaw structural), NOT at comBF (a mass RATIO -> the
+        // scale cancels) or COT (keeps sim-mass so density cancels in COT*mBody). LOCAL const so SwimEval stays
+        // standalone (header HARD CONSTRAINT); RhoNeutral mirrors the BodyGraph density-gene neutral / SimUnits.
+        const float RhoNeutral = 4f;
+        const float KgPerSimMass = RhoWater / RhoNeutral;   // = 250 (matches SimUnits.KgPerSimMass)
 
         // ---- geometry caps + clamps, MIRRORED from SwimmerBuilder (physics build, NOT the 28/6 measure caps) ----
         const int MaxParts = 16;                    // SwimmerBuilder.MaxParts
@@ -631,7 +640,7 @@ namespace ProceduralWorld.Life
                 // --- AXIAL-ONLY form drag over ALL segments (dissipative) + effective mass matrix ---
                 Vector3 fDrag = Vector3.zero;
                 float wDrag = 0f;
-                float m00 = _mBody, m01 = 0f, m02 = 0f, m11 = _mBody, m12 = 0f, m22 = _mBody;
+                float m00 = _mBody * KgPerSimMass, m01 = 0f, m02 = 0f, m11 = _mBody * KgPerSimMass, m12 = 0f, m22 = _mBody * KgPerSimMass;   // structural inertia in SI kg (gene-mass * KgPerSimMass) -> matches the SI added-mass tensor below
                 float half = 0.5f * RhoWater * _cd;
                 for (int j = 0; j < _segs.Count; j++)
                 {
@@ -841,7 +850,7 @@ namespace ProceduralWorld.Life
                 // ---- ONE segment loop: world drag (§3.3) + M_eff (existing) + drag torque (§3.5) + I_yaw (§3.6) ----
                 Vector3 fDrag = Vector3.zero;
                 float wDrag = 0f;                                                  // dissipated axial-drag power (work ledger; mirrors Step)
-                float m00 = _mBody, m01 = 0f, m02 = 0f, m11 = _mBody, m12 = 0f, m22 = _mBody;
+                float m00 = _mBody * KgPerSimMass, m01 = 0f, m02 = 0f, m11 = _mBody * KgPerSimMass, m12 = 0f, m22 = _mBody * KgPerSimMass;   // structural inertia in SI kg (gene-mass * KgPerSimMass) -> matches the SI added-mass tensor below
                 float half = 0.5f * RhoWater * _cd;
                 float tauYaw = rTip.x * fThrustW.z - rTip.z * fThrustW.x;         // thrust torque (yaw), about the COM (§3.5)
                 float iYaw = 0f;                                                   // structural + added-mass yaw inertia (§3.6)
@@ -876,7 +885,7 @@ namespace ProceduralWorld.Life
 
                     // yaw inertia: structural (body-frame == world for a yaw-only orientation, §3.6) + added-mass
                     // (REUSES the cx/cy/cz columns just built -- the (y,y) reduction of the world added-mass tensor)
-                    iYaw += sg.mass * (dPos.x * dPos.x + dPos.z * dPos.z);
+                    iYaw += sg.mass * KgPerSimMass * (dPos.x * dPos.x + dPos.z * dPos.z);   // structural yaw inertia in SI kg -> matches the SI added-mass yaw term below
                     float ex = cx.x * rj.z - cx.z * rj.x;
                     float ey = cy.x * rj.z - cy.z * rj.x;
                     float ez = cz.x * rj.z - cz.z * rj.x;

@@ -26,19 +26,21 @@ namespace ProceduralWorld.Life.Tests
             _life.Add(msg.Substring(0, cut));
         }
 
+        [TearDown]
+        public void ClearForcedEnv() => OceanColony.ForcedSmallWorld = null;   // never leak the forced env to other tests
+
         [UnityTest]
         public IEnumerator Life_census_is_byte_identical_at_seed_20260621()
         {
             Time.fixedDeltaTime = 0.02f;                 // pin the physics clock the sim rides on
             Application.logMessageReceived += OnLog;
 
-            // Load SampleScene ONLY if it isn't already running. Running this PlayMode test while
-            // SampleScene is the open editor scene already puts its OceanColony into play; an additional
-            // LoadSceneAsync then leaves TWO colonies logging in parallel, which doubles every captured
-            // [LIFE] line (the golden collapses to half its epochs). Reuse the single already-present
-            // colony, or load one when none exists (headless/CI), so capture always sees exactly one.
-            if (Object.FindFirstObjectByType<OceanColony>() == null)
-                yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
+            // FORCE the legacy env at Start (independent of the disk smallWorld, which is TRUE for the embodied
+            // oracle -> both tests load fresh from disk and can't share one serialized value). Always load fresh
+            // (LoadSceneMode.Single -> exactly one colony, so no doubled [LIFE] lines). ForcedSmallWorld is cleared
+            // in TearDown so it can't leak into the embodied oracle if the tests run in one session.
+            OceanColony.ForcedSmallWorld = false;
+            yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
 
             var colony = Object.FindFirstObjectByType<OceanColony>();
             Assert.IsNotNull(colony, "SampleScene must contain an OceanColony.");

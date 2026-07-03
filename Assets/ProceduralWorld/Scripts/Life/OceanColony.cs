@@ -326,6 +326,10 @@ namespace ProceduralWorld.Life
         // nearRadius/useEbtBodies. Live-toggling it mid-run does NOT re-apply the tuple (plankton is already built) and
         // strands creatures born under the old value (flip->true leaves them e.body-null + Move-forked-off = frozen;
         // flip->false leaves e.body un-stepped until death). To change it, set it while STOPPED and re-enter Play.
+        // TEST env-forcing (null in production -> byte-neutral): a test sets this BEFORE loading the scene so Start()
+        // latches exactly the env the test needs, independent of the serialized/disk smallWorld. Resolves the
+        // oracle(needs true) vs golden(needs false) conflict where both load fresh from disk and can't share one value.
+        internal static bool? ForcedSmallWorld;
         public int  fieldRes   = 256;     // plankton/snow grid resolution; smallWorld tuple sets 128. Was a hardcoded 256 literal.
         // SP1: independent TOGGLE — run the 0.5s analytics scan even when F3 is closed, so every F3 tab accumulates
         // from play start (not just after first open). Default OFF: the scan is O(N), so it stays gated at full scale.
@@ -365,6 +369,7 @@ namespace ProceduralWorld.Life
             _worldSize = sampler.Settings.worldSize;
             Shader.SetGlobalFloat("_SeaLevelY", seaY);   // feeds CreatureLit's depth-fade water-depth term
             atmo = FindFirstObjectByType<Atmosphere>();
+            if (ForcedSmallWorld.HasValue) smallWorld = ForcedSmallWorld.Value;   // TEST env-forcing (null in production -> no effect): override before the Start-latched tuple below
             if (smallWorld)
             {
                 // SP1 coupled tuple (~600 pop). worldSize is a world-gen param (sampler.Settings) tuned separately;

@@ -13,9 +13,11 @@ namespace ProceduralWorld.Life.Tests
     public class EmbodiedOracleTests
     {
         const int Ticks = 900;        // fixed-updates past CurrentsReady before checksumming -- deterministic tick count
-        const uint EXPECTED = 0x0EE1BC97u;   // re-baselined 2026-07-02 (=249674903) after the gait-amplitude FLOOR REMOVAL
-                                             // (SwimEval ampDeg = clamp(jAmp,0,58); was clamp(jAmp+20,32,58)): the gentler
-                                             // default gait changed the embodied trajectory BY DESIGN. Prior baseline: 0x53727248.
+        const uint EXPECTED = 0x042D6EE1u;   // re-baselined 2026-07-02 (=70086369) after the M_eff STRUCTURAL-MASS FIX
+                                             // (SwimEval m00/iYaw now use SI kg = gene-mass*KgPerSimMass; body was ~2-4x
+                                             // too light in transients). Embodied swim verified clean (netCruise 0.35,
+                                             // max|w|/MaxOmega 0.21-0.29, loco ~26x unchanged). Prior: 0x0EE1BC97 (gait
+                                             // floor removal); before that 0x53727248 (pre-gait-fix).
 
         static OceanColony EnsureColony()
         {
@@ -24,9 +26,14 @@ namespace ProceduralWorld.Life.Tests
             Assert.AreEqual(1, Object.FindObjectsByType<OceanColony>(FindObjectsSortMode.None).Length,
                 "Exactly one OceanColony must run.");
             Assert.AreEqual(20260621, colony.seed, "Embodied oracle is pinned to seed 20260621.");
-            Assert.AreEqual(128, colony.fieldRes,
-                "This EMBODIED oracle needs smallWorld=true (Start() latches fieldRes=128). Set smallWorld=true in the " +
-                "scene, then reload/replay from a FRESH Start() before running this test.");
+            // Embodied-env guard on the INPUT flag smallWorld (not the tuple OUTPUT useEbtBodies): EnsureColony runs
+            // BEFORE OceanColony.Start(), so the Start-latched tuple hasn't set useEbtBodies/fieldRes yet -- reading
+            // those here yields their pre-Start serialized values (useEbtBodies=false always). smallWorld IS the
+            // serialized input and is read correctly pre-Start; the test loads SampleScene fresh (Single) so this is
+            // the DISK value, immune to the editor's in-memory toggle churn.
+            Assert.IsTrue(colony.smallWorld,
+                "This EMBODIED oracle needs smallWorld=true on DISK (the test loads SampleScene fresh). Set " +
+                "smallWorld=true in the scene and SAVE it, then run this test.");
             colony.filterGain = 0f;
             return colony;
         }
@@ -41,8 +48,11 @@ namespace ProceduralWorld.Life.Tests
         public IEnumerator Embodied_oracle_is_reproducible_at_seed_20260621()
         {
             Time.fixedDeltaTime = 0.02f;
-            if (Object.FindFirstObjectByType<OceanColony>() == null)
-                yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
+            // ALWAYS load fresh from disk (Single -> exactly one colony), like CaptureAt below. The old
+            // "reuse the open editor colony if present" path read the EDIT-scene's in-memory smallWorld, which can
+            // drift from the saved (smallWorld=true) disk value under set_property/domain-reload churn -> the oracle
+            // silently ran the LEGACY tier. Loading fresh makes the env come from disk, not the editor's live state.
+            yield return SceneManager.LoadSceneAsync("SampleScene", LoadSceneMode.Single);
             var colony = EnsureColony();
             yield return Advance(colony);
             uint hash = colony.EmbodiedChecksum();
