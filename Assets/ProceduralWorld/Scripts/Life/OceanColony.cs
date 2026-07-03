@@ -31,7 +31,7 @@ namespace ProceduralWorld.Life
 
         [Header("Drifters (plankton grazers)")]
         public float photicTarget = 3f;             // metres below the surface the drifters graze
-        public float grazeRate = 6f, planktonGrowth = 3.0f;   // grazeRate = CALORIC DENSITY (energy per unit plankton biomass -- captured solar energy); planktonGrowth = logistic regrowth rate (real primary productivity). Raised from 0.3: with the mint gone, the ocean must ACTUALLY PRODUCE the grazers' energy -- 0.3 only ever worked because the 150:1 mint was compensating for under-production.
+        public float grazeRate = 15f, planktonGrowth = 3.0f;   // NOTE: authoritative values live in LifeEconomyConfig (applied in Awake, overriding the scene). grazeRate = CALORIC DENSITY (energy per unit plankton biomass); planktonGrowth = logistic regrowth (0.3 only ever worked under the old 150:1 mint).
         public float assimGraze = 0.35f;   // assimilation efficiency (<1): energy credited = assimGraze * grazeRate * biomass INGESTED (Holling functional response below); the rest egests as snow via the fecal pump. assim<1 keeps feeding conserved (gain <= the biomass's caloric content).
         public float grazeMaxIngest = 0.25f, grazeHalfSat = 0.1f, grazeDeplete = 0.3f;   // FUNCTIONAL RESPONSE / CONCENTRATION MODEL (2026-07-03). `dens` is a CONCENTRATION (biomass per unit volume of a ~375m cell), not countable plankton. grazeMaxIngest = gut throughput (max intake per feeding-capacity per time); grazeHalfSat = half-saturation concentration (Holling type II). A grazer filters the concentration it swims through (INTAKE, intensive/per-individual -- no 1/N pshare needed), but clears only a small VOLUME of the cell -> grazeDeplete = filtered-volume/cell-volume = the small FRACTION of the concentration one grazer removes. One grazer can't strip the cell; N grazers collectively draw it down (density regulation EMERGES from crowding); and depletion ∝ intake ∝ dens, so it vanishes as the cell empties -> the cell is never stripped to zero.
         public float deepGraze = 0.6f;   // weight a F_Detritus microbe-grazer adds to plankton microbivory (eats co-located deep microbes via the photo branch); inert today because deep plankton biomass ~0 until the deep producers are switched on
@@ -354,6 +354,15 @@ namespace ProceduralWorld.Life
         public float pickRadius = 55f;          // hold Left Alt + point near a creature to inspect it
         ColonyInspector _inspector;
         ColonyAnalytics _analytics;
+
+        void Awake()
+        {
+            // Feeding economy is CODE-AUTHORITATIVE (LifeEconomyConfig), applied here BEFORE Start() builds the plankton
+            // field from planktonGrowth -- so a stale value serialized in SampleScene can't override it. The scene is
+            // NOT the config store (it carries unrelated editor cruft + can't be committed cleanly). Runtime tuning
+            // (set_property / the TUNE tab) still works: this sets the startup values, later writes override them.
+            LifeEconomyConfig.Apply(this);
+        }
 
         void Start()
         {
