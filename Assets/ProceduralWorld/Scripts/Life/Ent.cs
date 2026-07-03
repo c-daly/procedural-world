@@ -22,6 +22,10 @@ namespace ProceduralWorld.Life
         // drift-free by construction), debited to c.energy /N. Reset in ResetEnt; init 0 (a fresh body's LiveWork=0).
         // Plain per-Ent scratch: no RNG, not serialized, not in any census/checksum -> byte-neutral at gain 0.
         public float workPrev;
+        // SP3 (persistent-pursuit predation): sticky lock + grip accumulator. preyTargetId = id of the pursued prey
+        // (-1 = none); grip integrates held contact toward capture. Reset in ResetEnt. Byte-neutral at EncounterGain=0.
+        public int preyTargetId;
+        public float grip;
         // SwimEval's OWN reconstructed body mass for this creature's genome -- the mass that PAIRS with the cached
         // species costOfTransport so the abstract density gene CANCELS in the COT·mBodyEval product (= real SI
         // MechWork Joules). NEVER c.mass: Morpho.mass uses a FIXED density (4), not the gene, so multiplying it by

@@ -54,6 +54,15 @@ namespace ProceduralWorld.Life
         public float carnivoryMut = 0.03f, predGain = 3f, predLethality = 0.5f, predHalf = 1.5f;   // predation: meat->energy, hunting->mortality. predHalf = half-saturation of the predation-MORTALITY term (type-II response): bounds runaway local predator pressure so over-predation can't crash prey then predator (boom-bust guardrail; behavior-neutral while carnivory~0)
         [Range(0f, 1f)] public float predConserve = 0f;   // 0 = TODAY: HUNT mints FREE crowd-proportional energy from preyMass (byte-identical). 1 = CONSERVED: this FRACTION of each hunter's bite is drawn from a FINITE per-cell prey-ENERGY pool (c.energy is the conserved currency; mass is immutable post-birth) and debited back to real prey one tick later, energy-weighted. Ramp 0->1 live to confirm the single ball DISPERSES and the colony does NOT collapse.
         public float predKillBoost = 0f;   // OPTIONAL lever (OFF by default -> byte-neutral). Amplifies the predation-DEATH roll so crowds become LETHAL, not just drained: risk *= (1 + predConserve*predKillBoost). Raise only AFTER predConserve is ramped, to restore visible cause-1 predation deaths or add lethal-crowd dispersal. 0 -> x1 -> identical kill rate.
+        [Header("SP3 — persistent-pursuit predation (default 0 = byte-identical; smallWorld only)")]
+        public float EncounterGain = 0f;   // 0 = legacy mean-field predation (bite + predPressure roll). >0 = contact-based pursuit/capture (Task 4).
+        public float senseRadius   = 35f;  // MAX prey-detection / predator-alarm radius (XZ), reached only by a keen sensor; light-gated (live-tuned)
+        public float senseRangeFloor = 0.25f; // FAITHFUL detection coupling: effective range = senseRadius*(floor + (1-floor)*clamp01(Perception)). A near-blind creature detects at only floor*senseRadius; senses now EXTEND range (not just flip a binary gate) -> the sensory gene finally PAYS, on both sides (predator finds prey, prey flees sooner) -> the sensory + speed arms race can ignite. Capped at senseRadius so query radius <= hash cell (no candidate-set blowup).
+        public float gripRate      = 1f;   // grip gained per second while in strike range (live-tuned)
+        public float releaseRate   = 2.5f; // grip decayed per second out of strike range (>> gripRate so a prey that breaks contact ESCAPES fast: net grip only rises while in-range >71% of the time)
+        public float gripThreshold = 2.5f; // grip needed to convert (~ seconds of HELD contact): capture now demands sustained pursuit -> SPEED decides (live-tuned)
+        public float transferFrac  = 0.6f; // fraction of victim energy delivered to the predator on capture (economy knob, NOT the N anchor)
+        public float strikeReach   = 0.8f; // extra strike range beyond summed body radii (m): must stay close -> closing SPEED matters (live-tuned)
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
         [Range(0f, 1f)] public float densityBrake = 1f;   // ARTIFICIAL density brake strength. 1 = full (reproduction -> 0 as a guild fills its carryingCap share); 0 = REMOVED -> reproduction is purely energy/food-gated and the colony self-limits at the NATURAL food carrying capacity (no artificial governor; maxCount stays only as a hard perf safety ceiling).
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
@@ -549,6 +558,8 @@ namespace ProceduralWorld.Life
             e.plan           = -1;   // Leg C: cleared on pooled reuse; Add() sets the real value after this call
             e.body           = null; // SP1 W3: cleared on pooled reuse; Add() creates the real Sim after this (smallWorld)
             e.workPrev       = 0f;   // SP2: fresh body starts LiveWork=0; increment baseline
+            e.preyTargetId   = -1;   // SP3: no pursuit lock on reuse
+            e.grip           = 0f;   // SP3: pursuit accumulator cleared on reuse
         }
 
         // SP1 W3: reconstruct a live per-creature EBT body from the genome (RNG-free -> birth stays deterministic).
@@ -567,13 +578,138 @@ namespace ProceduralWorld.Life
         // pop INDEX order (serial) -- same order/count as the ColonyAvatars.FixedTick it replaces -- so later
         // parallelization can hoist the draw and stay deterministic. Write-back + depth clamp match FixedTick exactly.
         Vector3[] _headings;   // SP1 W3b: reusable heading buffer for the serial pre-pass (no per-tick alloc)
+
+        // ---- SP3: persistent-pursuit predation SENSE (P2 = steering only; grip + capture are Task 4/P3) ----
+        SpatialHash _predHash;
+        int[] _predBuf;
+        readonly System.Collections.Generic.Dictionary<int, Ent> _byId = new System.Collections.Generic.Dictionary<int, Ent>(1024);
+        Ent LiveTarget(int id) => id >= 0 && _byId.TryGetValue(id, out var e) ? e : null;
+        static float Dist2XZ(Vector3 a, Vector3 b) { float dx = a.x - b.x, dz = a.z - b.z; return dx * dx + dz * dz; }
+        // light-gated detection (deep = refuge unless smell/electro), mirrors cAcuity's gate shape
+        float DetectGate(Ent pred, Ent prey)
+        {
+            float light = Mathf.Clamp01(1f - (seaY - pred.pos.y) / lightDepth);
+            return huntBase * light + Perception(pred) + electroKill * pred.eff[F_Electro];
+        }
+        // Effective detection radius: senses EXTEND range (not just open a binary gate). floor*senseRadius when blind,
+        // rising to senseRadius for a keen sensor -> the sensory gene confers a continuous, selectable advantage.
+        float SenseRadiusOf(Ent c) => senseRadius * (senseRangeFloor + (1f - senseRangeFloor) * Mathf.Clamp01(Perception(c)));
+        int AcquireNearestPrey(Ent c)
+        {
+            int cnt = _predHash.Query(c.body.Center, SenseRadiusOf(c), _predBuf);   // detection range scales with THIS predator's senses
+            int best = -1; float bestD2 = float.MaxValue;
+            for (int k = 0; k < cnt; k++)
+            {
+                var p = pop[_predBuf[k]];
+                if (p.id == c.id || p.body == null || p.carnivory >= 0.5f) continue;   // only NON-carnivore biomass is prey
+                if (DetectGate(c, p) <= 0f) continue;
+                float d2 = Dist2XZ(c.body.Center, p.body.Center);
+                if (d2 < bestD2) { bestD2 = d2; best = p.id; }
+            }
+            return best;
+        }
+        // Update carnivore locks (sticky: keep target until it dies/leaves senseRadius, else re-acquire nearest sensed
+        // prey). Deterministic: id-order, distance-filtered, NO RNG. Runs only smallWorld + EncounterGain>0.
+        void PredationSense(float dt)
+        {
+            int n = pop.Count;
+            if (_predHash == null) { _predHash = new SpatialHash(Mathf.Max(1f, senseRadius), Mathf.Max(64, n)); _predBuf = new int[256]; }
+            _predHash.Build(pop);
+            _byId.Clear(); for (int i = 0; i < n; i++) _byId[pop[i].id] = pop[i];   // id -> Ent (pop is swap-removed, so id != index)
+            for (int i = 0; i < n; i++)
+            {
+                var c = pop[i];
+                if (c.body == null || c.carnivory <= 0.01f) continue;
+                Ent tgt = LiveTarget(c.preyTargetId);
+                float sr = SenseRadiusOf(c);   // keep the lock only while the prey is within THIS predator's sense-scaled range
+                bool ok = tgt != null && tgt.body != null && tgt.carnivory < 0.5f
+                          && Dist2XZ(c.body.Center, tgt.body.Center) <= sr * sr
+                          && DetectGate(c, tgt) > 0f;
+                if (!ok) c.preyTargetId = AcquireNearestPrey(c);
+            }
+        }
+        // Pursuit (carnivore -> locked prey) / flee (prey -> away from nearest sensed predator) override; else food heading.
+        Vector3 PredationHeading(Ent c, Vector3 foodHeading)
+        {
+            if (c.carnivory > 0.01f)
+            {
+                var tgt = LiveTarget(c.preyTargetId);
+                if (tgt != null && tgt.body != null)
+                {
+                    Vector3 d = tgt.body.Center - c.body.Center; d.y = 0f;
+                    if (d.sqrMagnitude > 1e-6f) return d.normalized;
+                }
+                return foodHeading;
+            }
+            int cnt = _predHash.Query(c.body.Center, SenseRadiusOf(c), _predBuf);   // prey: flee within ITS OWN sense-scaled range -> keen prey flee sooner
+            int best = -1; float bestD2 = float.MaxValue;
+            for (int k = 0; k < cnt; k++)
+            {
+                var p = pop[_predBuf[k]];
+                if (p.id == c.id || p.body == null || p.carnivory <= 0.01f) continue;
+                if (DetectGate(p, c) <= 0f) continue;                     // it can only threaten what it can detect
+                float d2 = Dist2XZ(c.body.Center, p.body.Center);
+                if (d2 < bestD2) { bestD2 = d2; best = k; }
+            }
+            if (best >= 0) { Vector3 away = c.body.Center - pop[_predBuf[best]].body.Center; away.y = 0f; if (away.sqrMagnitude > 1e-6f) return away.normalized; }
+            return foodHeading;
+        }
+
+        // SP3 P3 pure grip integral (EditMode-testable, deterministic): held contact accrues, breaks decay -> capture.
+        internal static float GripStep(float grip, float dist, float strikeRange, float gripRate, float releaseRate, float gripThreshold, float dt)
+        {
+            grip += (dist <= strikeRange ? gripRate : -releaseRate) * dt;
+            if (grip < 0f) grip = 0f;
+            if (grip > gripThreshold) grip = gripThreshold;
+            return grip;
+        }
+        // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
+        internal static float BodyRadius(Ent e) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, e.mBodyEval), 1f / 3f);
+
+        readonly System.Collections.Generic.List<(Ent pred, Ent prey)> _captures = new System.Collections.Generic.List<(Ent, Ent)>(64);
+        int _capturesSinceLog;   // SP3 telemetry (observation-only): captures per log window, reset in the census
+        // SP3 P3: for each locked carnivore, integrate grip on the POST-move distance to its target; convert at threshold.
+        // Deterministic id-order; captures collected then applied (never mutate pop mid-iteration). No RNG. On capture the
+        // victim's energy transfers (transferFrac) to the predator -> the SINGLE removal channel (legacy bite/mortality
+        // are gated off under EncounterGain>0). Prey dies via the existing death path.
+        void ResolveCaptures(float dt)
+        {
+            _captures.Clear();
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                if (c.body == null || c.carnivory <= 0.01f || c.preyTargetId < 0) continue;
+                var tgt = LiveTarget(c.preyTargetId);
+                if (tgt == null || tgt.body == null) { c.preyTargetId = -1; c.grip = 0f; continue; }
+                float dist = Mathf.Sqrt(Dist2XZ(c.body.Center, tgt.body.Center));
+                float sr = BodyRadius(c) + BodyRadius(tgt) + strikeReach;
+                c.grip = GripStep(c.grip, dist, sr, gripRate, releaseRate, gripThreshold, dt);
+                if (c.grip >= gripThreshold) { _captures.Add((c, tgt)); c.grip = 0f; c.preyTargetId = -1; }
+            }
+            for (int k = 0; k < _captures.Count; k++)
+            {
+                var (pred, prey) = _captures[k];
+                if (prey.energy <= 0f) continue;                       // already dead this tick (double-claim guard)
+                float take = transferFrac * prey.energy;
+                pred.energy += take; pred.intakeThisTick += take;
+                if (pred.inSrc != null) pred.inSrc[(int)Src.Hunt] += take;   // OBSERVATION-ONLY
+                if (pred.energy > energyCap) pred.energy = energyCap;
+                int pi = pop.IndexOf(prey);                            // O(n) but captures are few; deterministic
+                if (pi >= 0) { _capturesSinceLog++; SinkCorpse(prey, 0.3f); RecordDeath(prey, 1); Reap(prey); pop[pi] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); }
+            }
+        }
+
         void StepBodies(float fixedDt)
         {
             int n = pop.Count;
             if (_headings == null || _headings.Length < n) _headings = new Vector3[Mathf.Max(n, 64)];
             // SERIAL pre-pass: draw the SHARED ebtNavRng in pop INDEX order (deterministic) -> one heading per body.
             for (int i = 0; i < n; i++)
-                _headings[i] = pop[i].body != null ? FoodHeadingFixed(pop[i]) : Vector3.zero;
+            {
+                Vector3 h = pop[i].body != null ? FoodHeadingFixed(pop[i]) : Vector3.zero;   // ALWAYS draw ebtNavRng (stream-stable)
+                if (EncounterGain > 0f && pop[i].body != null) h = PredationHeading(pop[i], h);   // SP3: pursuit/flee override AFTER the draw
+                _headings[i] = h;
+            }
             // PARALLEL advance: bodies are INDEPENDENT (each writes only its own e.body/e.pos); NO rng here; SwimEval is
             // pure (SwimEval.cs:22 -- no Time/Random/Debug, no mutable statics) so Tick/StepLive are thread-safe, and
             // CurrentVel reads the field read-only. Order-independent -> bit-identical to the serial version regardless
@@ -605,6 +741,24 @@ namespace ProceduralWorld.Life
             meanNetCruise = n > 0 ? sNet / n : 0f;
             meanSpeed = n > 0 ? sSpd / n : 0f;
             meanAbsYaw = n > 0 ? sYaw / n : 0f;
+        }
+
+        // SP3 telemetry (observation-only, byte-neutral): predator vs prey mean net-cruise (the speed ARMS-RACE gap:
+        // positive = predators faster), lock rate + mean grip among locked carnivores. netCruise = windowed |ΔCOM|/Δt.
+        void PredStats(out int nPred, out float predSpeed, out int nPrey, out float preySpeed, out int nLocked, out float meanGrip)
+        {
+            nPred = 0; predSpeed = 0f; nPrey = 0; preySpeed = 0f; nLocked = 0; meanGrip = 0f;
+            for (int i = 0; i < pop.Count; i++)
+            {
+                var c = pop[i];
+                if (c.body == null || !c.body.IsAlive) continue;
+                float sp = c.body.NetCruise;
+                if (c.carnivory > 0.01f) { nPred++; predSpeed += sp; if (c.preyTargetId >= 0) { nLocked++; meanGrip += c.grip; } }
+                else { nPrey++; preySpeed += sp; }
+            }
+            predSpeed = nPred > 0 ? predSpeed / nPred : 0f;
+            preySpeed = nPrey > 0 ? preySpeed / nPrey : 0f;
+            meanGrip  = nLocked > 0 ? meanGrip / nLocked : 0f;
         }
 
         // SP1 W3b: full-precision, order-INDEPENDENT checksum of the load-bearing per-Ent state (IEEE bits, FNV-1a per
@@ -984,7 +1138,7 @@ namespace ProceduralWorld.Life
                 return;
             }
             // SP1 W3: smallWorld -> physics-for-all on the fixed step (StepBodies); legacy -> near-field avatar drive.
-            if (smallWorld) StepBodies(dt); else _avatars.FixedTick(pop, dt);   // BEFORE FarTick so e.pos is current when foraging reads it
+            if (smallWorld) { if (EncounterGain > 0f) PredationSense(dt); StepBodies(dt); if (EncounterGain > 0f) ResolveCaptures(dt); } else _avatars.FixedTick(pop, dt);   // SP3: sense locks -> move -> capture on post-move contact; BEFORE FarTick so e.pos is current when foraging reads it
             FarTick(dt);
             _analytics.SampleBirthRate(dt);   // watch for sudden extreme birth-rate spikes
             _analytics.Tick(dt);   // 0.5s analytics scan (M5); gated by AnalyticsWanted||alwaysScanAnalytics, AFTER FarTick, BEFORE Log
@@ -999,6 +1153,12 @@ namespace ProceduralWorld.Life
                     if (smallWorld) EbtStatsPop(out en, out enc, out ec, out ey, out er);
                     else _avatars.EbtStats(out en, out enc, out ec, out ey, out er);
                     Debug.Log($"[EBT] n={en} netCruise={enc:F2} m/s | |vCom|={ec:F2} m/s | mean|ω|={ey:F3} rad/s | max|ω|/MaxOmega={er:F2} (must be <1 = drag-set; netCruise ~0.7 m/s per the eval = real swimming, not a circling artifact)");
+                    if (smallWorld)
+                    {
+                        PredStats(out int nP, out float pS, out int nQ, out float qS, out int nL, out float mG);
+                        Debug.Log($"[PRED] pred n={nP} netCruise={pS:F2} | prey n={nQ} netCruise={qS:F2} | speed-gap {(pS - qS):F2} m/s (+=pred faster) | locked {nL} meanGrip {mG:F2} | captures/8s {_capturesSinceLog}");
+                        _capturesSinceLog = 0;
+                    }
                 }
             }
         }
@@ -1259,7 +1419,7 @@ namespace ProceduralWorld.Life
                 }
 
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
-                if (c.carnivory > 0.01f && preyMass != null)
+                if (c.carnivory > 0.01f && preyMass != null && !(smallWorld && EncounterGain > 0f))   // SP3: capture-on-contact replaces the free-mint bite under EncounterGain>0
                 {
                     float avail = preyMass[cCell];   // cCell/cAcuity cached post-Move (audit #13)
                     float huntStr = cAcuity + huntAgility * c.agility;   // A4: agile predators hunt better (huntAgility=0 → huntStr==cAcuity, identity)
@@ -1302,7 +1462,6 @@ namespace ProceduralWorld.Life
                     // a species with no cached SwimPerf yet contributes ΔE_loco = 0. NOTE: ΔE_loco is computed ONLY on
                     // this branch -- a non-swimmer's ΔE_loco can be Inf and Lerp(x, Inf, 0) would be NaN.
                     float burnBase = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;   // burn WITHOUT the dragTax factor
-                    float burnDrag = burnBase * dragTax;   // the old proxy-cost burn (== the gain-0 value)
                     float dELoco = 0f;
                     if (c.body != null)
                     {
@@ -1338,7 +1497,12 @@ namespace ProceduralWorld.Life
                         }
                     }
                     float burnLoco = burnBase + dELoco * SessileGate(c);
-                    burn = Mathf.Lerp(burnDrag, burnLoco, LocoCostGain);
+                    // SP2 HONEST-COST STRUCTURE (2026-07-02): Lerp from burnBase (NO loco cost) toward the REAL
+                    // mechanical-work cost -- NOT from the old proxy burnDrag. So LocoCostGain is a clean scale on the
+                    // honest live-ledger cost dELoco: an efficient gait (low WorkDone) pays proportionally less, a
+                    // wasteful thrash pays more -> selection can drive mean COT DOWN over generations. The proxy dragTax
+                    // (which over-charged idle drifters -- the unfaithful term SP2 replaces) is gone from the cost path.
+                    burn = Mathf.Lerp(burnBase, burnLoco, LocoCostGain);
                 }
                 else
                 {
@@ -1388,7 +1552,7 @@ namespace ProceduralWorld.Life
                 if (c.integrity <= 0f) { SinkCorpse(c, 1f); RecordDeath(c, 2); Reap(c); pop[i] = pop[pop.Count - 1]; pop.RemoveAt(pop.Count - 1); continue; }
 
                 // PREDATION DEATH: the other hunters in this cell thin the prey; size (a big body) is the defense.
-                if (predPressure != null)
+                if (predPressure != null && !(smallWorld && EncounterGain > 0f))   // SP3: capture-on-contact replaces the mean-field mortality roll under EncounterGain>0 (gate-0 preserves the rng draw position)
                 {
                     float others = predPressure[cCell] - cAcuity;   // cCell/cAcuity cached post-Move (audit #13); you don't fall to your own jaws
                     // ATTACK vs DEFENCE: hunting pressure here vs how well this body resists. Mass is a BIG defence
@@ -1516,8 +1680,9 @@ namespace ProceduralWorld.Life
         Transform IInspectorHost.Viewer => viewer;
         float IInspectorHost.NearRadius => nearRadius;
         float IInspectorHost.PickRadius => pickRadius;
-        bool IInspectorHost.HasAvatar(int id) => _avatars.Has(id);
-        void IInspectorHost.SetHighlight(int id) => _avatars.SetHighlight(id);
+        // Embodiment: pick/highlight against the near-camera render rigs (no legacy avatars under smallWorld).
+        bool IInspectorHost.HasAvatar(int id) => smallWorld ? _render.Has(id) : _avatars.Has(id);
+        void IInspectorHost.SetHighlight(int id) { if (smallWorld) _render.SetHighlight(id); else _avatars.SetHighlight(id); }
         string IInspectorHost.FullNameOf(Ent e) => FullNameOf(e);
         string IInspectorHost.SeesBy(Ent e) => SeesBy(e);
 

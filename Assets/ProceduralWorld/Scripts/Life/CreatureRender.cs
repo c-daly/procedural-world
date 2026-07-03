@@ -18,6 +18,8 @@ namespace ProceduralWorld.Life
         static readonly int ID_GuildColor = Shader.PropertyToID("_GuildColor");
         static readonly int ID_Thickness  = Shader.PropertyToID("_Thickness");
 
+        static readonly int ID_Highlight  = Shader.PropertyToID("_Highlight");
+
         sealed class Rig
         {
             public GameObject go;
@@ -25,13 +27,21 @@ namespace ProceduralWorld.Life
             public Vector3[] bonePos;
             public Quaternion[] boneRot;
             public SkinnedMeshRenderer smr;
+            public Renderer[] renderers;   // cached at Build for the inspector highlight (avoid per-frame GetComponentsInChildren)
         }
         readonly Dictionary<int, Rig> _rigs = new Dictionary<int, Rig>();
+        int _highlightedId = -1;
+        readonly MaterialPropertyBlock _hlMpb = new MaterialPropertyBlock();
         readonly HashSet<int> _near = new HashSet<int>();
         readonly List<int> _cull = new List<int>();
 
         internal CreatureRender(Transform parent) { _parent = parent; }
         internal int DrawnCount => _rigs.Count;
+
+        // SP2 inspector support (embodiment has no legacy avatars): ColonyInspector routes HasAvatar/SetHighlight here
+        // under smallWorld, so picking + highlight work against the near-camera creatures that are actually drawn.
+        internal bool Has(int id) => _rigs.ContainsKey(id);
+        internal void SetHighlight(int id) => _highlightedId = id;   // applied per-rig in Pump so it survives rig rebuild/cull
 
         // Update (variable framerate) -- RENDER ONLY. Add rigs for near creatures (capped at maxRender), pump each
         // rig's bones from the live body pose, cull rigs that left range or whose creature died (e.body released).
@@ -60,6 +70,14 @@ namespace ProceduralWorld.Life
             rig.go.transform.position = e.body.Center;   // move the PARENT first so the child world poses below land exactly
             for (int j = 0; j < rig.bones.Length; j++)
                 if (rig.bones[j] != null) rig.bones[j].SetPositionAndRotation(rig.bonePos[j], rig.boneRot[j]);
+            // inspector highlight (re-applied each frame so it survives a rig rebuild/cull); glows the selected creature
+            float hl = (e.id == _highlightedId) ? 1f : 0f;
+            if (rig.renderers != null)
+                for (int j = 0; j < rig.renderers.Length; j++)
+                {
+                    var rd = rig.renderers[j]; if (rd == null) continue;
+                    rd.GetPropertyBlock(_hlMpb); _hlMpb.SetFloat(ID_Highlight, hl); rd.SetPropertyBlock(_hlMpb); _hlMpb.Clear();
+                }
         }
 
         Rig Build(Ent e)
@@ -93,7 +111,7 @@ namespace ProceduralWorld.Life
             Color col = e.vent ? new Color(1f, 0.5f, 0.2f) : (troph == 2 ? new Color(0.82f, 0.85f, 0.92f) : new Color(0.45f, 0.85f, 0.55f));
             col = Color.Lerp(col, new Color(0.95f, 0.13f, 0.1f), Mathf.Clamp01(e.carnivory * 1.5f));
             Tint(root, col);
-            return new Rig { go = root, bones = bones, bonePos = new Vector3[segs.Count], boneRot = new Quaternion[segs.Count], smr = smr };
+            return new Rig { go = root, bones = bones, bonePos = new Vector3[segs.Count], boneRot = new Quaternion[segs.Count], smr = smr, renderers = root.GetComponentsInChildren<Renderer>() };
         }
 
         void DestroyRig(Rig r)
