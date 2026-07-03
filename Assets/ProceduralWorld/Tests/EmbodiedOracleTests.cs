@@ -13,11 +13,11 @@ namespace ProceduralWorld.Life.Tests
     public class EmbodiedOracleTests
     {
         const int Ticks = 900;        // fixed-updates past CurrentsReady before checksumming -- deterministic tick count
-        const uint EXPECTED = 0x042D6EE1u;   // re-baselined 2026-07-02 (=70086369) after the M_eff STRUCTURAL-MASS FIX
-                                             // (SwimEval m00/iYaw now use SI kg = gene-mass*KgPerSimMass; body was ~2-4x
-                                             // too light in transients). Embodied swim verified clean (netCruise 0.35,
-                                             // max|w|/MaxOmega 0.21-0.29, loco ~26x unchanged). Prior: 0x0EE1BC97 (gait
-                                             // floor removal); before that 0x53727248 (pre-gait-fix).
+        const uint EXPECTED = 0x848982D8u;   // re-seeded 2026-07-03 (=2223604440) after the LatchTurnCmd steering SIGN FIX:
+                                             // the closed-loop feedback was inverted (bodies steered AWAY from foraging goals,
+                                             // err ran to -180); now they home. The embodied foraging trajectory changed BY
+                                             // DESIGN. Prior: 0x042D6EE1 (=70086369, M_eff structural-mass fix); before that
+                                             // 0x0EE1BC97 (gait floor removal); 0x53727248 (pre-gait-fix).
 
         static OceanColony EnsureColony()
         {

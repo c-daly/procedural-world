@@ -417,6 +417,7 @@ namespace ProceduralWorld.Life
             // (H2: the old const _gainK=1 saturated for almost any real error, regardless of _maxTurnCmd). Below
             // this error the command is PROPORTIONAL (linear P response); at/above it, clamped.
             const float FullAuthorityErrRad = 60f * Mathf.PI / 180f;   // ~1.047 rad (60 deg)
+
             readonly float _gainK;           // (deg/level)/rad, DERIVED at construction (Task 4) = _maxTurnCmd /
                                              // FullAuthorityErrRad. Replaces the old fixed const 1.0 rad^-1, which
                                              // ignored this body's own _maxTurnCmd scale (the H2 unit mismatch).
@@ -747,13 +748,12 @@ namespace ProceduralWorld.Life
                 Vector3 travel = Horizontal(_vCom);
                 Vector3 head = travel.sqrMagnitude > MinSpeedSq ? travel.normalized : _orientation * Vector3.forward;
                 float errRad = Vector3.SignedAngle(head, _desiredHeading, Vector3.up) * Mathf.Deg2Rad;
-                // Sign: a +turnCmd yields a -yaw of the TRAJECTORY (measured, turn-authority probe), so the
-                // corrective command NEGATES the error (turnCmd = -gainK*errRad) for negative feedback.
-                float target = Mathf.Clamp(-errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
-                // Task 4 (H2 defect 2): SLEW-LIMIT the change in _turnCmd this latch (a fraction of _maxTurnCmd,
-                // see SlewFractionPerLatch above) so a jittering goal -- or the heading low-pass still settling --
-                // cannot flip the command between +-_maxTurnCmd tick to tick; the controller now chases `target`
-                // smoothly instead of bang-banging onto it.
+                // SIGN FIX (2026-07-03): the closed loop was steering AWAY from large-error goals (err grew 90->180
+                // under a saturated command). The open-loop turn physics is correct (AsymmetricGait_PathTurns passes),
+                // so the FEEDBACK sign was inverted: turnCmd = +errRad*_gainK curves the travel path TOWARD the goal.
+                float target = Mathf.Clamp(errRad * _gainK, -_maxTurnCmd, _maxTurnCmd);
+                // SLEW-LIMIT the change in _turnCmd this latch (a fraction of _maxTurnCmd) so a jittering goal -- or the
+                // heading low-pass still settling -- cannot flip the command between +-_maxTurnCmd tick to tick.
                 float slew = SlewFractionPerLatch * _maxTurnCmd;
                 _turnCmd = Mathf.MoveTowards(_turnCmd, target, slew);
             }

@@ -52,12 +52,12 @@ namespace ProceduralWorld.Life.Tests
             // box inertial mass matches live rb.mass = max(0.1, sc.x*sc.y*sc.z*density).
             Assert.That(segs[0].mass, Is.EqualTo(0.4f * 0.3f * 0.6f * 4f).Within(1e-5f));
 
-            // joints: root has none (amp 0); children carry a hinge with amp = clamp(jAmp+20,32,58).
+            // joints: root has none (amp 0); children carry a hinge with amp = clamp(jAmp,0,58) (floor removed 2026-07-02: jAmp maps directly).
             Assert.IsFalse(segs[0].hasJoint);
             Assert.AreEqual(0f, segs[0].ampDeg);
             Assert.IsTrue(segs[1].hasJoint);
-            Assert.That(segs[1].ampDeg, Is.EqualTo(Mathf.Clamp(10f + 20f, 32f, 58f)).Within(1e-5f)); // = 32
-            Assert.That(segs[2].ampDeg, Is.EqualTo(Mathf.Clamp(0f + 20f, 32f, 58f)).Within(1e-5f));  // = 32
+            Assert.That(segs[1].ampDeg, Is.EqualTo(Mathf.Clamp(10f, 0f, 58f)).Within(1e-5f)); // = 10
+            Assert.That(segs[2].ampDeg, Is.EqualTo(Mathf.Clamp(0f, 0f, 58f)).Within(1e-5f));  // = 0
             // phase lags tail-ward: phase = -depth * swimWave (swimWave = 1).
             Assert.That(segs[1].phase, Is.EqualTo(-1f).Within(1e-5f));
             Assert.That(segs[2].phase, Is.EqualTo(-2f).Within(1e-5f));
@@ -358,7 +358,7 @@ namespace ProceduralWorld.Life.Tests
                 mBody += sp.mass;
                 mAdded += sp.maX;
             }
-            float mEff = mBody + mAdded;
+            float mEff = mBody * 250f + mAdded;   // KgPerSimMass=250: production scales STRUCTURAL mass to SI kg (M_eff SI fix 2026-07-02, SwimEval.cs:643) to match the already-SI added-mass tensor; added mass unscaled
 
             // The body actually sheds momentum (guards against a degenerate 0 == 0 pass -- the exact defect
             // the old, force-free L6 had).

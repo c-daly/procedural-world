@@ -34,7 +34,7 @@ namespace ProceduralWorld.Life.Tests
             int n2 = h2.Query(Vector3.zero, 10f, buf2);
             var ids1 = new HashSet<int>(); for (int k = 0; k < n1; k++) ids1.Add(a[buf1[k]].id);
             var ids2 = new HashSet<int>(); for (int k = 0; k < n2; k++) ids2.Add(b[buf2[k]].id);
-            Assert.AreEqual(ids1, ids2, "same neighbour id-set regardless of list order");
+            Assert.That(ids1, Is.EquivalentTo(ids2), "same neighbour id-set regardless of list order");   // set-equivalence, NOT ordered AreEqual (HashSet enumeration order varies with insertion order)
         }
     }
 }
