@@ -56,11 +56,14 @@ namespace ProceduralWorld.Life.Tests
             // smallWorld=true (serialized in the scene, or a reused Play session that was flipped true). A post-Start
             // reset canNOT undo that -> the census would silently diverge (D~28 not D~39). So assert the LEGACY
             // environment and fail LOUDLY with a fix instruction rather than producing a misleading mismatch.
-            Assert.AreEqual(256, colony.fieldRes,
-                "OceanColony.Start() already latched the smallWorld=true tuple (scene/reused Play session had smallWorld=1). " +
-                "Set smallWorld=false in the scene, then reload/replay from a FRESH Start() before running this golden.");
-            Assert.AreEqual(3000f, colony.carryingCap, 1e-3f,
-                "carryingCap latched to the smallWorld=600 value -- same Start()-latch cause as the fieldRes assertion above.");
+            // ROBUST smallWorld-latch guard: useEbtBodies is set true ONLY by the smallWorld tuple (Start), so
+            // useEbtBodies==false <=> Start ran under smallWorld=false -- independent of fieldRes/carryingCap, whose
+            // serialized values have drifted (fieldRes=128 now equals the smallWorld tuple value, so it can no longer
+            // distinguish the two; carryingCap retuned). The census golden below is re-baselined to the CURRENT scene
+            // config (2026-07-02); it will need re-capture if the economy knobs are retuned again.
+            Assert.IsFalse(colony.useEbtBodies,
+                "OceanColony.Start() latched the smallWorld=true tuple (useEbtBodies=true) -- smallWorld is Start-latched and " +
+                "cannot be undone post-Start. Set smallWorld=false in the scene, then reload/replay from a FRESH Start() before this golden.");
 
             // Gate on CurrentsReady so the async OceanField (Start line 352) is active from a deterministic
             // tick before we trust any captured [LIFE] line.
