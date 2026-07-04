@@ -8,7 +8,7 @@ namespace ProceduralWorld.Life
     // Two catalogs: Metrics (scalar-over-time, sampled each epoch) and Dimensions (per-creature, read on demand).
     // Metadata (keys/labels) is static and colony-free -> unit-testable; the value delegates read already-computed
     // sim data (Snapshot/TrophyStats for metrics, EntView for dimensions), so this adds NO sim code.
-    public enum SeriesCategory { Population, VitalRates, Energy, TraitMean, Body, Trait, Form, State }
+    public enum SeriesCategory { Population, VitalRates, Energy, TraitMean, Movement, Body, Trait, Form, State }
 
     public sealed class SeriesDef
     {
@@ -26,6 +26,8 @@ namespace ProceduralWorld.Life
         public TrophyStats trophy;
         public float planktonAvg, snowAvg, ventBiomass, avgLifespan, epochSeconds;
         public int speciesCount;
+        public float locoNetCruise, locoSpeed, locoYaw;   // embodied-body mean locomotion (m/s, m/s, rad/s)
+        public int embodiedCount;                          // creatures currently running the full EBT physics body
         // guild[0] or a zeroed MorphAgg (count==0 -> every Avg* returns 0) so metrics need no null guard.
         public MorphAgg G0 => (snap.guild != null && snap.guild.Length > 0) ? snap.guild[0] : default;
         float PerSec(int delta) => epochSeconds > 1e-6f ? delta / epochSeconds : 0f;
@@ -139,6 +141,11 @@ namespace ProceduralWorld.Life
             M("swimProxy.mean", "Mean swim proxy",   "f", SeriesCategory.TraitMean, s => s.G0.AvgSwimProxy);
             M("fineness.mean",  "Mean fineness",     "f", SeriesCategory.TraitMean, s => s.G0.AvgFineness);
             M("propArea.mean",  "Mean prop area",    "f", SeriesCategory.TraitMean, s => s.G0.AvgPropArea);
+            // ---- Metrics: locomotion (embodied EBT bodies -- the real swimming physics, not the swimProxy trait) ----
+            M("loco.netCruise", "Net cruise speed",  "u/s", SeriesCategory.Movement,   s => s.locoNetCruise);
+            M("loco.speed",     "Instant speed",     "u/s", SeriesCategory.Movement,   s => s.locoSpeed);
+            M("loco.yaw",       "Mean |yaw rate|",   "r/s", SeriesCategory.Movement,   s => s.locoYaw);
+            M("pop.embodied",   "Embodied bodies",   "n",   SeriesCategory.Population, s => s.embodiedCount);
 
             // ---- Dimensions: per-creature (EntView) ----
             D("mass",        "Body mass",   "M",   SeriesCategory.Body,  e => e.Mass);
@@ -153,9 +160,9 @@ namespace ProceduralWorld.Life
             D("propArea",    "Prop area",   "f",   SeriesCategory.Form,  e => e.PropArea);
             D("asymmetry",   "Asymmetry",   "f",   SeriesCategory.Form,  e => e.Asymmetry);
             D("compactness", "Compactness", "f",   SeriesCategory.Form,  e => e.Compactness);
-            D("swimProxy",   "Swim proxy",  "f",   SeriesCategory.Form,  e => e.SwimProxy);
-            D("agility",     "Agility",     "f",   SeriesCategory.Trait, e => e.Agility);
-            D("speed",       "Speed",       "u/s", SeriesCategory.State, e => e.Speed);
+            D("swimProxy",   "Swim proxy",  "f",   SeriesCategory.Movement, e => e.SwimProxy);
+            D("agility",     "Agility",     "f",   SeriesCategory.Movement, e => e.Agility);
+            D("speed",       "Speed",       "u/s", SeriesCategory.Movement, e => e.Speed);
             D("parts",       "Segments",    "n",   SeriesCategory.Body,  e => e.Parts);
             D("gen",         "Generation",  "n",   SeriesCategory.State, e => e.Gen);
             D("depth",       "Depth (y)",   "m",   SeriesCategory.State, e => e.Pos.y);
@@ -218,6 +225,12 @@ namespace ProceduralWorld.Life
             Desc("parts",       "Number of body segments / parts.");
             Desc("gen",         "Generation number (lineage depth since founding).");
             Desc("depth",       "Vertical position / depth (y). Deeper = more negative.");
+
+            Desc("loco.netCruise", "Population mean NET cruise speed of embodied bodies (windowed |dCOM|/dt over ~5s) -- the REAL physics forward speed, distinct from the swimProxy trait.");
+            Desc("loco.speed",     "Population mean instantaneous speed of embodied bodies (m/s).");
+            Desc("loco.yaw",       "Population mean |yaw rate| of embodied bodies (rad/s) -- turning/recoil; high = wobbly, low = straight-tracking.");
+            Desc("pop.embodied",   "Number of creatures currently running the full embodied EBT physics body.");
+            Desc("swimProxy",      "Scale-free cruise-speed proxy from body shape (a TRAIT); compare against loco.netCruise which is the measured physics speed.");
         }
     }
 

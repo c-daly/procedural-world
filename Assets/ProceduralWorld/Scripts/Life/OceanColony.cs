@@ -781,6 +781,12 @@ namespace ProceduralWorld.Life
             meanAbsYaw = n > 0 ? sYaw / n : 0f;
         }
 
+        /// Population-mean embodied locomotion stats for the analytics dashboard: net cruise speed, instantaneous
+        /// speed (m/s) and mean |yaw rate| (rad/s) over the live embodied EBT bodies. Read-only, order-independent
+        /// means; byte-neutral to the sim (no rng, no mutation).
+        public void EmbodiedLocoStats(out int embodied, out float meanNetCruise, out float meanSpeed, out float meanAbsYaw)
+            => EbtStatsPop(out embodied, out meanNetCruise, out meanSpeed, out meanAbsYaw, out _);
+
         // SP3 telemetry (observation-only, byte-neutral): predator vs prey mean net-cruise (the speed ARMS-RACE gap:
         // positive = predators faster), lock rate + mean grip among locked carnivores. netCruise = windowed |ΔCOM|/Δt.
         void PredStats(out int nPred, out float predSpeed, out int nPrey, out float preySpeed, out int nLocked, out float meanGrip)

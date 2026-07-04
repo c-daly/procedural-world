@@ -264,6 +264,7 @@ namespace ProceduralWorld
             s.ventBiomass  = colony.VentBiomass;
             s.avgLifespan  = colony.AvgLifespan;
             s.speciesCount = colony.CensusCached != null ? colony.CensusCached.Count : 0;
+            colony.EmbodiedLocoStats(out s.embodiedCount, out s.locoNetCruise, out s.locoSpeed, out s.locoYaw);
             s.epochSeconds = 0.5f;   // AnalyticsEpoch cadence (matches the 0.5s colony scan clock)
             return s;
         }
@@ -669,8 +670,8 @@ namespace ProceduralWorld
             GUI.color = new Color(0f, 0f, 0f, 0.6f);
             GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
 
-            float ew = Mathf.Min(820f, Screen.width - 80f);
-            float eh = Mathf.Min(Screen.height - 80f, 680f);
+            float ew = Mathf.Min(900f, Screen.width - 60f);
+            float eh = Mathf.Min(Screen.height - 60f, 820f);
             var area = new Rect((Screen.width - ew) / 2f, (Screen.height - eh) / 2f, ew, eh);
             GUI.color = new Color(0.07f, 0.10f, 0.14f, 0.99f);
             GUI.DrawTexture(area, Texture2D.whiteTexture);
@@ -761,10 +762,20 @@ namespace ProceduralWorld
                 }
             }
 
-            // Series / dimension menu (categorized) -- fills the remaining space so the rows above never clip.
+            // Series / dimension menu (categorized). GUILayout.ExpandHeight COLLAPSES inside BeginArea (the area
+            // gives an unbounded-height layout, so there is nothing to expand into -> the picker shrinks to one
+            // row). Size it EXPLICITLY instead: fill what is left after the fixed rows above + the footer below,
+            // adapting to type/filter, so the picker is always many rows tall and usable.
+            float rowH = lbl.fontSize + 12f;
+            float reserve = (head.fontSize + 10f) + rowH * 4f + rowH * 1.6f;   // header + (type,title,size,series-label) + footer
+            if (_editDraft.type == PlotType.Line || _editDraft.type == PlotType.Histogram) reserve += rowH;   // options row
+            if (_editDraft.type != PlotType.Line) reserve += rowH;             // filter row
+            if (_editDraft.type != PlotType.Line && _editDraft.filterMode == PlotFilter.Vent) reserve += rowH;
+            if (_editDraft.type != PlotType.Line && _editDraft.filterMode == PlotFilter.Species) reserve += eh * 0.16f + rowH;
+            float seriesH = Mathf.Max((eh - 78f) - reserve, rowH * 4f);
             GUILayout.Label(_editDraft.type == PlotType.Line ? "Series (metrics — pick one or more)"
                           : _editDraft.type == PlotType.Scatter ? "Dimensions (pick X then Y)" : "Dimension (pick one)", small);
-            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.ExpandHeight(true));
+            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.Height(seriesH));
             var defs = _editDraft.type == PlotType.Line ? Life.AnalyticsRegistry.MetricDefs : Life.AnalyticsRegistry.DimensionDefs;
             Life.SeriesCategory lastCat = (Life.SeriesCategory)(-1); bool firstCat = true;
             foreach (var d in defs)
