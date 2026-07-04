@@ -15,7 +15,7 @@ namespace ProceduralWorld
         bool show;
         public bool Showing => show;   // read by the Minimap so it hides itself while the analytics view is open
         int tab;
-        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG", "MOBILITY", "TUNE", "VIRUS", "SPECIATION", "SPATIAL" };
+        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG", "MOBILITY", "TUNE", "VIRUS", "SPECIATION", "SPATIAL", "DASHBOARD" };
 
         Life.OceanColony colony; Atmosphere atmo; FirstPersonController fpc; bool cursorWasLocked;
         int lastEpoch = -1;
@@ -224,12 +224,12 @@ namespace ProceduralWorld
         // Tab-click hit-test rects: computed once in EnsureStyles (when font size changes) -- zero per-frame GC.
         // Each tab button rect starts at (Pad, tabBarY) with width = body.CalcSize per static tab name.
         // tabBarY is set in OnGUI each frame (cheap: just Pad + headerH + SectionGap).
-        readonly float[]  _tabWidths = new float[13];   // measured x-widths, one per tab
+        readonly float[]  _tabWidths = new float[tabNames.Length];   // measured x-widths, one per tab
         // Pre-allocated GUIContent[] for tab buttons -- avoids new GUIContent(...) every frame.
         static readonly GUIContent[] _tabContent;
         static AnalyticsScreen()
         {
-            _tabContent = new GUIContent[13];
+            _tabContent = new GUIContent[tabNames.Length];
             for (int i = 0; i < _tabContent.Length; i++) _tabContent[i] = new GUIContent();
             _logChipContent = new GUIContent[9];
             for (int i = 0; i < 9; i++) _logChipContent[i] = new GUIContent(LogKindLabels[i]);
@@ -263,6 +263,130 @@ namespace ProceduralWorld
             s.speciesCount = colony.CensusCached != null ? colony.CensusCached.Count : 0;
             s.epochSeconds = 0.5f;   // AnalyticsEpoch cadence (matches the 0.5s colony scan clock)
             return s;
+        }
+
+        // --- Plot-builder dashboards: config store (user JSON file or code defaults) + pooled render targets ---
+        DashboardStore _store;
+        int _activeDash;
+        static string StorePath => System.IO.Path.Combine(Application.persistentDataPath, "analytics-dashboards.json");
+
+        void LoadStore()
+        {
+            _store = null;
+            try { if (System.IO.File.Exists(StorePath)) _store = DashboardStore.FromJson(System.IO.File.ReadAllText(StorePath)); }
+            catch { _store = null; }
+            if (_store == null || _store.dashboards == null || _store.dashboards.Count == 0)
+                _store = DefaultDashboards.Create();
+            foreach (var d in _store.dashboards) PlotSanitizer.Sanitize(d);   // drop keys stale vs the current registry
+            _activeDash = Mathf.Clamp(_store.active, 0, Mathf.Max(0, _store.dashboards.Count - 1));
+            EnsureMetricSeries();
+        }
+
+        void SaveStore()
+        {
+            if (_store == null) return;
+            _store.active = _activeDash;
+            try { System.IO.File.WriteAllText(StorePath, DashboardStore.ToJson(_store)); }
+            catch (System.Exception e) { Debug.LogWarning($"[Analytics] dashboard save failed: {e.Message}"); }
+        }
+
+        // Register a ring buffer for every metric key referenced by any Line plot in any dashboard.
+        void EnsureMetricSeries()
+        {
+            if (_store == null) return;
+            foreach (var d in _store.dashboards)
+                foreach (var p in d.plots)
+                    if (p.type == PlotType.Line)
+                        foreach (var k in p.keys)
+                            if (Life.AnalyticsRegistry.HasMetric(k)) MetricSeries(k);
+        }
+
+        // Pooled render targets, grown to the max plots shown in one frame (never shrunk).
+        readonly System.Collections.Generic.List<Texture2D> _plotTex = new System.Collections.Generic.List<Texture2D>();
+        readonly System.Collections.Generic.List<Color32[]> _plotPx  = new System.Collections.Generic.List<Color32[]>();
+        void EnsurePlotTargets(int n)
+        {
+            while (_plotTex.Count < n) { _plotTex.Add(Graph.NewTex()); _plotPx.Add(new Color32[Graph.GW * Graph.GH]); }
+        }
+
+        static string PlotTitle(Plot p) => string.IsNullOrEmpty(p.title) ? string.Join(" · ", p.keys) : p.title;
+
+        static Color PlotPalette(int i)
+        {
+            switch (i % 6)
+            {
+                case 0:  return new Color(0.55f, 0.85f, 1f);
+                case 1:  return new Color(0.55f, 1f, 0.65f);
+                case 2:  return new Color(1f, 0.65f, 0.35f);
+                case 3:  return new Color(0.9f, 0.6f, 0.95f);
+                case 4:  return new Color(0.95f, 0.9f, 0.5f);
+                default: return new Color(0.8f, 0.85f, 0.92f);
+            }
+        }
+
+        // DASHBOARD tab: a dashboard switcher row + a grid of the active dashboard's plots (Line only this task;
+        // Histogram/Scatter land in the next task). Textures render every frame here (correctness-first; a later
+        // pass can gate the render to epoch edges like RenderActiveTab does).
+        void DrawDashboard(float x, float y, float w)
+        {
+            if (_store == null || _store.dashboards.Count == 0) { GUI.Label(new Rect(x, y, w, 40f), "no dashboards", body); return; }
+            _activeDash = Mathf.Clamp(_activeDash, 0, _store.dashboards.Count - 1);
+
+            // Switcher row: one button per saved dashboard.
+            float bx = x, rh = RowHeight;
+            for (int i = 0; i < _store.dashboards.Count; i++)
+            {
+                string nm = _store.dashboards[i].name;
+                var gc = new GUIContent(i == _activeDash ? "<b><color=#9fe0ff>" + nm + "</color></b>" : "<color=#9aa6b2>" + nm + "</color>");
+                float bw = body.CalcSize(gc).x + 24f;
+                if (GUI.Button(new Rect(bx, y, bw, rh), gc, tabBtn)) { _activeDash = i; EnsureMetricSeries(); }
+                bx += bw;
+            }
+            float gy = y + rh + SectionGap;
+
+            var dash = _store.dashboards[_activeDash];
+            var plots = dash.plots;
+            if (plots.Count == 0) { GUI.Label(new Rect(x, gy, w, 40f), "empty dashboard — the plot editor lands in the next step", small); return; }
+
+            int cols = Mathf.Max(1, dash.columns);
+            int rows = (plots.Count + cols - 1) / cols;
+            EnsurePlotTargets(plots.Count);
+            float savedGridTop = gridTop; gridTop = gy;   // size grid rows from gy downward (shared convention)
+            for (int idx = 0; idx < plots.Count; idx++)
+            {
+                Rect cell = GraphRect(x, gy, w, idx % cols, cols, idx / cols, rows);
+                DrawPlotOnGrid(idx, cell, plots[idx]);
+            }
+            gridTop = savedGridTop;
+        }
+
+        void DrawPlotOnGrid(int slot, Rect cell, Plot p)
+        {
+            switch (p.type)
+            {
+                case PlotType.Line: DrawPlotLine(slot, cell, p); break;
+                default: GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), PlotTitle(p) + "  (not yet drawn)", small); break;
+            }
+        }
+
+        void DrawPlotLine(int slot, Rect cell, Plot p)
+        {
+            var lines = new System.Collections.Generic.List<(Graph.Series, Color, float)>(p.keys.Count);
+            float shared = 1e-3f;
+            for (int i = 0; i < p.keys.Count; i++)
+            {
+                if (!Life.AnalyticsRegistry.HasMetric(p.keys[i])) continue;
+                var s = MetricSeries(p.keys[i]);
+                if (s.vmax > shared) shared = s.vmax;
+                lines.Add((s, PlotPalette(i), 0f));
+            }
+            for (int i = 0; i < lines.Count; i++)
+            {
+                float vmax = p.options.normalize ? lines[i].Item1.vmax : shared;
+                lines[i] = (lines[i].Item1, lines[i].Item2, Mathf.Max(vmax, 1e-3f));
+            }
+            Graph.Render(_plotTex[slot], _plotPx[slot], lines.ToArray());
+            Graph.Draw(cell, _plotTex[slot], lbl, PlotTitle(p));
         }
 
         void Start()
@@ -341,6 +465,8 @@ namespace ProceduralWorld
             sSpeciesExtinct  = new Graph.Series(4f);         // species extinctions per 8s window (auto-scale)
             txSpeciesCount = Graph.NewTex(); pxSpeciesCount = new Color32[Graph.GW * Graph.GH];
             txSpeciesChurn = Graph.NewTex(); pxSpeciesChurn = new Color32[Graph.GW * Graph.GH];
+
+            LoadStore();   // dashboards (user JSON or code defaults) + register their metric series
         }
 
         void Update()
@@ -354,6 +480,9 @@ namespace ProceduralWorld
                 tab = (tab + (shift ? -1 : 1) + n) % n;
             }
         }
+
+        // Persist user dashboards on disable (play-stop / domain reload / quit). No-op if never loaded.
+        void OnDisable() { SaveStore(); }
 
         // LateUpdate: react to the colony epoch edge (single clock, M5). Screen has no own timer.
         void LateUpdate()
@@ -979,6 +1108,7 @@ namespace ProceduralWorld
                 case 10: DrawVirus(x, y, w);      break;
                 case 11: DrawSpeciation(x, y, w); break;
                 case 12: DrawSpatial(x, y, w);    break;
+                case 13: DrawDashboard(x, y, w);  break;
             }
         }
 
