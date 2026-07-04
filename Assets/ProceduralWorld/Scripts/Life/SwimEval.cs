@@ -176,9 +176,22 @@ namespace ProceduralWorld.Life
             if (ctx.withAddedMass)
             {
                 LambK(a, b, c, out float kx, out float ky, out float kz);
-                maX = kx * RhoWater * volEllipsoid;
                 maY = ky * RhoWater * volEllipsoid;
                 maZ = kz * RhoWater * volEllipsoid;
+                if (p.type == PartType.Surface)
+                {
+                    // Restore the fin's TRUE span into the LATERAL (broadside) added mass ONLY. The reconstruction
+                    // collapses a fin's height to SurfaceThickness (mass + frontal drag stay thin, correctly), which
+                    // wrongly zeroes its lateral added mass -- the reactive/self-start thrust. span drives maX; maY,
+                    // maZ, mass and areaZ keep the thin plate. (Garrick's added-mass half for the fin.)
+                    float spanY = Mathf.Max(MinY, p.size.y);
+                    LambK(a, spanY * 0.5f, c, out float kxSpan, out _, out _);
+                    maX = kxSpan * RhoWater * (Mathf.PI / 6f) * scx * spanY * scz;
+                }
+                else
+                {
+                    maX = kx * RhoWater * volEllipsoid;   // Segment: bit-identical to the original single-LambK path
+                }
             }
 
             bool hasJoint = parentIndex >= 0;   // live: only non-root parts (parentRb != null) get an actuator
@@ -335,6 +348,57 @@ namespace ProceduralWorld.Life
         internal static float TailMassPerLength(in Segment tail)
             => tail.maX / Mathf.Max(2f * tail.c, 1e-4f);
 
+        // --- Circulatory (finite-wing foil) thrust: Garrick's OTHER half, for a caudal FIN (Surface tail) ---
+        // The reactive term above is the added-mass half (m_t). A thin, high-aspect-ratio caudal fin ALSO
+        // carries bound-circulation (Kutta-Joukowski) lift, which the elongated-body reactive term omits. This
+        // supplies that second, physically-distinct half (additive, not a double-count). Lift uses the FORWARD
+        // throughflow U as the KJ freestream (so lift -> 0 at rest); the finite-wing slope aL and induced drag
+        // CDi = CL^2/(pi*e*AR) make ASPECT RATIO the efficiency lever; the fin is FEATHERED by the tail slope s
+        // so it holds a near-optimal angle of attack across the stroke. Pure + deterministic + allocation-free.
+        internal const float FinProfileCd = 0.02f;   // thin-foil profile/skin-friction drag coefficient
+        internal const float FinSpanEff   = 0.9f;    // Oswald span efficiency (~0.9 for near-elliptical loading)
+        internal const float FinStallAoA  = 0.35f;   // ~20 deg attached-flow AoA limit (dynamic-stall bound)
+
+        /// Circulatory foil thrust [N] + its induced/profile wake loss pWake [W]. aL = finite-wing lift slope
+        /// (1/rad), AR = span/chord, S = planform area [m^2]; U = forward speed, Vt = lateral heave speed,
+        /// s = tail slope (feathering pitch = dh/dx). Energy closes EXACTLY: P_in = T*U + pWake (see companion).
+        public static float CirculatoryLiftThrust(float aL, float AR, float S, float U, float Vt, float s, out float pWake)
+        {
+            pWake = 0f;
+            float Ucl = Mathf.Max(0f, U);                        // no circulatory lift travelling backward
+            float Q2 = Ucl * Ucl + Vt * Vt;
+            if (Q2 < 1e-8f) return 0f;                           // truly still -> no throughflow -> no lift
+            float Q = Mathf.Sqrt(Q2);
+            float pitch = Mathf.Asin(Mathf.Clamp(s, -1f, 1f));   // fin geometric pitch from the backbone slope
+            float alpha = Mathf.Clamp(Mathf.Atan2(Vt, Ucl) - pitch, -FinStallAoA, FinStallAoA);   // feathered AoA
+            float CL  = aL * alpha;
+            float q   = 0.5f * RhoWater * Ucl * Ucl * S;         // KJ dynamic pressure on the FORWARD throughflow
+            float L   = q * CL;
+            float CDi = FinProfileCd + (CL * CL) / (Mathf.PI * FinSpanEff * Mathf.Max(AR, 1e-4f));
+            float D   = q * CDi;
+            float sinB = Vt / Q, cosB = Ucl / Q;
+            pWake = D * Q;                                       // shed downwash + profile loss (>= 0)
+            return L * sinB - D * cosB;                          // forward: lift tilt minus induced-drag retardation
+        }
+
+        /// Energy/test companion: the muscle input power for the same inputs. Identically P_in = T*U + pWake
+        /// (lift does zero net work; the muscle heaves against the lateral fluid reaction F_lat).
+        public static float CirculatoryInputPower(float aL, float AR, float S, float U, float Vt, float s)
+        {
+            float Ucl = Mathf.Max(0f, U);
+            float Q2 = Ucl * Ucl + Vt * Vt;
+            if (Q2 < 1e-8f) return 0f;
+            float Q = Mathf.Sqrt(Q2);
+            float pitch = Mathf.Asin(Mathf.Clamp(s, -1f, 1f));
+            float alpha = Mathf.Clamp(Mathf.Atan2(Vt, Ucl) - pitch, -FinStallAoA, FinStallAoA);
+            float CL = aL * alpha;
+            float q  = 0.5f * RhoWater * Ucl * Ucl * S;
+            float L  = q * CL, D = q * (FinProfileCd + (CL * CL) / (Mathf.PI * FinSpanEff * Mathf.Max(AR, 1e-4f)));
+            float sinB = Vt / Q, cosB = Ucl / Q;
+            float Fn = L * cosB + D * sinB;                      // lateral fluid reaction the muscle heaves against
+            return Fn * Vt;                                      // == T*U + pWake  (exact energy closure)
+        }
+
         // -----------------------------------------------------------------------------------------
         // INTEGRATOR + EPISODE + EVALUATE (Task 3)
         // -----------------------------------------------------------------------------------------
@@ -373,6 +437,8 @@ namespace ProceduralWorld.Life
             readonly float _cd;
             readonly Vector3 _fThrust, _nThrust;     // frozen heading (forward) + lateral unit, horizontal
             readonly float _mt;                      // trailing-edge transverse added mass per unit length
+            readonly bool  _finActive;               // tail is a Surface (caudal fin) -> circulatory lift channel ON
+            readonly float _finS, _finAR, _finAL;    // fin planform area [m^2], aspect ratio, finite-wing lift slope
             readonly float _Cyaw;                    // yaw FORM-DRAG TORQUE coefficient (Part A / §11.1): τ_drag = -Cyaw·ω|ω|,
                                                      // = 0.5·ρ·YawCd·Σ_j(areaX_j·rPlanar_j³) at the REST pose (per-body
                                                      // constant, physical -- NOT a free dial; r³ so Cyaw·ω² is a TORQUE,
@@ -458,6 +524,19 @@ namespace ProceduralWorld.Life
                 _fThrust = fThrust;
                 _nThrust = Vector3.Cross(Vector3.up, fThrust).normalized;   // lateral horizontal unit
                 _mt = segs.Count > 0 ? TailMassPerLength(segs[tail]) : 0f;
+                // Circulatory foil channel (Garrick's circulatory half): ON when the trailing edge is a Surface
+                // fin. Read the fin's TRUE span/chord from the retained gene (the physics build collapsed the
+                // plate). Chord uses a small anti-zero guard, NOT MinZ -- MinZ would throttle the aspect ratio
+                // into the low-efficiency regime and defeat the point. Segment tails leave the channel OFF.
+                if (segs.Count > 0 && segs[tail].gene != null && segs[tail].gene.type == PartType.Surface)
+                {
+                    float span  = Mathf.Max(segs[tail].gene.size.y, MinY);
+                    float chord = Mathf.Max(segs[tail].gene.size.z, 0.03f);
+                    _finS  = span * chord;
+                    _finAR = span / chord;
+                    _finAL = 2f * Mathf.PI * _finAR / (_finAR + 2f);
+                    _finActive = true;
+                }
                 _Cyaw = ComputeCyaw(segs, cd);                              // rest-pose yaw form-drag coeff (Part A/§11.1)
                 _maxTurnCmd = DeriveMaxTurnCmd(segs);                       // Task 7: AmpMax-safe turn-bias cap
                 _gainK = _maxTurnCmd / FullAuthorityErrRad;                 // Task 4: reconcile rad-error -> deg/level scale
@@ -638,6 +717,12 @@ namespace ProceduralWorld.Life
                 float Wt = Crossflow(Vt, U, s);
                 float pWake = WakePower(_mt, Mathf.Max(0f, U), Wt);
 
+                // Circulatory foil channel (Garrick's other half; ONLY a Surface caudal fin). The reactive term
+                // above already carries the fin's ADDED-MASS half via its restored m_t (self-start); this adds the
+                // bound-circulation LIFT (efficiency at speed). Distinct physics -> additive, not a double-count.
+                float tFin = 0f, pFin = 0f;
+                if (_finActive) tFin = CirculatoryLiftThrust(_finAL, _finAR, _finS, U, Vt, s, out pFin);
+
                 // --- AXIAL-ONLY form drag over ALL segments (dissipative) + effective mass matrix ---
                 Vector3 fDrag = Vector3.zero;
                 float wDrag = 0f;
@@ -674,7 +759,7 @@ namespace ProceduralWorld.Life
                     m22 += ax * cx.z * cx.z + ay * cy.z * cy.z + az * cz.z * cz.z;
                 }
 
-                Vector3 fStream = tReact * _fThrust + fDrag;             // NO buoyancy: net vertical zeroed
+                Vector3 fStream = (tReact + tFin) * _fThrust + fDrag;    // reactive + circulatory foil; NO buoyancy: net vertical zeroed
                 Vector3 dv = SolveSym3(m00, m01, m02, m11, m12, m22, fStream * Dt);
                 _vCom += dv;
                 _vCom.y = 0f;                                            // constrain to the horizontal swim plane
@@ -684,8 +769,8 @@ namespace ProceduralWorld.Life
                 {
                     ReactiveImpulse += Mathf.Abs(tReact) * Dt;
                     DragImpulse += Mathf.Abs(Vector3.Dot(fDrag, _fThrust)) * Dt;
-                    MechWork += (pWake + wDrag) * Dt;
-                    ForwardThrustImpulse += tReact * Dt;                 // SIGNED; forward momentum the thrust feeds the COM (= shed rearward to the wake)
+                    MechWork += (pWake + pFin + wDrag) * Dt;            // + fin induced/profile wake loss (energy closes: P_in = T*U + pWake)
+                    ForwardThrustImpulse += (tReact + tFin) * Dt;        // SIGNED; forward momentum both channels feed the COM (= shed rearward to the wake)
                 }
             }
 

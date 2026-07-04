@@ -127,6 +127,21 @@ namespace ProceduralWorld.Life.Tests
                 (new Vector3(0.16f, 0.15f, 0.55f), 0.60f),
                 (new Vector3(0.08f, 0.10f, 0.32f), 0.46f),
                 (new Vector3(0.10f, 0.58f, 0.24f), 0.26f))),
+
+            // ThunFoil -- SAME fusiform body as ThunProper, but the caudal is a SURFACE FIN (thin-x, tall-span-y,
+            // short-chord-z) instead of a tall Segment: exercises the fin-lift channel. The reactive added-mass
+            // channel restores the fin's true span (self-start from rest); the circulatory foil term (AR = y/z)
+            // drives cruise + the efficiency signature. reactiveRatio drops toward 0 (thrust is circulatory).
+            new Plan("ThunFoil", () => {
+                var g = new BodyGenome();
+                g.root = Seg(new Vector3(0.34f, 0.30f, 0.85f), 4f, Vector3.zero);
+                var c1 = Seg(new Vector3(0.16f, 0.15f, 0.55f), 4f, new Vector3(0f, 0f, 0.60f)); g.root.children.Add(c1);
+                var c2 = Seg(new Vector3(0.08f, 0.10f, 0.32f), 4f, new Vector3(0f, 0f, 0.46f)); c1.children.Add(c2);
+                var fin = new PartGene { type = PartType.Surface, size = new Vector3(0.03f, 0.58f, 0.10f),
+                                         density = 4f, attach = new Vector3(0f, 0f, 0.26f), orient = Vector3.zero, mirror = false };
+                c2.children.Add(fin);
+                return g;
+            }),
         };
 
         // ---------- gait grid ----------
