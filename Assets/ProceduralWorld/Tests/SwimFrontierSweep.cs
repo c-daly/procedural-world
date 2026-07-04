@@ -99,12 +99,34 @@ namespace ProceduralWorld.Life.Tests
                 (new Vector3(0.60f, 0.44f, 0.50f), 0.50f),
                 (new Vector3(0.45f, 0.34f, 0.42f), 0.42f))),
 
-            // ThunniformStub -- 3 segments: heavy bluff head, thin peduncle, WIDE thin caudal segment
-            // (large lateral added mass at the tail -> strong sculling thrust). Mass concentrated forward.
+            // ThunniformStub -- MISNAMED CONTROL (kept for the A/B). 3 segments: heavy BLUFF head
+            // (0.80x0.55 frontal ~= 0.44 m^2, ~14x the SlenderEel's), thin peduncle, and a caudal that is
+            // wide on the STROKE axis (x=0.60) but thin on the SPAN axis (y=0.13). Slowest plan in the sweep;
+            // the two variants below decompose WHY (head drag vs tail-axis) -- see notes on each.
             new Plan("ThunniformStub", () => Chain(
                 (new Vector3(0.80f, 0.55f, 0.85f), 0f),
                 (new Vector3(0.22f, 0.18f, 0.40f), 0.60f),
                 (new Vector3(0.60f, 0.13f, 0.42f), 0.40f))),
+
+            // ThunSlimHead -- ISOLATES HEAD DRAG: the Stub's peduncle + caudal UNCHANGED, but a streamlined
+            // fusiform head (frontal 0.34x0.30 ~= 0.10 m^2, ~1/4 the Stub's). If this is much faster than the
+            // Stub, the bluff head was the dominant limiter (form drag), not the tail.
+            new Plan("ThunSlimHead", () => Chain(
+                (new Vector3(0.34f, 0.30f, 0.85f), 0f),
+                (new Vector3(0.22f, 0.18f, 0.40f), 0.60f),
+                (new Vector3(0.60f, 0.13f, 0.42f), 0.40f))),
+
+            // ThunProper -- ISOLATES TAIL AXIS (on top of the slim head): fusiform body tapering to a thin
+            // peduncle, then a LUNATE caudal that is thin on the stroke axis (x=0.10) but TALL on the span axis
+            // (y=0.58) with a short chord (z=0.24) -> high Lamb kx * span -> real lateral added mass at the tail.
+            // This is what "thunniform" should geometrically be. Faster still than ThunSlimHead confirms the
+            // Stub also had the tail on the wrong axis. (Still undulatory: the sweep applies uniform jAmp, so
+            // this does NOT yet exercise stiff-body/rear-only oscillation or lift-based foil thrust -- see A(b).)
+            new Plan("ThunProper", () => Chain(
+                (new Vector3(0.34f, 0.30f, 0.85f), 0f),
+                (new Vector3(0.16f, 0.15f, 0.55f), 0.60f),
+                (new Vector3(0.08f, 0.10f, 0.32f), 0.46f),
+                (new Vector3(0.10f, 0.58f, 0.24f), 0.26f))),
         };
 
         // ---------- gait grid ----------
