@@ -240,6 +240,31 @@ namespace ProceduralWorld
         readonly System.Collections.Generic.Dictionary<int, CachedText> graphHoverBubbles = new();
         Vector2 _mouse;   // captured once per OnGUI call; passed to DrawGraphHover via field (avoids threading mouse through every Draw* call)
 
+        // --- Plot builder: per-metric ring buffers, created lazily for each metric key a Line plot references ---
+        readonly System.Collections.Generic.Dictionary<string, Graph.Series> _metricSeries =
+            new System.Collections.Generic.Dictionary<string, Graph.Series>();
+        Graph.Series MetricSeries(string key)
+        {
+            if (!_metricSeries.TryGetValue(key, out var s)) { s = new Graph.Series(1f); _metricSeries[key] = s; }
+            return s;
+        }
+
+        // Bundle the epoch's already-computed data for the metric lambdas (no new sim pass; all O(1) reads).
+        Life.ColonySample BuildSample()
+        {
+            var s = new Life.ColonySample();
+            if (colony == null) return s;
+            s.snap         = colony.Snap;
+            s.trophy       = colony.Trophy;
+            s.planktonAvg  = colony.PlanktonDensity;
+            s.snowAvg      = colony.SnowDensity;
+            s.ventBiomass  = colony.VentBiomass;
+            s.avgLifespan  = colony.AvgLifespan;
+            s.speciesCount = colony.CensusCached != null ? colony.CensusCached.Count : 0;
+            s.epochSeconds = 0.5f;   // AnalyticsEpoch cadence (matches the 0.5s colony scan clock)
+            return s;
+        }
+
         void Start()
         {
             colony = FindFirstObjectByType<Life.OceanColony>();
@@ -442,6 +467,19 @@ namespace ProceduralWorld
             sPop.Push(snap.pop); sDrift.Push(snap.drifters); sRift.Push(snap.rifters); sSnow.Push(snap.detritivores);
             sBirthRate.Push(snap.bornDelta); sDeathRate.Push(snap.diedDelta);
             sStarve.Push(snap.starvedDelta); sPred.Push(snap.predDiedDelta); sPress.Push(snap.crushDiedDelta); sSenesce.Push(snap.ageDiedDelta); sLysis.Push(snap.lysisDiedDelta);
+
+            // Plot-builder: push every metric referenced by a Line plot. Runs every epoch, even before the guild
+            // scan lands (guild-dependent metrics read a zeroed MorphAgg via ColonySample.G0 until then). No-op
+            // until a dashboard registers metric keys (EnsureMetricSeries, Task 8).
+            if (_metricSeries.Count > 0)
+            {
+                var sample = BuildSample();
+                foreach (var kv in _metricSeries)
+                {
+                    var m = Life.AnalyticsRegistry.MetricByKey(kv.Key);
+                    if (m != null) kv.Value.Push(m.sample(sample));
+                }
+            }
 
             // Guard: guild array is null until the first ScanPopulation (~0.5s after startup/domain-reload).
             // Pop counts above are safe (int defaults). Skip guild-dependent pushes until the scan lands.
