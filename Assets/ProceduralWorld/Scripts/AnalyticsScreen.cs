@@ -15,7 +15,10 @@ namespace ProceduralWorld
         bool show;
         public bool Showing => show;   // read by the Minimap so it hides itself while the analytics view is open
         int tab;
-        static readonly string[] tabNames = { "POPULATION", "MORPHOLOGY", "TRAITS", "PLANTS", "RADIATION", "OUTLIERS", "ECONOMY", "LOG", "MOBILITY", "TUNE", "VIRUS", "SPECIATION", "SPATIAL", "DASHBOARD" };
+        // Builder-first (2026-07-04): DASHBOARD is the default landing view. The former founding-tribe / trait
+        // time-series tabs are retired (the plot builder reproduces them as custom plots); the views the builder
+        // CANNOT reproduce are kept -- SPATIAL (per-cell heatmaps), SPECIATION (lineage churn), VIRUS -- plus LOG + TUNE.
+        static readonly string[] tabNames = { "DASHBOARD", "SPATIAL", "SPECIATION", "VIRUS", "LOG", "TUNE" };
 
         Life.OceanColony colony; Atmosphere atmo; FirstPersonController fpc; bool cursorWasLocked;
         int lastEpoch = -1;
@@ -954,17 +957,10 @@ namespace ProceduralWorld
         {
             switch (tab)
             {
-                case 0: RenderPopulationTextures();  break;   // audit #12: only these textures rebuilt this epoch
-                case 1: RenderMorphologyTextures();  break;
-                case 2: RenderTraitsTextures();      break;
-                case 3: RenderPlantsTextures(); break;
-                // 4 RADIATION: no graph textures; census rows drawn from cached colony data
-                // 5 OUTLIERS: coming soon
-                case 6: RenderEconomyTextures();     break;
-                // 7 LOG: no graph textures (virtualized row draw reads pre-formatted disp strings)
-                case 8: RenderMobilityTextures();    break;
-                case 10: RenderVirusTextures();      break;
-                case 11: RenderSpeciationTextures(); break;
+                case 2: RenderSpeciationTextures(); break;
+                case 3: RenderVirusTextures();      break;
+                // 0 DASHBOARD renders its plot textures inline; 1 SPATIAL rebuilds heatmaps in DrawSpatial;
+                // 4 LOG / 5 TUNE have no graph textures.
             }
         }
 
@@ -1367,20 +1363,12 @@ namespace ProceduralWorld
             _mouse = mouse;   // also stored as field so DrawGraphHover (called from DrawPopulation etc.) can read it
             switch (tab)
             {
-                case 0: DrawPopulation(x, y, w); break;
-                case 1: DrawMorphology(x, y, w); break;
-                case 2: DrawTraits(x, y, w); break;
-                case 3: DrawPlants(x, y, w); break;
-                case 4: DrawRadiation(x, y, w, mouse); break;
-                case 5: DrawOutliers(x, y, w); break;
-                case 6: DrawEconomy(x, y, w); break;
-                case 7: DrawLog(x, y, w); break;
-                case 8: DrawMobility(x, y, w); break;
-                case 9: DrawTune(x, y, w);    break;
-                case 10: DrawVirus(x, y, w);      break;
-                case 11: DrawSpeciation(x, y, w); break;
-                case 12: DrawSpatial(x, y, w);    break;
-                case 13: DrawDashboard(x, y, w);  break;
+                case 0: DrawDashboard(x, y, w);  break;
+                case 1: DrawSpatial(x, y, w);    break;
+                case 2: DrawSpeciation(x, y, w); break;
+                case 3: DrawVirus(x, y, w);      break;
+                case 4: DrawLog(x, y, w);        break;
+                case 5: DrawTune(x, y, w);       break;
             }
 
             if (_editorOpen) DrawPlotEditor();
