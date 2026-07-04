@@ -331,6 +331,9 @@ namespace ProceduralWorld
         {
             if (_store == null || _store.dashboards.Count == 0) { GUI.Label(new Rect(x, y, w, 40f), "no dashboards", body); return; }
             _activeDash = Mathf.Clamp(_activeDash, 0, _store.dashboards.Count - 1);
+            // While the modal editor is open it owns the screen (drawn later in OnGUI); skip the grid entirely so
+            // no toolbar/switcher/per-plot button behind the modal can receive a click-through.
+            if (_editorOpen) return;
 
             // Toolbar: one button per saved dashboard, then + plot / + dash / save.
             float bx = x, rh = RowHeight;
@@ -547,8 +550,9 @@ namespace ProceduralWorld
         void DrawPlotEditor()
         {
             var prev = GUI.color;
-            // Full-screen click-eater + dim so the grid behind is inert while the modal is open.
-            if (GUI.Button(new Rect(0, 0, Screen.width, Screen.height), GUIContent.none, GUIStyle.none)) { }
+            // Dim the whole screen. The grid is NOT drawn while the editor is open (DrawDashboard early-outs on
+            // _editorOpen), so there are no controls behind the modal to steal clicks -- the panel's own buttons
+            // are the only controls on screen and receive events normally.
             GUI.color = new Color(0f, 0f, 0f, 0.6f);
             GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
 
