@@ -369,24 +369,50 @@ namespace ProceduralWorld
             }
         }
 
+        // Reused buffers for line-plot assembly (avoids per-plot List/array alloc each frame).
+        readonly System.Collections.Generic.List<(Graph.Series s, Color c, string name)> _lineSeries =
+            new System.Collections.Generic.List<(Graph.Series, Color, string)>(8);
+        readonly System.Text.StringBuilder _plotHdr = new System.Text.StringBuilder(128);
+
         void DrawPlotLine(int slot, Rect cell, Plot p)
         {
-            var lines = new System.Collections.Generic.List<(Graph.Series, Color, float)>(p.keys.Count);
+            _lineSeries.Clear();
             float shared = 1e-3f;
             for (int i = 0; i < p.keys.Count; i++)
             {
-                if (!Life.AnalyticsRegistry.HasMetric(p.keys[i])) continue;
+                var m = Life.AnalyticsRegistry.MetricByKey(p.keys[i]);
+                if (m == null) continue;
                 var s = MetricSeries(p.keys[i]);
                 if (s.vmax > shared) shared = s.vmax;
-                lines.Add((s, PlotPalette(i), 0f));
+                _lineSeries.Add((s, PlotPalette(_lineSeries.Count), m.def.label));
             }
-            for (int i = 0; i < lines.Count; i++)
+            if (_lineSeries.Count == 0)
+            { GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), PlotTitle(p) + "  (no data)", small); return; }
+
+            // Render the texture (per-series vmax when normalized, else a shared scale so magnitudes compare).
+            var rlines = new (Graph.Series, Color, float)[_lineSeries.Count];
+            for (int i = 0; i < _lineSeries.Count; i++)
             {
-                float vmax = p.options.normalize ? lines[i].Item1.vmax : shared;
-                lines[i] = (lines[i].Item1, lines[i].Item2, Mathf.Max(vmax, 1e-3f));
+                float vmax = p.options.normalize ? _lineSeries[i].s.vmax : shared;
+                rlines[i] = (_lineSeries[i].s, _lineSeries[i].c, Mathf.Max(vmax, 1e-3f));
             }
-            Graph.Render(_plotTex[slot], _plotPx[slot], lines.ToArray());
-            Graph.Draw(cell, _plotTex[slot], lbl, PlotTitle(p));
+            Graph.Render(_plotTex[slot], _plotPx[slot], rlines);
+
+            // Title carries a color-coded legend (matches the line colors) -> always-visible labeling.
+            _plotHdr.Clear();
+            if (!string.IsNullOrEmpty(p.title)) { _plotHdr.Append(p.title); if (_lineSeries.Count > 0) _plotHdr.Append("  "); }
+            for (int i = 0; i < _lineSeries.Count; i++)
+            {
+                if (i > 0) _plotHdr.Append(" · ");
+                _plotHdr.Append("<color=#").Append(ColorUtility.ToHtmlStringRGB(_lineSeries[i].c)).Append('>')
+                        .Append(_lineSeries[i].name).Append("</color>");
+            }
+
+            // Hover crosshair + value-at-cursor bubble (per-series names). graphId 1000+slot avoids clashing
+            // with the fixed tab graphIds (<100).
+            var hlines = new (Graph.Series, string)[_lineSeries.Count];
+            for (int i = 0; i < _lineSeries.Count; i++) hlines[i] = (_lineSeries[i].s, _lineSeries[i].name);
+            DrawGraphHover(cell, _plotTex[slot], _plotHdr.ToString(), 1000 + slot, hlines);
         }
 
         void Start()
