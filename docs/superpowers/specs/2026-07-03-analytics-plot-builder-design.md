@@ -79,6 +79,10 @@ delegate/`EntView`); their metadata keys are re-exposed publicly for tests.
 
 ### Plot and Dashboard model
 
+*(Implementation note: the enum ships as `PlotFilter` and the dashboard class as
+`PlotDashboard` — renamed to avoid clashes with `UnityEngine.FilterMode` and the
+existing HUD `Dashboard` MonoBehaviour respectively.)*
+
 ```
 enum PlotType   { Line, Histogram, Scatter }
 enum FilterMode { All, Species, Vent }
