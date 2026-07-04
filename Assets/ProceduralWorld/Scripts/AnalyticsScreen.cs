@@ -332,7 +332,7 @@ namespace ProceduralWorld
             if (_store == null || _store.dashboards.Count == 0) { GUI.Label(new Rect(x, y, w, 40f), "no dashboards", body); return; }
             _activeDash = Mathf.Clamp(_activeDash, 0, _store.dashboards.Count - 1);
 
-            // Switcher row: one button per saved dashboard.
+            // Toolbar: one button per saved dashboard, then + plot / + dash / save.
             float bx = x, rh = RowHeight;
             for (int i = 0; i < _store.dashboards.Count; i++)
             {
@@ -342,30 +342,48 @@ namespace ProceduralWorld
                 if (GUI.Button(new Rect(bx, y, bw, rh), gc, tabBtn)) { _activeDash = i; EnsureMetricSeries(); }
                 bx += bw;
             }
+            bx += 16f;
+            if (GUI.Button(new Rect(bx, y, 96f, rh), "<color=#8cffa6>+ plot</color>", tabBtn)) OpenPlotEditor(-1); bx += 100f;
+            if (GUI.Button(new Rect(bx, y, 96f, rh), "+ dash", tabBtn)) AddDashboard(); bx += 100f;
+            if (GUI.Button(new Rect(bx, y, 70f, rh), "save", tabBtn)) SaveStore();
             float gy = y + rh + SectionGap;
 
             var dash = _store.dashboards[_activeDash];
             var plots = dash.plots;
-            if (plots.Count == 0) { GUI.Label(new Rect(x, gy, w, 40f), "empty dashboard — the plot editor lands in the next step", small); return; }
+            if (plots.Count == 0) { GUI.Label(new Rect(x, gy, w, 40f), "empty dashboard — click <color=#8cffa6>+ plot</color> to add one", small); return; }
 
             int cols = Mathf.Max(1, dash.columns);
             int rows = (plots.Count + cols - 1) / cols;
             EnsurePlotTargets(plots.Count);
             float savedGridTop = gridTop; gridTop = gy;   // size grid rows from gy downward (shared convention)
+            int pendingRemove = -1;
             for (int idx = 0; idx < plots.Count; idx++)
             {
                 Rect cell = GraphRect(x, gy, w, idx % cols, cols, idx / cols, rows);
                 DrawPlotOnGrid(idx, cell, plots[idx]);
+                // Per-plot controls (top-right of the cell).
+                float cbw = 48f, cbh = lbl.fontSize + 6f;
+                if (GUI.Button(new Rect(cell.xMax - cbw * 2f - 4f, cell.y, cbw, cbh), "edit", tabBtn)) OpenPlotEditor(idx);
+                if (GUI.Button(new Rect(cell.xMax - cbw, cell.y, cbw, cbh), "<color=#ff8080>x</color>", tabBtn)) pendingRemove = idx;
             }
             gridTop = savedGridTop;
+            if (pendingRemove >= 0 && pendingRemove < plots.Count) { plots.RemoveAt(pendingRemove); SaveStore(); }
+        }
+
+        void AddDashboard()
+        {
+            _store.dashboards.Add(new PlotDashboard { name = "Dashboard " + (_store.dashboards.Count + 1), columns = 2 });
+            _activeDash = _store.dashboards.Count - 1;
+            SaveStore();
         }
 
         void DrawPlotOnGrid(int slot, Rect cell, Plot p)
         {
             switch (p.type)
             {
-                case PlotType.Line: DrawPlotLine(slot, cell, p); break;
-                default: GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), PlotTitle(p) + "  (not yet drawn)", small); break;
+                case PlotType.Line:      DrawPlotLine(slot, cell, p);    break;
+                case PlotType.Histogram: DrawPlotHist(slot, cell, p);    break;
+                case PlotType.Scatter:   DrawPlotScatter(slot, cell, p); break;
             }
         }
 
@@ -413,6 +431,230 @@ namespace ProceduralWorld
             var hlines = new (Graph.Series, string)[_lineSeries.Count];
             for (int i = 0; i < _lineSeries.Count; i++) hlines[i] = (_lineSeries[i].s, _lineSeries[i].name);
             DrawGraphHover(cell, _plotTex[slot], _plotHdr.ToString(), 1000 + slot, hlines);
+        }
+
+        // Reusable per-creature value buffers for histogram (x) and scatter (x,y). Filled on demand each frame
+        // from the live IColonyView (one pass); shared across plots since only one draws per plot per frame.
+        readonly System.Collections.Generic.List<float> _dimX = new System.Collections.Generic.List<float>(1024);
+        readonly System.Collections.Generic.List<float> _dimY = new System.Collections.Generic.List<float>(1024);
+
+        void DrawPlotHist(int slot, Rect cell, Plot p)
+        {
+            if (p.keys.Count < 1) { GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), "histogram — pick a dimension (edit)", small); return; }
+            var view = colony as Life.IColonyView;
+            Life.DimensionCollector.Collect(view, p.keys[0], p.filterMode, p.filterArg, _dimX);
+            Life.PlotRenderers.DrawHistogram(_plotTex[slot], _plotPx[slot], _dimX, p.options.bins);
+            _plotHdr.Clear();
+            _plotHdr.Append(string.IsNullOrEmpty(p.title) ? DimLabel(p.keys[0]) : p.title);
+            _plotHdr.Append("  <color=#67727f>").Append(FilterLabel(p)).Append(" · n=").Append(_dimX.Count).Append("</color>");
+            Graph.Draw(cell, _plotTex[slot], lbl, _plotHdr.ToString());
+        }
+
+        void DrawPlotScatter(int slot, Rect cell, Plot p)
+        {
+            if (p.keys.Count < 2) { GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), "scatter — pick X and Y (edit)", small); return; }
+            var view = colony as Life.IColonyView;
+            Life.DimensionCollector.Collect2(view, p.keys[0], p.keys[1], p.filterMode, p.filterArg, _dimX, _dimY);
+            Life.PlotRenderers.DrawScatter(_plotTex[slot], _plotPx[slot], _dimX, _dimY);
+            _plotHdr.Clear();
+            _plotHdr.Append(string.IsNullOrEmpty(p.title) ? (DimLabel(p.keys[1]) + " vs " + DimLabel(p.keys[0])) : p.title);
+            _plotHdr.Append("  <color=#67727f>").Append(FilterLabel(p)).Append(" · n=").Append(_dimX.Count).Append("</color>");
+            Graph.Draw(cell, _plotTex[slot], lbl, _plotHdr.ToString());
+        }
+
+        static string DimLabel(string key)
+        {
+            foreach (var d in Life.AnalyticsRegistry.DimensionDefs) if (d.key == key) return d.label;
+            return key;
+        }
+
+        string FilterLabel(Plot p)
+        {
+            switch (p.filterMode)
+            {
+                case PlotFilter.Vent:    return p.filterArg != 0 ? "vent only" : "non-vent";
+                case PlotFilter.Species: return SpeciesName(p.filterArg);
+                default:                 return "all";
+            }
+        }
+
+        string SpeciesName(int plan)
+        {
+            var cen = colony != null ? colony.CensusCached : null;
+            if (cen != null) foreach (var s in cen) if (s.plan == plan) return s.genus + " " + s.species;
+            return "clade " + plan;
+        }
+
+        // --- Plot editor (modal overlay) ---
+        bool _editorOpen;
+        int  _editIndex = -1;      // -1 = new plot; else index into the active dashboard's plots
+        Plot _editDraft;
+        Vector2 _editSeriesScroll, _editFilterScroll;
+
+        System.Collections.Generic.List<Plot> CurrentPlots() =>
+            (_store != null && _store.dashboards.Count > 0)
+                ? _store.dashboards[Mathf.Clamp(_activeDash, 0, _store.dashboards.Count - 1)].plots : null;
+
+        void OpenPlotEditor(int index)
+        {
+            var plots = CurrentPlots();
+            _editIndex = index;
+            _editorOpen = true;
+            _editSeriesScroll = Vector2.zero; _editFilterScroll = Vector2.zero;
+            if (plots != null && index >= 0 && index < plots.Count)
+            {
+                var s = plots[index];
+                _editDraft = new Plot {
+                    type = s.type,
+                    keys = new System.Collections.Generic.List<string>(s.keys),
+                    filterMode = s.filterMode, filterArg = s.filterArg,
+                    options = new PlotOptions { normalize = s.options.normalize, bins = s.options.bins, logScale = s.options.logScale, dualAxis = s.options.dualAxis },
+                    title = s.title
+                };
+            }
+            else _editDraft = new Plot { type = PlotType.Line };
+        }
+
+        void SetDraftType(PlotType t)
+        {
+            if (_editDraft.type == t) return;
+            _editDraft.type = t;
+            _editDraft.keys.Clear();   // metric keys and dimension keys are disjoint namespaces
+        }
+
+        void ToggleDraftKey(string key)
+        {
+            var keys = _editDraft.keys;
+            if (keys.Contains(key)) { keys.Remove(key); return; }
+            int max = _editDraft.type == PlotType.Line ? 8 : (_editDraft.type == PlotType.Scatter ? 2 : 1);
+            if (keys.Count >= max) { if (max == 1) keys.Clear(); else return; }
+            keys.Add(key);
+        }
+
+        void CommitDraft()
+        {
+            var plots = CurrentPlots();
+            if (plots != null)
+            {
+                if (_editIndex >= 0 && _editIndex < plots.Count) plots[_editIndex] = _editDraft;
+                else plots.Add(_editDraft);
+                EnsureMetricSeries();
+                SaveStore();
+            }
+            _editorOpen = false;
+        }
+
+        void DrawPlotEditor()
+        {
+            var prev = GUI.color;
+            // Full-screen click-eater + dim so the grid behind is inert while the modal is open.
+            if (GUI.Button(new Rect(0, 0, Screen.width, Screen.height), GUIContent.none, GUIStyle.none)) { }
+            GUI.color = new Color(0f, 0f, 0f, 0.6f);
+            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
+
+            float ew = Mathf.Min(820f, Screen.width - 80f);
+            float eh = Mathf.Min(Screen.height - 80f, 680f);
+            var area = new Rect((Screen.width - ew) / 2f, (Screen.height - eh) / 2f, ew, eh);
+            GUI.color = new Color(0.07f, 0.10f, 0.14f, 0.99f);
+            GUI.DrawTexture(area, Texture2D.whiteTexture);
+            GUI.color = prev;
+
+            GUILayout.BeginArea(new Rect(area.x + 18f, area.y + 16f, area.width - 36f, area.height - 32f));
+            GUILayout.Label(_editIndex >= 0 ? "<b>Edit plot</b>" : "<b>New plot</b>", head);
+
+            // Type
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Type", lbl, GUILayout.Width(70f));
+            if (GUILayout.Button(_editDraft.type == PlotType.Line ? "[Line]" : "Line", tabBtn)) SetDraftType(PlotType.Line);
+            if (GUILayout.Button(_editDraft.type == PlotType.Histogram ? "[Histogram]" : "Histogram", tabBtn)) SetDraftType(PlotType.Histogram);
+            if (GUILayout.Button(_editDraft.type == PlotType.Scatter ? "[Scatter]" : "Scatter", tabBtn)) SetDraftType(PlotType.Scatter);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // Series / dimension menu (categorized)
+            GUILayout.Label(_editDraft.type == PlotType.Line ? "Series (metrics — pick one or more)"
+                          : _editDraft.type == PlotType.Scatter ? "Dimensions (pick X then Y)" : "Dimension (pick one)", small);
+            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.Height(eh * 0.42f));
+            var defs = _editDraft.type == PlotType.Line ? Life.AnalyticsRegistry.MetricDefs : Life.AnalyticsRegistry.DimensionDefs;
+            Life.SeriesCategory lastCat = (Life.SeriesCategory)(-1); bool firstCat = true;
+            foreach (var d in defs)
+            {
+                if (firstCat || d.category != lastCat) { GUILayout.Label("<color=#67727f>" + d.category + "</color>", small); lastCat = d.category; firstCat = false; }
+                bool sel = _editDraft.keys.Contains(d.key);
+                string mark = "     ";
+                if (sel) mark = _editDraft.type == PlotType.Scatter ? (_editDraft.keys.IndexOf(d.key) == 0 ? "[X]  " : "[Y]  ") : "[+]  ";
+                string col = sel ? "#9fe0ff" : "#c8ccd2";
+                if (GUILayout.Button("<color=" + col + ">" + mark + d.label + "</color>   <color=#5a6470>" + d.key + "</color>", tabBtn))
+                    ToggleDraftKey(d.key);
+            }
+            GUILayout.EndScrollView();
+
+            // Filter (hist/scatter only)
+            if (_editDraft.type != PlotType.Line)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Filter", lbl, GUILayout.Width(70f));
+                if (GUILayout.Button(_editDraft.filterMode == PlotFilter.All ? "[all]" : "all", tabBtn)) _editDraft.filterMode = PlotFilter.All;
+                if (GUILayout.Button(_editDraft.filterMode == PlotFilter.Vent ? "[vent]" : "vent", tabBtn)) _editDraft.filterMode = PlotFilter.Vent;
+                if (GUILayout.Button(_editDraft.filterMode == PlotFilter.Species ? "[species]" : "species", tabBtn)) _editDraft.filterMode = PlotFilter.Species;
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+
+                if (_editDraft.filterMode == PlotFilter.Vent)
+                {
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button(_editDraft.filterArg != 0 ? "[vent only]" : "vent only", tabBtn)) _editDraft.filterArg = 1;
+                    if (GUILayout.Button(_editDraft.filterArg == 0 ? "[non-vent]" : "non-vent", tabBtn)) _editDraft.filterArg = 0;
+                    GUILayout.FlexibleSpace();
+                    GUILayout.EndHorizontal();
+                }
+                else if (_editDraft.filterMode == PlotFilter.Species)
+                {
+                    _editFilterScroll = GUILayout.BeginScrollView(_editFilterScroll, GUILayout.Height(eh * 0.16f));
+                    var cen = colony != null ? colony.CensusCached : null;
+                    if (cen == null || cen.Count == 0) GUILayout.Label("<color=#67727f>no live species yet</color>", small);
+                    else foreach (var sp in cen)
+                    {
+                        bool selp = _editDraft.filterArg == sp.plan;
+                        if (GUILayout.Button((selp ? "[*] " : "     ") + sp.genus + " " + sp.species + "  <color=#5a6470>x" + sp.count + "</color>", tabBtn))
+                            _editDraft.filterArg = sp.plan;
+                    }
+                    GUILayout.EndScrollView();
+                }
+            }
+
+            // Options
+            GUILayout.BeginHorizontal();
+            if (_editDraft.type == PlotType.Line)
+                _editDraft.options.normalize = GUILayout.Toggle(_editDraft.options.normalize, " normalize each series", body);
+            if (_editDraft.type == PlotType.Histogram)
+            {
+                GUILayout.Label("bins " + _editDraft.options.bins, lbl, GUILayout.Width(90f));
+                _editDraft.options.bins = Mathf.RoundToInt(GUILayout.HorizontalSlider(_editDraft.options.bins, 4f, 64f, GUILayout.Width(220f)));
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // Title
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Title", lbl, GUILayout.Width(70f));
+            _editDraft.title = GUILayout.TextField(_editDraft.title ?? "", GUILayout.Width(360f));
+            GUILayout.Label("<color=#67727f>(optional; blank = auto)</color>", small);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(10f);
+            GUILayout.BeginHorizontal();
+            int need = _editDraft.type == PlotType.Scatter ? 2 : 1;
+            bool canSave = _editDraft.keys.Count >= need;
+            GUI.enabled = canSave;
+            if (GUILayout.Button(_editIndex >= 0 ? "Save changes" : "Add plot", GUILayout.Width(150f))) CommitDraft();
+            GUI.enabled = true;
+            if (GUILayout.Button("Cancel", GUILayout.Width(110f))) _editorOpen = false;
+            if (!canSave) GUILayout.Label("<color=#c98a5a>  pick " + need + " " + (need == 1 ? "series" : "dimensions") + "</color>", small);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.EndArea();
         }
 
         void Start()
@@ -1136,6 +1378,8 @@ namespace ProceduralWorld
                 case 12: DrawSpatial(x, y, w);    break;
                 case 13: DrawDashboard(x, y, w);  break;
             }
+
+            if (_editorOpen) DrawPlotEditor();
         }
 
         // EnsureStyles: raise the base font and line spacing so nothing is cramped (LEGIBILITY OVERHAUL).
