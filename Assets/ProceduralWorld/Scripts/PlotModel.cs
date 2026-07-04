@@ -32,6 +32,7 @@ namespace ProceduralWorld
         public PlotOptions options = new PlotOptions();
         public string title = "";
         public int heightUnits = 2;   // grid height in half-row units: 1 = half, 2 = full, 4 = tall. 0 (old JSON) = full.
+        public bool fullWidth;        // true = span all columns (a full-width row) instead of one column
     }
 
     [Serializable]

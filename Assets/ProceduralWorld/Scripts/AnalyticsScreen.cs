@@ -388,10 +388,21 @@ namespace ProceduralWorld
             {
                 var p = plots[idx];
                 int units = p.heightUnits <= 0 ? 2 : Mathf.Clamp(p.heightUnits, 1, 4);
-                int c = 0; for (int k = 1; k < cols; k++) if (colY[k] < colY[c]) c = k;   // shortest column
                 float cellH = units * unitH + (units - 1) * RowGap;
-                var cell = new Rect(x + c * (colW + ColGap), colY[c], colW, cellH);
-                colY[c] += cellH + RowGap;
+                Rect cell;
+                if (p.fullWidth)
+                {
+                    // Full-row plot: span all columns at a barrier below everything placed so far.
+                    float rowY = colY[0]; for (int k = 1; k < cols; k++) if (colY[k] > rowY) rowY = colY[k];
+                    cell = new Rect(x, rowY, w, cellH);
+                    for (int k = 0; k < cols; k++) colY[k] = rowY + cellH + RowGap;
+                }
+                else
+                {
+                    int c = 0; for (int k = 1; k < cols; k++) if (colY[k] < colY[c]) c = k;   // shortest column
+                    cell = new Rect(x + c * (colW + ColGap), colY[c], colW, cellH);
+                    colY[c] += cellH + RowGap;
+                }
                 DrawPlotOnGrid(idx, cell, p);
                 // Per-plot controls (top-right of the cell), auto-sized so labels don't clip.
                 float cbh = lbl.fontSize + 8f;
@@ -614,7 +625,7 @@ namespace ProceduralWorld
                     keys = new System.Collections.Generic.List<string>(s.keys),
                     filterMode = s.filterMode, filterArg = s.filterArg,
                     options = new PlotOptions { normalize = s.options.normalize, bins = s.options.bins, logScale = s.options.logScale, dualAxis = s.options.dualAxis },
-                    title = s.title, heightUnits = s.heightUnits
+                    title = s.title, heightUnits = s.heightUnits, fullWidth = s.fullWidth
                 };
             }
             else _editDraft = new Plot { type = PlotType.Line };
@@ -668,6 +679,7 @@ namespace ProceduralWorld
             GUILayout.BeginArea(new Rect(area.x + 18f, area.y + 16f, area.width - 36f, area.height - 32f - 46f));
             GUILayout.Label(_editIndex >= 0 ? "<b>Edit plot</b>" : "<b>New plot</b>", head);
 
+            // --- Fixed control rows up top (always visible); the long series list scrolls below them ---
             // Type
             GUILayout.BeginHorizontal();
             GUILayout.Label("Type", lbl, GUILayout.Width(70f));
@@ -677,27 +689,42 @@ namespace ProceduralWorld
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
-            // Series / dimension menu (categorized)
-            GUILayout.Label(_editDraft.type == PlotType.Line ? "Series (metrics — pick one or more)"
-                          : _editDraft.type == PlotType.Scatter ? "Dimensions (pick X then Y)" : "Dimension (pick one)", small);
-            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.Height(eh * 0.34f));
-            var defs = _editDraft.type == PlotType.Line ? Life.AnalyticsRegistry.MetricDefs : Life.AnalyticsRegistry.DimensionDefs;
-            Life.SeriesCategory lastCat = (Life.SeriesCategory)(-1); bool firstCat = true;
-            foreach (var d in defs)
+            // Title
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Title", lbl, GUILayout.Width(70f));
+            _editDraft.title = GUILayout.TextField(_editDraft.title ?? "", GUILayout.Width(360f));
+            GUILayout.Label("<color=#67727f>(optional; blank = auto)</color>", small);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // Size: height (half/full/tall) + width (single column / full row)
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Height", lbl, GUILayout.Width(70f));
+            int hu = _editDraft.heightUnits <= 0 ? 2 : _editDraft.heightUnits;
+            if (GUILayout.Button(hu == 1 ? "[half]" : "half", tabBtn)) _editDraft.heightUnits = 1;
+            if (GUILayout.Button(hu == 2 ? "[full]" : "full", tabBtn)) _editDraft.heightUnits = 2;
+            if (GUILayout.Button(hu == 4 ? "[tall]" : "tall", tabBtn)) _editDraft.heightUnits = 4;
+            GUILayout.Space(24f);
+            GUILayout.Label("Width", lbl, GUILayout.Width(56f));
+            if (GUILayout.Button(!_editDraft.fullWidth ? "[column]" : "column", tabBtn)) _editDraft.fullWidth = false;
+            if (GUILayout.Button(_editDraft.fullWidth ? "[full row]" : "full row", tabBtn)) _editDraft.fullWidth = true;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // Options (type-specific)
+            if (_editDraft.type == PlotType.Line || _editDraft.type == PlotType.Histogram)
             {
-                if (firstCat || d.category != lastCat) { GUILayout.Label("<color=#67727f>" + d.category + "</color>", small); lastCat = d.category; firstCat = false; }
-                bool sel = _editDraft.keys.Contains(d.key);
-                string mark = "     ";
-                if (sel) mark = _editDraft.type == PlotType.Scatter ? (_editDraft.keys.IndexOf(d.key) == 0 ? "[X]  " : "[Y]  ") : "[+]  ";
-                string col = sel ? "#9fe0ff" : "#c8ccd2";
-                var rowGc = new GUIContent("<color=" + col + ">" + mark + d.label + "</color>   <color=#5a6470>" + d.key + "</color>", Life.AnalyticsRegistry.Describe(d.key));
-                if (GUILayout.Button(rowGc, tabBtn)) ToggleDraftKey(d.key);
-            }
-            GUILayout.EndScrollView();
-            // Explanation of the hovered series (Unity fills GUI.tooltip from the hovered control's GUIContent.tooltip).
-            {
-                string tip = GUI.tooltip;
-                GUILayout.Label(string.IsNullOrEmpty(tip) ? "<color=#67727f>hover a series above for its explanation</color>" : "<color=#aeb6c0>" + tip + "</color>", small);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Options", lbl, GUILayout.Width(70f));
+                if (_editDraft.type == PlotType.Line)
+                    _editDraft.options.normalize = GUILayout.Toggle(_editDraft.options.normalize, " normalize each series", body);
+                if (_editDraft.type == PlotType.Histogram)
+                {
+                    GUILayout.Label("bins " + _editDraft.options.bins, lbl, GUILayout.Width(90f));
+                    _editDraft.options.bins = Mathf.RoundToInt(GUILayout.HorizontalSlider(_editDraft.options.bins, 4f, 64f, GUILayout.Width(220f)));
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
             }
 
             // Filter (hist/scatter only)
@@ -734,35 +761,28 @@ namespace ProceduralWorld
                 }
             }
 
-            // Options
-            GUILayout.BeginHorizontal();
-            if (_editDraft.type == PlotType.Line)
-                _editDraft.options.normalize = GUILayout.Toggle(_editDraft.options.normalize, " normalize each series", body);
-            if (_editDraft.type == PlotType.Histogram)
+            // Series / dimension menu (categorized) -- fills the remaining space so the rows above never clip.
+            GUILayout.Label(_editDraft.type == PlotType.Line ? "Series (metrics — pick one or more)"
+                          : _editDraft.type == PlotType.Scatter ? "Dimensions (pick X then Y)" : "Dimension (pick one)", small);
+            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.ExpandHeight(true));
+            var defs = _editDraft.type == PlotType.Line ? Life.AnalyticsRegistry.MetricDefs : Life.AnalyticsRegistry.DimensionDefs;
+            Life.SeriesCategory lastCat = (Life.SeriesCategory)(-1); bool firstCat = true;
+            foreach (var d in defs)
             {
-                GUILayout.Label("bins " + _editDraft.options.bins, lbl, GUILayout.Width(90f));
-                _editDraft.options.bins = Mathf.RoundToInt(GUILayout.HorizontalSlider(_editDraft.options.bins, 4f, 64f, GUILayout.Width(220f)));
+                if (firstCat || d.category != lastCat) { GUILayout.Label("<color=#67727f>" + d.category + "</color>", small); lastCat = d.category; firstCat = false; }
+                bool sel = _editDraft.keys.Contains(d.key);
+                string mark = "     ";
+                if (sel) mark = _editDraft.type == PlotType.Scatter ? (_editDraft.keys.IndexOf(d.key) == 0 ? "[X]  " : "[Y]  ") : "[+]  ";
+                string col = sel ? "#9fe0ff" : "#c8ccd2";
+                var rowGc = new GUIContent("<color=" + col + ">" + mark + d.label + "</color>   <color=#5a6470>" + d.key + "</color>", Life.AnalyticsRegistry.Describe(d.key));
+                if (GUILayout.Button(rowGc, tabBtn)) ToggleDraftKey(d.key);
             }
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-
-            // Size (grid height)
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Size", lbl, GUILayout.Width(70f));
-            int hu = _editDraft.heightUnits <= 0 ? 2 : _editDraft.heightUnits;
-            if (GUILayout.Button(hu == 1 ? "[half]" : "half", tabBtn)) _editDraft.heightUnits = 1;
-            if (GUILayout.Button(hu == 2 ? "[full]" : "full", tabBtn)) _editDraft.heightUnits = 2;
-            if (GUILayout.Button(hu == 4 ? "[tall]" : "tall", tabBtn)) _editDraft.heightUnits = 4;
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-
-            // Title
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Title", lbl, GUILayout.Width(70f));
-            _editDraft.title = GUILayout.TextField(_editDraft.title ?? "", GUILayout.Width(360f));
-            GUILayout.Label("<color=#67727f>(optional; blank = auto)</color>", small);
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
+            GUILayout.EndScrollView();
+            // Explanation of the hovered series (Unity fills GUI.tooltip from the hovered control's GUIContent.tooltip).
+            {
+                string tip = GUI.tooltip;
+                GUILayout.Label(string.IsNullOrEmpty(tip) ? "<color=#67727f>hover a series above for its explanation</color>" : "<color=#aeb6c0>" + tip + "</color>", small);
+            }
 
             GUILayout.EndArea();
 
