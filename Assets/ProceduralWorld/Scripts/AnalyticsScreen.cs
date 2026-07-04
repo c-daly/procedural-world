@@ -271,6 +271,7 @@ namespace ProceduralWorld
         // --- Plot-builder dashboards: config store (user JSON file or code defaults) + pooled render targets ---
         DashboardStore _store;
         int _activeDash;
+        bool _confirmDelDash;   // two-click guard so delete-dashboard can't be hit accidentally
         static string StorePath => System.IO.Path.Combine(Application.persistentDataPath, "analytics-dashboards.json");
 
         void LoadStore()
@@ -338,21 +339,35 @@ namespace ProceduralWorld
             // no toolbar/switcher/per-plot button behind the modal can receive a click-through.
             if (_editorOpen) return;
 
-            // Toolbar: one button per saved dashboard, then + plot / + dash / save.
+            // Toolbar: a button per saved dashboard, then + plot / + dash / (del dash, two-click) / save.
+            // Every button auto-sizes to its text (+padding) so nothing clips at large font sizes.
             float bx = x, rh = RowHeight;
             for (int i = 0; i < _store.dashboards.Count; i++)
             {
                 string nm = _store.dashboards[i].name;
                 var gc = new GUIContent(i == _activeDash ? "<b><color=#9fe0ff>" + nm + "</color></b>" : "<color=#9aa6b2>" + nm + "</color>");
                 float bw = body.CalcSize(gc).x + 24f;
-                if (GUI.Button(new Rect(bx, y, bw, rh), gc, tabBtn)) { _activeDash = i; EnsureMetricSeries(); }
-                bx += bw;
+                if (GUI.Button(new Rect(bx, y, bw, rh), gc, tabBtn)) { _activeDash = i; _confirmDelDash = false; EnsureMetricSeries(); }
+                bx += bw + 4f;
             }
-            bx += 16f;
-            if (GUI.Button(new Rect(bx, y, 96f, rh), "<color=#8cffa6>+ plot</color>", tabBtn)) OpenPlotEditor(-1); bx += 100f;
-            if (GUI.Button(new Rect(bx, y, 96f, rh), "+ dash", tabBtn)) AddDashboard(); bx += 100f;
-            if (GUI.Button(new Rect(bx, y, 100f, rh), "<color=#ff9a9a>del dash</color>", tabBtn)) RemoveDashboard(); bx += 104f;
-            if (GUI.Button(new Rect(bx, y, 70f, rh), "save", tabBtn)) SaveStore();
+            bx += 14f;
+            float BtnW(string s) => tabBtn.CalcSize(new GUIContent(s)).x + 22f;
+            string sPlot = "<color=#8cffa6>+ plot</color>";
+            if (GUI.Button(new Rect(bx, y, BtnW(sPlot), rh), sPlot, tabBtn)) OpenPlotEditor(-1); bx += BtnW(sPlot) + 6f;
+            if (GUI.Button(new Rect(bx, y, BtnW("+ dash"), rh), "+ dash", tabBtn)) { AddDashboard(); _confirmDelDash = false; } bx += BtnW("+ dash") + 6f;
+            if (!_confirmDelDash)
+            {
+                string sDel = "<color=#c99a9a>del dash</color>";
+                if (GUI.Button(new Rect(bx, y, BtnW(sDel), rh), sDel, tabBtn)) _confirmDelDash = true; bx += BtnW(sDel) + 6f;
+            }
+            else
+            {
+                string sCf = "<color=#ff6a6a>delete '" + _store.dashboards[_activeDash].name + "' ?</color>";
+                if (GUI.Button(new Rect(bx, y, BtnW(sCf), rh), sCf, tabBtn)) { RemoveDashboard(); _confirmDelDash = false; } bx += BtnW(sCf) + 6f;
+                string sKeep = "<color=#8cffa6>keep</color>";
+                if (GUI.Button(new Rect(bx, y, BtnW(sKeep), rh), sKeep, tabBtn)) _confirmDelDash = false; bx += BtnW(sKeep) + 6f;
+            }
+            if (GUI.Button(new Rect(bx, y, BtnW("save"), rh), "save", tabBtn)) SaveStore();
             float gy = y + rh + SectionGap;
 
             var dash = _store.dashboards[_activeDash];
@@ -378,10 +393,12 @@ namespace ProceduralWorld
                 var cell = new Rect(x + c * (colW + ColGap), colY[c], colW, cellH);
                 colY[c] += cellH + RowGap;
                 DrawPlotOnGrid(idx, cell, p);
-                // Per-plot controls (top-right of the cell).
-                float cbw = 48f, cbh = lbl.fontSize + 6f;
-                if (GUI.Button(new Rect(cell.xMax - cbw * 2f - 4f, cell.y, cbw, cbh), "edit", tabBtn)) OpenPlotEditor(idx);
-                if (GUI.Button(new Rect(cell.xMax - cbw, cell.y, cbw, cbh), "<color=#ff8080>x</color>", tabBtn)) pendingRemove = idx;
+                // Per-plot controls (top-right of the cell), auto-sized so labels don't clip.
+                float cbh = lbl.fontSize + 8f;
+                var editGc = new GUIContent("edit"); var xGc = new GUIContent("<color=#ff8080>x</color>");
+                float ew2 = tabBtn.CalcSize(editGc).x + 14f, xw2 = tabBtn.CalcSize(xGc).x + 16f;
+                if (GUI.Button(new Rect(cell.xMax - ew2 - xw2 - 4f, cell.y, ew2, cbh), editGc, tabBtn)) OpenPlotEditor(idx);
+                if (GUI.Button(new Rect(cell.xMax - xw2, cell.y, xw2, cbh), xGc, tabBtn)) pendingRemove = idx;
             }
             if (pendingRemove >= 0 && pendingRemove < plots.Count) { plots.RemoveAt(pendingRemove); SaveStore(); }
         }
@@ -473,7 +490,7 @@ namespace ProceduralWorld
             _plotHdr.Clear();
             _plotHdr.Append(string.IsNullOrEmpty(p.title) ? DimLabel(p.keys[0]) : p.title);
             _plotHdr.Append("  <color=#67727f>").Append(FilterLabel(p)).Append(" · n=").Append(_dimX.Count).Append("</color>");
-            Graph.Draw(cell, _plotTex[slot], lbl, _plotHdr.ToString());
+            DrawPlotTex(cell, _plotTex[slot], _plotHdr.ToString());
             HistHover(cell, p, hlo, hhi, hnb);
         }
 
@@ -486,7 +503,7 @@ namespace ProceduralWorld
             _plotHdr.Clear();
             _plotHdr.Append(string.IsNullOrEmpty(p.title) ? (DimLabel(p.keys[1]) + " vs " + DimLabel(p.keys[0])) : p.title);
             _plotHdr.Append("  <color=#67727f>").Append(FilterLabel(p)).Append(" · n=").Append(_dimX.Count).Append("</color>");
-            Graph.Draw(cell, _plotTex[slot], lbl, _plotHdr.ToString());
+            DrawPlotTex(cell, _plotTex[slot], _plotHdr.ToString());
             ScatterHover(cell, p, xlo, xhi, ylo, yhi);
         }
 
@@ -546,6 +563,14 @@ namespace ProceduralWorld
         {
             foreach (var d in Life.AnalyticsRegistry.DimensionDefs) if (d.key == key) return d.label;
             return key;
+        }
+
+        // Draw the plot texture then its title ON TOP (histogram/scatter) so the title can never be covered.
+        void DrawPlotTex(Rect cell, Texture2D tex, string title)
+        {
+            float th = lbl.fontSize + 6f;
+            GUI.DrawTexture(new Rect(cell.x, cell.y + th, cell.width, Mathf.Max(1f, cell.height - th)), tex, ScaleMode.StretchToFill, true);
+            GUI.Label(new Rect(cell.x, cell.y, cell.width, th), title, lbl);
         }
 
         string FilterLabel(Plot p)
@@ -746,11 +771,14 @@ namespace ProceduralWorld
             int need = _editDraft.type == PlotType.Scatter ? 2 : 1;
             bool canSave = _editDraft.keys.Count >= need;
             float byy = area.yMax - 46f;
+            var saveGc = new GUIContent(_editIndex >= 0 ? "Save changes" : "Add plot");
+            var cancelGc = new GUIContent("Cancel");
+            float sw = tabBtn.CalcSize(saveGc).x + 30f, cw = tabBtn.CalcSize(cancelGc).x + 30f;
             GUI.enabled = canSave;
-            if (GUI.Button(new Rect(area.x + 18f, byy, 170f, 34f), _editIndex >= 0 ? "Save changes" : "Add plot", tabBtn)) CommitDraft();
+            if (GUI.Button(new Rect(area.x + 18f, byy, sw, 34f), saveGc, tabBtn)) CommitDraft();
             GUI.enabled = true;
-            if (GUI.Button(new Rect(area.x + 196f, byy, 120f, 34f), "Cancel", tabBtn)) _editorOpen = false;
-            if (!canSave) GUI.Label(new Rect(area.x + 326f, byy, area.width - 350f, 34f),
+            if (GUI.Button(new Rect(area.x + 18f + sw + 12f, byy, cw, 34f), cancelGc, tabBtn)) _editorOpen = false;
+            if (!canSave) GUI.Label(new Rect(area.x + 18f + sw + cw + 34f, byy, area.width - (sw + cw + 90f), 34f),
                 "<color=#c98a5a>pick " + need + " " + (need == 1 ? "series" : "dimensions") + "</color>", small);
         }
 
