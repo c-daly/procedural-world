@@ -1,5 +1,7 @@
 # Coastal Transition — Phase 1 Implementation Plan (Benthic Niche + Visualization)
 
+> **SUPERSEDED (2026-07-04).** Owner decision: macroscopic plants are **organisms** (`plans/2026-06-26-plant-organism-model.md`), not plankton strains. **Tasks 2 (`P_Structure` cost→benefit) and 3 (`BenthicScatter`) are dropped** — shelf "kelp-ness" and plant rendering now come from the organism model (sessility/tropism genes + its `PlantScatter`). **Only Task 1 (shelf/seabed detection — `IsShelf`/`SeabedY`/`WaterDepthAt`) survives**, folded into the reduced sea→land *field seam* that the plant-model P8 and the animal crossing consume. Do not execute Tasks 2–3.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Open the drift→root barrier — turn `P_Structure` from a pure cost into a *benefit on the shallow shelf* so rooted benthic plant strains (kelp/seagrass) evolve and win along coasts while phytoplankton stay offshore, and make them visible as standing vegetation on the seabed.

@@ -1,5 +1,21 @@
 # Plant Organism Model -- Implementation Plan
 
+> **STATUS UPDATE (2026-07-04) — read before the phase list; it overrides the "P0 only" mental model.** Ordering across all phases + the field seam + the animal crossing: `plans/2026-07-04-sea-to-land-via-plant-organism-model.md` (master sequence).
+>
+> **Decision (owner, 2026-07-04): this plan is the canonical representation for ALL multicellular plants, including the sea→land plant foundation.** The plankton **strain-grid** plant work — `P_Structure` cost→benefit on the shelf, `P_Emerge` on strains, `BenthicScatter` — in `specs/2026-06-25-sea-to-land-transition-design-and-plan.md` Part A and `plans/2026-06-22-coastal-transition-phase1-benthic-niche.md` Tasks 2–3 is **SUPERSEDED**. The `PlanktonField` strain grid is demoted to *microscopic plankton only*; macroscopic plants (kelp → land vegetation) are organisms here. Plant emergence onto land is **this plan's P8**, not `P_Emerge` on strains. Rationale: *form is function / actual plants are organisms* — one representation for all multicellular life, no fork.
+>
+> **Measured build-state (grep'd against current code 2026-07-04 — trust this, not the phase labels):**
+>
+> | Phase | Status |
+> |---|---|
+> | P0 species mean-field (`PlantSpeciesState` + seeded registry + boot assert) | ✅ landed, inert |
+> | P0b `EnsureMouth(needsMouth)` phototroph mouth-skip seam | ✅ landed |
+> | P1 sessility + tropism genes (heritable; `SessileGate` live; `sessileFromGene`/`TropismAngle` seams) | ✅ **scaffold landed via the SP2 substrate work** — genes drift heritably, all gated off; remaining = **ramp + verify only (config, no code)** |
+> | P2 mean-evolution (`PlantTick`/`EvalTrial`/`VarStep`) + variance + **presence genesis** | ❌ absent |
+> | P3 grazer adapter · P4 speciation · P5 niche rows · P7 render · P8 sea→land | ❌ absent |
+>
+> **START AT P2.** P0/P0b/P1 are done (P1 needs only the config ramp). **P2 is the load-bearing engine:** nothing populates `present[]` until P2's recruit step, so P3/P4/P7/P8 stay inert regardless of their own gains until P2 exists (this plan's own I3). The P8 field seam (`ExposureAt`/`IsShelf`/`SeabedY`/`WaterDepthAt` + band-0 food) is still unbuilt — see the HARD PREREQUISITE section; build it as the reduced sea→land seam before P8.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
 **Goal:** Make plants open-ended evolving organisms on the same shared body-plan the animals use -- kelp, fern, tree, succulent, vine, carnivore -- as a cheap per-species mean-field that radiates, speciates, and embodies as evolved geometry, then crosses sea-to-land, all landed as a byte-neutral phased ramp.

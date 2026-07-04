@@ -1,5 +1,8 @@
 # Sea-to-Land Transition — Design + Implementation Plan (full arc, mobility-driven animal jump)
 
+> **UPDATE (2026-07-04) — plant representation changed; read before Part A.** Ordered roadmap: `plans/2026-07-04-sea-to-land-via-plant-organism-model.md` (master sequence).
+> Owner decision: macroscopic plants are **organisms** (the `PlantSpeciesState` plant-organism-model, `plans/2026-06-26-plant-organism-model.md`), NOT plankton strains. So **Part A's strain-grid plant foundation is SUPERSEDED** — `P_Structure` cost→benefit (P1), `P_Emerge` on strains (P3), and land biomass held as a strain (P4-plant) are dropped; plant land-emergence is now the plant-model's **P8**. **What survives from this doc is the reduced FIELD SEAM** — shelf detection (`IsShelf`/`SeabedY`/`WaterDepthAt`, = benthic-plan Task 1 / P0), the **exposure field** (P2), and a **land-food hook** (P4) — because the plant-model P8 **and** the animal crossing both consume it. **Part B (the animal crossing) stands unchanged.** The strain grid is now plankton-only.
+
 **Status:** design for owner approval (2026-06-25). Pending the open decisions (D0–D7) + spec review before any code.
 **Supersedes/extends:** `2026-06-22-zone-barrier-breaching-design.md` (the plants-first sketch — this reconciles it to the LIVE code and adds the deferred *animal* crossing) and its phase-1 benthic plan. Source: design workflow `w8bly8xwb` (3-lens).
 
