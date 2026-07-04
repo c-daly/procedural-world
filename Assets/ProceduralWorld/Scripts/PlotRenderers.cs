@@ -46,15 +46,15 @@ namespace ProceduralWorld.Life
         static readonly Color32 BarCol = new Color32(120, 190, 230, 255);
         static readonly Color32 DotCol = new Color32(150, 210, 160, 255);
 
-        public static void DrawHistogram(Texture2D tex, Color32[] px, IReadOnlyList<float> vals, int bins)
+        public static void DrawHistogram(Texture2D tex, Color32[] px, IReadOnlyList<float> vals, int bins,
+                                         int[] counts, out float lo, out float hi, out int nb)
         {
             int W = Graph.GW, H = Graph.GH;
             for (int i = 0; i < px.Length; i++) px[i] = Bg;
             for (int x = 0; x < W; x++) px[x] = Axis;   // baseline
 
-            int nb = Mathf.Clamp(bins, 1, W);
-            var counts = new int[nb];   // small (<=W); acceptable one-off (pool later if profiling demands)
-            Histogram.Bin(vals, nb, counts, out _, out _);
+            nb = Mathf.Clamp(bins, 1, Mathf.Min(W, counts.Length));
+            Histogram.Bin(vals, nb, counts, out lo, out hi);
             int maxC = 1; for (int i = 0; i < nb; i++) if (counts[i] > maxC) maxC = counts[i];
 
             int colW = Mathf.Max(1, W / nb);
@@ -68,14 +68,16 @@ namespace ProceduralWorld.Life
             tex.SetPixels32(px); tex.Apply();
         }
 
-        public static void DrawScatter(Texture2D tex, Color32[] px, IReadOnlyList<float> xs, IReadOnlyList<float> ys)
+        public static void DrawScatter(Texture2D tex, Color32[] px, IReadOnlyList<float> xs, IReadOnlyList<float> ys,
+                                       out float xlo, out float xhi, out float ylo, out float yhi)
         {
             int W = Graph.GW, H = Graph.GH;
             for (int i = 0; i < px.Length; i++) px[i] = Bg;
+            xlo = 0f; xhi = 0f; ylo = 0f; yhi = 0f;
             int n = Mathf.Min(xs.Count, ys.Count);
             if (n == 0) { tex.SetPixels32(px); tex.Apply(); return; }
 
-            float xlo = float.MaxValue, xhi = float.MinValue, ylo = float.MaxValue, yhi = float.MinValue;
+            xlo = float.MaxValue; xhi = float.MinValue; ylo = float.MaxValue; yhi = float.MinValue;
             for (int i = 0; i < n; i++)
             {
                 if (xs[i] < xlo) xlo = xs[i]; if (xs[i] > xhi) xhi = xs[i];

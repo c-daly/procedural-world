@@ -31,6 +31,7 @@ namespace ProceduralWorld
         public int filterArg;                             // Species: cladeId (EntView.Plan); Vent: 0|1
         public PlotOptions options = new PlotOptions();
         public string title = "";
+        public int heightUnits = 2;   // grid height in half-row units: 1 = half, 2 = full, 4 = tall. 0 (old JSON) = full.
     }
 
     [Serializable]

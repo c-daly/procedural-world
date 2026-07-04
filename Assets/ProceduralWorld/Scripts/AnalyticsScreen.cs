@@ -351,6 +351,7 @@ namespace ProceduralWorld
             bx += 16f;
             if (GUI.Button(new Rect(bx, y, 96f, rh), "<color=#8cffa6>+ plot</color>", tabBtn)) OpenPlotEditor(-1); bx += 100f;
             if (GUI.Button(new Rect(bx, y, 96f, rh), "+ dash", tabBtn)) AddDashboard(); bx += 100f;
+            if (GUI.Button(new Rect(bx, y, 100f, rh), "<color=#ff9a9a>del dash</color>", tabBtn)) RemoveDashboard(); bx += 104f;
             if (GUI.Button(new Rect(bx, y, 70f, rh), "save", tabBtn)) SaveStore();
             float gy = y + rh + SectionGap;
 
@@ -358,21 +359,30 @@ namespace ProceduralWorld
             var plots = dash.plots;
             if (plots.Count == 0) { GUI.Label(new Rect(x, gy, w, 40f), "empty dashboard — click <color=#8cffa6>+ plot</color> to add one", small); return; }
 
+            // Masonry layout: each plot is 1 (half) / 2 (full) / 4 (tall) half-row units; pack each into the
+            // currently-shortest column so mixed sizes tile without gaps.
             int cols = Mathf.Max(1, dash.columns);
-            int rows = (plots.Count + cols - 1) / cols;
             EnsurePlotTargets(plots.Count);
-            float savedGridTop = gridTop; gridTop = gy;   // size grid rows from gy downward (shared convention)
+            float colW = (w - ColGap * (cols - 1)) / cols;
+            float availH = Screen.height - gy - BottomPad;
+            float unitH = Mathf.Max((availH - RowGap) / 4f, 60f);   // 4 half-units tall per column; a "full" plot = 2 units
+            var colY = new float[cols];
+            for (int i = 0; i < cols; i++) colY[i] = gy;
             int pendingRemove = -1;
             for (int idx = 0; idx < plots.Count; idx++)
             {
-                Rect cell = GraphRect(x, gy, w, idx % cols, cols, idx / cols, rows);
-                DrawPlotOnGrid(idx, cell, plots[idx]);
+                var p = plots[idx];
+                int units = p.heightUnits <= 0 ? 2 : Mathf.Clamp(p.heightUnits, 1, 4);
+                int c = 0; for (int k = 1; k < cols; k++) if (colY[k] < colY[c]) c = k;   // shortest column
+                float cellH = units * unitH + (units - 1) * RowGap;
+                var cell = new Rect(x + c * (colW + ColGap), colY[c], colW, cellH);
+                colY[c] += cellH + RowGap;
+                DrawPlotOnGrid(idx, cell, p);
                 // Per-plot controls (top-right of the cell).
                 float cbw = 48f, cbh = lbl.fontSize + 6f;
                 if (GUI.Button(new Rect(cell.xMax - cbw * 2f - 4f, cell.y, cbw, cbh), "edit", tabBtn)) OpenPlotEditor(idx);
                 if (GUI.Button(new Rect(cell.xMax - cbw, cell.y, cbw, cbh), "<color=#ff8080>x</color>", tabBtn)) pendingRemove = idx;
             }
-            gridTop = savedGridTop;
             if (pendingRemove >= 0 && pendingRemove < plots.Count) { plots.RemoveAt(pendingRemove); SaveStore(); }
         }
 
@@ -380,6 +390,16 @@ namespace ProceduralWorld
         {
             _store.dashboards.Add(new PlotDashboard { name = "Dashboard " + (_store.dashboards.Count + 1), columns = 2 });
             _activeDash = _store.dashboards.Count - 1;
+            SaveStore();
+        }
+
+        void RemoveDashboard()
+        {
+            if (_store == null || _store.dashboards.Count == 0) return;
+            _store.dashboards.RemoveAt(Mathf.Clamp(_activeDash, 0, _store.dashboards.Count - 1));
+            if (_store.dashboards.Count == 0) _store.dashboards.Add(new PlotDashboard { name = "Custom", columns = 2 });   // always keep one
+            _activeDash = Mathf.Clamp(_activeDash, 0, _store.dashboards.Count - 1);
+            EnsureMetricSeries();
             SaveStore();
         }
 
@@ -449,11 +469,12 @@ namespace ProceduralWorld
             if (p.keys.Count < 1) { GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), "histogram — pick a dimension (edit)", small); return; }
             var view = colony as Life.IColonyView;
             Life.DimensionCollector.Collect(view, p.keys[0], p.filterMode, p.filterArg, _dimX);
-            Life.PlotRenderers.DrawHistogram(_plotTex[slot], _plotPx[slot], _dimX, p.options.bins);
+            Life.PlotRenderers.DrawHistogram(_plotTex[slot], _plotPx[slot], _dimX, p.options.bins, _histCounts, out float hlo, out float hhi, out int hnb);
             _plotHdr.Clear();
             _plotHdr.Append(string.IsNullOrEmpty(p.title) ? DimLabel(p.keys[0]) : p.title);
             _plotHdr.Append("  <color=#67727f>").Append(FilterLabel(p)).Append(" · n=").Append(_dimX.Count).Append("</color>");
             Graph.Draw(cell, _plotTex[slot], lbl, _plotHdr.ToString());
+            HistHover(cell, p, hlo, hhi, hnb);
         }
 
         void DrawPlotScatter(int slot, Rect cell, Plot p)
@@ -461,11 +482,64 @@ namespace ProceduralWorld
             if (p.keys.Count < 2) { GUI.Label(new Rect(cell.x, cell.y, cell.width, 30f), "scatter — pick X and Y (edit)", small); return; }
             var view = colony as Life.IColonyView;
             Life.DimensionCollector.Collect2(view, p.keys[0], p.keys[1], p.filterMode, p.filterArg, _dimX, _dimY);
-            Life.PlotRenderers.DrawScatter(_plotTex[slot], _plotPx[slot], _dimX, _dimY);
+            Life.PlotRenderers.DrawScatter(_plotTex[slot], _plotPx[slot], _dimX, _dimY, out float xlo, out float xhi, out float ylo, out float yhi);
             _plotHdr.Clear();
             _plotHdr.Append(string.IsNullOrEmpty(p.title) ? (DimLabel(p.keys[1]) + " vs " + DimLabel(p.keys[0])) : p.title);
             _plotHdr.Append("  <color=#67727f>").Append(FilterLabel(p)).Append(" · n=").Append(_dimX.Count).Append("</color>");
             Graph.Draw(cell, _plotTex[slot], lbl, _plotHdr.ToString());
+            ScatterHover(cell, p, xlo, xhi, ylo, yhi);
+        }
+
+        // Reusable hover scratch (histogram bin counts + tip text/content).
+        readonly int[] _histCounts = new int[64];
+        readonly System.Text.StringBuilder _hoverTip = new System.Text.StringBuilder(96);
+        readonly GUIContent _hoverTipGc = new GUIContent();
+
+        void HistHover(Rect cell, Plot p, float lo, float hi, int nb)
+        {
+            if (nb <= 0 || _dimX.Count == 0) return;
+            float labelH = lbl.fontSize + 6f;
+            var texRect = new Rect(cell.x, cell.y + labelH, cell.width, cell.height - labelH);
+            if (!texRect.Contains(_mouse)) return;
+            float fx = Mathf.Clamp01((_mouse.x - texRect.x) / Mathf.Max(texRect.width, 1e-3f));
+            int b = Mathf.Clamp((int)(fx * nb), 0, nb - 1);
+            float span = (hi - lo) / nb, bLo = lo + b * span, bHi = bLo + span, colW = texRect.width / nb;
+            var pc = GUI.color; GUI.color = new Color(1f, 1f, 1f, 0.12f);
+            GUI.DrawTexture(new Rect(texRect.x + b * colW, texRect.y, colW, texRect.height), Texture2D.whiteTexture);
+            GUI.color = pc;
+            _hoverTip.Clear();
+            _hoverTip.Append(DimLabel(p.keys[0])).Append("  ").Append(bLo.ToString(Mathf.Abs(bLo) < 100f ? "F2" : "F0"))
+                     .Append(" – ").Append(bHi.ToString(Mathf.Abs(bHi) < 100f ? "F2" : "F0"))
+                     .Append("\ncount ").Append(_histCounts[b]);
+            _hoverTipGc.text = _hoverTip.ToString();
+            DrawTip(_mouse, _hoverTipGc, small);
+        }
+
+        void ScatterHover(Rect cell, Plot p, float xlo, float xhi, float ylo, float yhi)
+        {
+            int n = Mathf.Min(_dimX.Count, _dimY.Count);
+            if (n == 0) return;
+            float labelH = lbl.fontSize + 6f;
+            var texRect = new Rect(cell.x, cell.y + labelH, cell.width, cell.height - labelH);
+            if (!texRect.Contains(_mouse)) return;
+            float xs2 = Mathf.Max(xhi - xlo, 1e-6f), ys2 = Mathf.Max(yhi - ylo, 1e-6f);
+            int best = -1; float bestD = 26f * 26f, bx = 0f, by = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float pxn = texRect.x + (_dimX[i] - xlo) / xs2 * texRect.width;
+                float pyn = texRect.y + (1f - (_dimY[i] - ylo) / ys2) * texRect.height;
+                float dx = pxn - _mouse.x, dy = pyn - _mouse.y, d = dx * dx + dy * dy;
+                if (d < bestD) { bestD = d; best = i; bx = pxn; by = pyn; }
+            }
+            if (best < 0) return;
+            var pc = GUI.color; GUI.color = new Color(1f, 0.95f, 0.4f, 0.95f);
+            GUI.DrawTexture(new Rect(bx - 3f, by - 3f, 6f, 6f), Texture2D.whiteTexture);
+            GUI.color = pc;
+            _hoverTip.Clear();
+            _hoverTip.Append(DimLabel(p.keys[0])).Append(' ').Append(_dimX[best].ToString(Mathf.Abs(_dimX[best]) < 100f ? "F2" : "F0"))
+                     .Append("\n").Append(DimLabel(p.keys[1])).Append(' ').Append(_dimY[best].ToString(Mathf.Abs(_dimY[best]) < 100f ? "F2" : "F0"));
+            _hoverTipGc.text = _hoverTip.ToString();
+            DrawTip(_mouse, _hoverTipGc, small);
         }
 
         static string DimLabel(string key)
@@ -515,7 +589,7 @@ namespace ProceduralWorld
                     keys = new System.Collections.Generic.List<string>(s.keys),
                     filterMode = s.filterMode, filterArg = s.filterArg,
                     options = new PlotOptions { normalize = s.options.normalize, bins = s.options.bins, logScale = s.options.logScale, dualAxis = s.options.dualAxis },
-                    title = s.title
+                    title = s.title, heightUnits = s.heightUnits
                 };
             }
             else _editDraft = new Plot { type = PlotType.Line };
@@ -566,7 +640,7 @@ namespace ProceduralWorld
             GUI.DrawTexture(area, Texture2D.whiteTexture);
             GUI.color = prev;
 
-            GUILayout.BeginArea(new Rect(area.x + 18f, area.y + 16f, area.width - 36f, area.height - 32f));
+            GUILayout.BeginArea(new Rect(area.x + 18f, area.y + 16f, area.width - 36f, area.height - 32f - 46f));
             GUILayout.Label(_editIndex >= 0 ? "<b>Edit plot</b>" : "<b>New plot</b>", head);
 
             // Type
@@ -581,7 +655,7 @@ namespace ProceduralWorld
             // Series / dimension menu (categorized)
             GUILayout.Label(_editDraft.type == PlotType.Line ? "Series (metrics — pick one or more)"
                           : _editDraft.type == PlotType.Scatter ? "Dimensions (pick X then Y)" : "Dimension (pick one)", small);
-            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.Height(eh * 0.42f));
+            _editSeriesScroll = GUILayout.BeginScrollView(_editSeriesScroll, GUILayout.Height(eh * 0.34f));
             var defs = _editDraft.type == PlotType.Line ? Life.AnalyticsRegistry.MetricDefs : Life.AnalyticsRegistry.DimensionDefs;
             Life.SeriesCategory lastCat = (Life.SeriesCategory)(-1); bool firstCat = true;
             foreach (var d in defs)
@@ -591,10 +665,15 @@ namespace ProceduralWorld
                 string mark = "     ";
                 if (sel) mark = _editDraft.type == PlotType.Scatter ? (_editDraft.keys.IndexOf(d.key) == 0 ? "[X]  " : "[Y]  ") : "[+]  ";
                 string col = sel ? "#9fe0ff" : "#c8ccd2";
-                if (GUILayout.Button("<color=" + col + ">" + mark + d.label + "</color>   <color=#5a6470>" + d.key + "</color>", tabBtn))
-                    ToggleDraftKey(d.key);
+                var rowGc = new GUIContent("<color=" + col + ">" + mark + d.label + "</color>   <color=#5a6470>" + d.key + "</color>", Life.AnalyticsRegistry.Describe(d.key));
+                if (GUILayout.Button(rowGc, tabBtn)) ToggleDraftKey(d.key);
             }
             GUILayout.EndScrollView();
+            // Explanation of the hovered series (Unity fills GUI.tooltip from the hovered control's GUIContent.tooltip).
+            {
+                string tip = GUI.tooltip;
+                GUILayout.Label(string.IsNullOrEmpty(tip) ? "<color=#67727f>hover a series above for its explanation</color>" : "<color=#aeb6c0>" + tip + "</color>", small);
+            }
 
             // Filter (hist/scatter only)
             if (_editDraft.type != PlotType.Line)
@@ -642,6 +721,16 @@ namespace ProceduralWorld
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
+            // Size (grid height)
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Size", lbl, GUILayout.Width(70f));
+            int hu = _editDraft.heightUnits <= 0 ? 2 : _editDraft.heightUnits;
+            if (GUILayout.Button(hu == 1 ? "[half]" : "half", tabBtn)) _editDraft.heightUnits = 1;
+            if (GUILayout.Button(hu == 2 ? "[full]" : "full", tabBtn)) _editDraft.heightUnits = 2;
+            if (GUILayout.Button(hu == 4 ? "[tall]" : "tall", tabBtn)) _editDraft.heightUnits = 4;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
             // Title
             GUILayout.BeginHorizontal();
             GUILayout.Label("Title", lbl, GUILayout.Width(70f));
@@ -650,18 +739,19 @@ namespace ProceduralWorld
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(10f);
-            GUILayout.BeginHorizontal();
+            GUILayout.EndArea();
+
+            // Save/Cancel pinned to the panel bottom via GUI (not GUILayout) so they stay visible no matter how
+            // tall the type-specific sections (filter list, species picker, options) push the flowing content.
             int need = _editDraft.type == PlotType.Scatter ? 2 : 1;
             bool canSave = _editDraft.keys.Count >= need;
+            float byy = area.yMax - 46f;
             GUI.enabled = canSave;
-            if (GUILayout.Button(_editIndex >= 0 ? "Save changes" : "Add plot", GUILayout.Width(150f))) CommitDraft();
+            if (GUI.Button(new Rect(area.x + 18f, byy, 170f, 34f), _editIndex >= 0 ? "Save changes" : "Add plot", tabBtn)) CommitDraft();
             GUI.enabled = true;
-            if (GUILayout.Button("Cancel", GUILayout.Width(110f))) _editorOpen = false;
-            if (!canSave) GUILayout.Label("<color=#c98a5a>  pick " + need + " " + (need == 1 ? "series" : "dimensions") + "</color>", small);
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-            GUILayout.EndArea();
+            if (GUI.Button(new Rect(area.x + 196f, byy, 120f, 34f), "Cancel", tabBtn)) _editorOpen = false;
+            if (!canSave) GUI.Label(new Rect(area.x + 326f, byy, area.width - 350f, 34f),
+                "<color=#c98a5a>pick " + need + " " + (need == 1 ? "series" : "dimensions") + "</color>", small);
         }
 
         void Start()

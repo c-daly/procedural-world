@@ -89,6 +89,12 @@ namespace ProceduralWorld.Life
             _dims.Add(new Dimension(def, f)); _dimDefs.Add(def); _dimKeys.Add(key); _dimByKey[key] = f;
         }
 
+        // One-line explanations surfaced in the plot editor (hover a series). Kept separate from the SeriesDef
+        // so registration stays terse; look up with Describe(key).
+        static readonly Dictionary<string, string> _desc = new Dictionary<string, string>();
+        static void Desc(string key, string text) => _desc[key] = text;
+        public static string Describe(string key) => (key != null && _desc.TryGetValue(key, out var d)) ? d : "";
+
         static AnalyticsRegistry()
         {
             // ---- Metrics: population ----
@@ -153,6 +159,65 @@ namespace ProceduralWorld.Life
             D("parts",       "Segments",    "n",   SeriesCategory.Body,  e => e.Parts);
             D("gen",         "Generation",  "n",   SeriesCategory.State, e => e.Gen);
             D("depth",       "Depth (y)",   "m",   SeriesCategory.State, e => e.Pos.y);
+
+            // --- One-line explanations (shown in the plot editor when you hover a series) ---
+            Desc("pop.total",       "Total living creatures.");
+            Desc("pop.diet.photo",  "Creatures whose REALIZED diet is dominated by photosynthesis-derived food (sunlit plankton + deep microbes). Diet guild = argmax over the 3 base energy niches.");
+            Desc("pop.diet.chemo",  "Creatures whose realized diet is dominated by vent chemosynthesis.");
+            Desc("pop.diet.snow",   "Creatures whose realized diet is dominated by marine snow (detritus).");
+            Desc("pop.tribe.photo", "Creatures GENETICALLY born into the photo tribe (trait trophy), regardless of what they actually eat.");
+            Desc("pop.tribe.chemo", "Creatures genetically born into the chemo tribe (born-as, not necessarily realized).");
+            Desc("pop.tribe.snow",  "Creatures genetically born into the detritus tribe (born-as).");
+            Desc("pop.inTransit",   "Creatures whose realized diet differs from their genetic tribe -- trophic mobility in action.");
+            Desc("species.count",   "Number of distinct live species (genome clusters).");
+            Desc("births/s",        "Births per second (0.5s window).");
+            Desc("deaths/s",        "Deaths per second, all causes.");
+            Desc("death.starve/s",  "Deaths per second from starvation.");
+            Desc("death.pred/s",    "Deaths per second from predation (being hunted).");
+            Desc("death.crush/s",   "Deaths per second from pressure crushing (deeper than pressure tolerance).");
+            Desc("death.age/s",     "Deaths per second from old age (senescence).");
+            Desc("death.lysis/s",   "Deaths per second from viral lysis.");
+            Desc("energy.mean",     "Mean stored energy per creature.");
+            Desc("lifespan.mean",   "Mean lifespan (seconds) of the living population.");
+            Desc("plankton.avg",    "Average plankton concentration across the world.");
+            Desc("snow.avg",        "Average marine-snow (detritus) concentration.");
+            Desc("vent.biomass",    "Total vent microbial biomass (the chemosynthetic food base).");
+            Desc("mix.photo",       "Population fraction of intake energy from photosynthesis (sunlit plankton). The six mix.* fractions sum to ~1.");
+            Desc("mix.deep",        "Population intake fraction from deep microbes (dark photo-equivalent).");
+            Desc("mix.chemo",       "Population intake fraction from vent chemosynthesis.");
+            Desc("mix.snow",        "Population intake fraction from marine snow (detritus).");
+            Desc("mix.hunt",        "Population intake fraction from HUNTING other creatures -- this is carnivory as a diet. Hunting is a behavior layered on any base guild, so it is a fraction, not a separate diet-guild count.");
+            Desc("mix.bacteria",    "Population intake fraction from grazing microbial mats (bacteria).");
+            Desc("purity",          "Diet specialization index: 1 = pure specialists, lower = generalists with mixed diets.");
+            Desc("switches",        "Lineage trophic crossings this window (offspring whose trophy differs from the parent's).");
+            Desc("carnivory.mean",  "Population mean of the carnivory trait (hunting propensity / ability).");
+            Desc("mouth.mean",      "Population mean mouth / gape size.");
+            Desc("mass.mean",       "Population mean body mass.");
+            Desc("bulk.mean",       "Population mean bulk (armor / robustness).");
+            Desc("area.mean",       "Population mean body surface area.");
+            Desc("density.mean",    "Population mean body density (buoyancy).");
+            Desc("swimProxy.mean",  "Population mean swim-performance proxy.");
+            Desc("fineness.mean",   "Population mean fineness ratio (streamlining).");
+            Desc("propArea.mean",   "Population mean propulsive surface area.");
+
+            Desc("mass",        "Body mass of one creature.");
+            Desc("energy",      "Stored energy of one creature.");
+            Desc("area",        "Body surface area.");
+            Desc("carnivory",   "Carnivory trait -- propensity / ability to hunt and eat other creatures.");
+            Desc("density",     "Body density (controls buoyancy).");
+            Desc("mouth",       "Mouth / gape size.");
+            Desc("bulk",        "Body bulk (armor / robustness).");
+            Desc("fineness",    "Fineness ratio (streamlining).");
+            Desc("girth",       "Body girth.");
+            Desc("propArea",    "Propulsive surface area (fins / paddles).");
+            Desc("asymmetry",   "Body asymmetry (left-right imbalance).");
+            Desc("compactness", "Body compactness.");
+            Desc("swimProxy",   "Swim-performance proxy (derived speed capability).");
+            Desc("agility",     "Turning agility.");
+            Desc("speed",       "Current swimming speed.");
+            Desc("parts",       "Number of body segments / parts.");
+            Desc("gen",         "Generation number (lineage depth since founding).");
+            Desc("depth",       "Vertical position / depth (y). Deeper = more negative.");
         }
     }
 
