@@ -15,6 +15,8 @@
 > | P3 grazer adapter · P4 speciation · P5 niche rows · P7 render · P8 sea→land | ❌ absent |
 >
 > **START AT P2.** P0/P0b/P1 are done (P1 needs only the config ramp). **P2 is the load-bearing engine:** nothing populates `present[]` until P2's recruit step, so P3/P4/P7/P8 stay inert regardless of their own gains until P2 exists (this plan's own I3). The P8 field seam (`ExposureAt`/`IsShelf`/`SeabedY`/`WaterDepthAt` + band-0 food) is still unbuilt — see the HARD PREREQUISITE section; build it as the reduced sea→land seam before P8.
+>
+> **Anchor re-grounding (P2–P8, 2026-07-04) — read before executing any phase:** `plans/2026-07-04-plant-plan-P2-P8-regrounding.md`. The plan's `file:line` anchors are ~2 weeks stale; that companion gives current locations per phase. **P2 is turnkey after re-anchoring.** ⚠️ **P4's approach is INVALIDATED** — the `clusterArch`/`clusterName` speciation substrate was extracted into a `Taxonomy` class, so `SplitPlantSpecies` won't compile or fit as written; redesign it against the `Taxonomy` API (or a self-contained plant-slot list) before executing P4. P3 (concentration-model depletion) and P6 (`[TROPHY]` now in `ColonyAnalytics`) also need adaptation, not copy.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 

@@ -7,9 +7,12 @@ The single ordered roadmap for the sea→land transition **with plants as organi
 **Decision it encodes (owner, 2026-07-04):** macroscopic plants — including the sea→land plant foundation — are **organisms** in the plant-organism-model (`PlantSpeciesState` mean-field: one mean `BodyGenome` + per-axis `√var`, instances realized as `mean + hash(cell,id)·√var`). The `PlanktonField` **strain grid is demoted to microscopic plankton only.** The strain-grid plant work is superseded (see the banners on the two source docs). Rationale: *form is function / one representation for all multicellular life.*
 
 **Source plans (task detail):**
-- `plans/2026-06-26-plant-organism-model.md` — P0–P8 (the plant engine + land phase). **Canonical plant plan.**
-- `specs/2026-06-25-sea-to-land-transition-design-and-plan.md` — Part B (the animal crossing, A1–A8) + the field-seam design. Part A (strain plants) superseded.
-- `plans/2026-06-22-coastal-transition-phase1-benthic-niche.md` — Task 1 (shelf detection) only; Tasks 2–3 superseded.
+- `plans/2026-06-26-plant-organism-model.md` — P0–P8: the plant engine, **P6** carnivorous plants, **P7.5 = the field seam** (task-detailed here, not just design), **P8** plants-on-land. **Canonical plant plan.** Its P2–P8 anchors are re-grounded in → `plans/2026-07-04-plant-plan-P2-P8-regrounding.md` — ⚠️ **P4's approach is invalidated** (the `clusterArch` speciation substrate moved to `Taxonomy`); redesign before executing P4.
+- `plans/2026-07-04-animal-sea-to-land-crossing.md` — **the animal crossing (A1–A8), task-level.** Consumes the field seam (P7.5) + plant P3/P8 for land food.
+- `specs/2026-06-25-sea-to-land-transition-design-and-plan.md` — the *design* for Part B (the animal-crossing plan above is the task-level version); Part A (strain plants) superseded entirely.
+- `plans/2026-06-22-coastal-transition-phase1-benthic-niche.md` — Task 1 (shelf detection) folded into the field seam; Tasks 2–3 superseded.
+
+**Planning status (2026-07-04):** complete task-level plans now exist for the whole program — the plant plan (P0–P8) + the animal-crossing plan (A1–A8), with the field seam as plant-plan P7.5. Two caveats before execution: **P4 needs redesign** (Taxonomy extraction) and all P2–P8 line anchors need the per-phase re-confirm noted in the re-grounding companion. Everything is editor-free to *plan*; *building* needs the live-verify loop.
 
 ---
 
