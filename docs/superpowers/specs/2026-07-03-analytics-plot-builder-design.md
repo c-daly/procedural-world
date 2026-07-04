@@ -51,9 +51,18 @@ The panel is data-driven off **two registries**. Everything the builder can
 plot comes from them, so the menu *is* the registry.
 
 ```
-Metric    { key, label, unit, category, Func<float> Sample }      // scalar over time
-Dimension { key, label, unit, category, Func<EntView,float> Value } // per-creature value
+Metric    { key, label, unit, category, Func<ColonySample,float> Sample }  // scalar over time
+Dimension { key, label, unit, category, DimAccessor Value }               // per-creature value
 ```
+
+`ColonySample` is a plain struct bundling the epoch's already-computed data
+(`Snapshot`, `TrophyStats`, plankton/snow averages, species count, epoch
+seconds); a metric is a one-line lambda over it. `DimAccessor` is a **named
+delegate** `float DimAccessor(EntView e)` — *not* `Func<EntView,float>`: `EntView`
+is an `internal readonly ref struct`, which cannot be a generic type argument,
+so the accessor must be a hand-declared delegate whose parameter is the ref
+struct. Dimensions are therefore `internal` (they reference the internal
+delegate/`EntView`); their metadata keys are re-exposed publicly for tests.
 
 - **Metrics** feed **line** plots. Each is sampled once per `AnalyticsEpoch`
   (the existing ~0.5s scan) into a fixed-length ring buffer (history depth on
@@ -62,20 +71,23 @@ Dimension { key, label, unit, category, Func<EntView,float> Value } // per-creat
   pass is added for metrics.
 - **Dimensions** feed **histogram** and **scatter** plots. They are per-creature
   accessors over `EntView`, sampled *on demand* the frame a plot needs them, by
-  walking the live snapshot once per frame and sharing that pass across all
-  distribution/scatter plots on screen (one pass, not one-per-plot).
+  walking the colony's existing **internal `IColonyView` read seam**
+  (`EntCount` + `ViewAt(i)` → `EntView`) — the same non-escaping cursor
+  `ColonyAnalytics` already uses. No new `OceanColony` code is added, so the
+  feature touches only analytics files and the determinism guarantee is airtight.
+  Collection uses a reusable `List<float>` buffer (no per-frame allocation).
 
 ### Plot and Dashboard model
 
 ```
 enum PlotType   { Line, Histogram, Scatter }
-enum FilterMode { All, DietGuild, Tribe, Species, Vent }
+enum FilterMode { All, Species, Vent }
 
 Plot {
     PlotType type
     string[] keys          // Line: 1+ metric keys; Histogram: 1 dimension key; Scatter: 2 dimension keys
     FilterMode filterMode  // Histogram/Scatter only
-    int filterArg          // guild/tribe/species selector; ignored for All
+    int filterArg          // Species: clade/plan id; Vent: 0|1; ignored for All
     PlotOptions options    // normalize (line), bins (hist), logScale, dualAxis
     string title           // user-editable; defaults to a generated label
 }
@@ -93,9 +105,16 @@ Dashboard {
 - **Histogram:** one **dimension** key + a filter; `bins` controls resolution.
 - **Scatter:** two **dimension** keys (X, Y) + a filter; each dot is one
   creature from the filtered live population.
-- **Filter** (histogram/scatter): `All`, `DietGuild(photo|chemo|snow)` (realized
-  diet — the reframed axis), `Tribe(photo|chemo|snow)` (genetic, kept for
-  tribe-vs-diet comparison), `Species(id)`, or `Vent(bool)`.
+- **Filter** (histogram/scatter): `All`, `Species(cladeId)` (the **emergent**
+  taxonomic unit — `EntView.Plan`, named via `GenusOf`/`BinomialOf`), or
+  `Vent(bool)`. These are the axes cleanly derivable per creature from the
+  existing `EntView` read seam. `FilterMode` is evaluated over extracted
+  primitives (`plan`, `vent`) — not the `EntView` itself, which is a ref struct
+  and cannot be captured — so the predicate is pure and unit-testable.
+  *Realized-diet is represented at the population level by the `pop.diet.*` line
+  metrics; a per-creature realized-diet / tribe filter is a documented
+  follow-up (see Open Questions) — it needs a new per-creature accessor the sim
+  does not expose today.*
 
 ### Renderers
 
@@ -151,8 +170,9 @@ From `EntView`: `mass`, `energy`, `area`, `carnivory`, `density`, `mouth`,
 
 ### Filters (histogram / scatter)
 
-`All` · `DietGuild(photo|chemo|snow)` · `Tribe(photo|chemo|snow)` ·
-`Species(id)` · `Vent(bool)`.
+`All` · `Species(cladeId)` (emergent taxonomic unit) · `Vent(bool)`. See the
+Architecture note on why realized-diet / tribe per-creature filters are
+deferred.
 
 ## Builder UI
 
@@ -217,7 +237,12 @@ IMGUI, reusing the existing chart/texture rendering.
 
 ## Open Questions / Future
 
+- **Per-creature realized-diet / tribe filters.** Realized diet is population-
+  level today (`Trophy.dietPhoto/chemo/snow`, exposed as line metrics). A
+  per-creature `DietGuild` / `Tribe` histogram/scatter filter would need a new
+  per-creature realized-diet classifier surfaced through `EntView` (a small,
+  separable sim change). Deferred; the `FilterMode` enum can grow when it lands.
 - CSV/PNG export of a plot or dashboard (deferred).
 - Species selector UX when species counts are large (initial: dropdown of
-  established species; revisit if unwieldy).
+  established species by `GenusOf`/`BinomialOf`; revisit if unwieldy).
 - Per-plot time-window / zoom on line charts (initial: fixed history depth).
