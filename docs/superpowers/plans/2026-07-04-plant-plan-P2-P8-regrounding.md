@@ -37,7 +37,7 @@ Common moved anchors (apply everywhere they appear):
 - Depletion is now the **concentration model** (`grazeDeplete * ingest`, 2026-07-03), NOT the plan's `Lerp(stockDep, fluxDep, kBlend)` — re-derive P3 Step 5's depletion-split against the current `ingest`/`grazeDeplete` form.
 - Method now has multiple sibling graze paths (filter `1380-1390`, vent `1403-1410`, snow `1444`) — wrap only the plankton chokepoint. `DensityAt/ToughAt/ToxicAt/Deplete` = `251/268/269/270`.
 
-## P4 — Speciation by bimodalisation  ·  verdict: INVALIDATED (approach) — REDESIGN before executing
+## P4 — Speciation by bimodalisation  ·  verdict: REDESIGNED (2026-07-04) — daughters register via a separate `Plantae` Taxonomy instance (see the REDESIGN block in the plant plan's P4 section); the structural drift below is WHY the old approach died
 - `clusterArch`/`clusterName`/`GenerateClusterEpithet` and the dead-slot scan (`474-489`) are **removed** → replaced by `Taxonomy` (`_taxonomy`, `OceanColony.cs:188`). Slot reuse is `Taxonomy.MintClade` (`Taxonomy.cs:455`, reuses `Centroid==null`); naming `SpeciesEpithetOf(int)` (`:345`); prune `EndCensus(...)` (`:151`).
 - **Redesign:** either mint daughter plant species through the `Taxonomy`/`Clade` API, or (more faithful to "tens of records") give the plant registry its OWN small `plantArch`/`plantName` slot list + local epithet helper. `PlantSpeciesState.clusterSlot` stays a plain int (hash seed / P7 key).
 - Hook point: the dead-slot prune is now `_taxonomy.EndCensus(...)` at `2304`, inside `if (logBins && binQ.valid)` at `2295` — `[PSPLIT]` + gated scan go just after `2304`. `[SPECIES]` line → `2375`/`2378`; `[BINS]` `2354`; `[CHURN]` `2360`. `bornTime` via `Time.time` is correct (no `simTime` field).
