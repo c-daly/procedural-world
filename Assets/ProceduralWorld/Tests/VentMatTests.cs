@@ -11,16 +11,19 @@ namespace ProceduralWorld.Life.Tests
     public class VentMatTests
     {
         // Representative per-tick inputs (arbitrary positive stand-ins, mirroring live magnitudes).
-        const float ventGrazeRate = 60f;
-        const float B = 1.2f;
-        const float share = 0.4f;
-        const float palat = 0.8f;
-        const float fe = 0.9f;
-        const float herb = 0.7f;
-        const float cDt = 0.02f;
-        const float assimChemo = 0.3f;
-        const float ventCaloric = 60f;
-        const float ventGrazeImpact = 0.1f;
+        // static readonly, NOT const: const folds the `expected` arithmetic at COMPILE time (higher precision),
+        // but ChemoIntake computes from non-const float PARAMS at runtime -> the two would differ in the last
+        // ULP and the 0f-tolerance byte-identity assert would fail. Runtime float on both sides makes them bit-equal.
+        static readonly float ventGrazeRate = 60f;
+        static readonly float B = 1.2f;
+        static readonly float share = 0.4f;
+        static readonly float palat = 0.8f;
+        static readonly float fe = 0.9f;
+        static readonly float herb = 0.7f;
+        static readonly float cDt = 0.02f;
+        static readonly float assimChemo = 0.3f;
+        static readonly float ventCaloric = 60f;
+        static readonly float ventGrazeImpact = 0.1f;
 
         [Test]
         public void ChemoIntake_at_zero_couple_is_byte_identical_to_todays_expression()
