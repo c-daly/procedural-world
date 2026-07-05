@@ -249,6 +249,25 @@ namespace ProceduralWorld
 
         // --- band-aware queries (grazers read/deplete the band nearest their depth) ---
         public float DensityAt(float x, float z, int band) => biomass[Idx(x, z, band)];
+        // FORAGING gradient read: bilinear-interpolate standing biomass across the 4 neighbouring cells
+        // (wrap-torus) so a CONTINUOUS sub-cell gradient exists. DensityAt (above) stays cell-quantized for
+        // the graze/deplete path (conservation). This smooth read is what FoodHeadingCore probes -- so a
+        // forage probe SMALLER than one cell still reads a real slope and can climb toward richer water,
+        // instead of sampling one flat cell and steering nowhere.
+        public float DensityBilinearAt(float x, float z, int band)
+        {
+            band = Mathf.Clamp(band, 0, b - 1);
+            // fractional position measured from CELL CENTRES (centre of column i sits at (i+0.5)*cell)
+            float gx = Mathf.Repeat(x, worldSize) / cell - 0.5f;
+            float gz = Mathf.Repeat(z, worldSize) / cell - 0.5f;
+            int fi = Mathf.FloorToInt(gx), fj = Mathf.FloorToInt(gz);
+            float tx = gx - fi, tz = gz - fj;
+            int i0 = ((fi % n) + n) % n, i1 = (((fi + 1) % n) + n) % n;   // wrap columns onto the torus
+            int j0 = ((fj % n) + n) % n, j1 = (((fj + 1) % n) + n) % n;   // wrap rows onto the torus
+            float d00 = biomass[(j0 * n + i0) * b + band], d10 = biomass[(j0 * n + i1) * b + band];
+            float d01 = biomass[(j1 * n + i0) * b + band], d11 = biomass[(j1 * n + i1) * b + band];
+            return Mathf.Lerp(Mathf.Lerp(d00, d10, tx), Mathf.Lerp(d01, d11, tx), tz);
+        }
         public float CapAt(float x, float z, int band) { int ci = CellOfXZ(x, z); return Mathf.Max(1e-3f, baseCap[ci] * bandLightArr[Mathf.Clamp(band, 0, b - 1)]); }
 
         // The real per-tick regrowth flux at a cell-band (the same g·d·(1−d/capB) computed in TickRows,

@@ -1877,7 +1877,10 @@ namespace ProceduralWorld.Life
             c.pos.y = Mathf.Clamp(c.pos.y, seaY - 320f, seaY - 1f);                   // stay in the water column -- never breach the surface
         }
 
-        float Sense3(int mode, float x, float z, int band) => mode == 1 ? PreyAt(x, z) : mode == 2 ? SnowAt(x, z) : plankton.DensityAt(x, z, band);
+        // Plankton foraging samples the BILINEAR field (smooth sub-cell gradient) so a small forage probe can
+        // still climb toward richer water; grazing/depletion still read the cell-quantized DensityAt. (Prey/snow
+        // remain cell-quantized -- same latent issue, fix alongside if hunters/detritivores show the symptom.)
+        float Sense3(int mode, float x, float z, int band) => mode == 1 ? PreyAt(x, z) : mode == 2 ? SnowAt(x, z) : plankton.DensityBilinearAt(x, z, band);
         float PreyAt(float x, float z) => (preyMass != null) ? preyMass[plankton.CellOf(x, z)] : 0f;
 
         // What you can FIND at range -- only the long-range finders: sight (needs light) or smell (dark-ok).
