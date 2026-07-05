@@ -62,6 +62,7 @@ namespace ProceduralWorld.Life
         public float gripRate      = 1f;   // grip gained per second while in strike range (live-tuned)
         public float releaseRate   = 2.5f; // grip decayed per second out of strike range (>> gripRate so a prey that breaks contact ESCAPES fast: net grip only rises while in-range >71% of the time)
         public float gripThreshold = 2.5f; // grip needed to convert (~ seconds of HELD contact): capture now demands sustained pursuit -> SPEED decides (live-tuned)
+        public float seizeCarnBlend = 0f;  // 0 = flat seize (byte-identical). 1 = grip rate scaled by SeizeScale(carnivory) so only committed carnivores subdue prey.
         public float transferFrac  = 0.6f; // fraction of victim energy delivered to the predator on capture (economy knob, NOT the N anchor)
         public float strikeReach   = 0.8f; // extra strike range beyond summed body radii (m): must stay close -> closing SPEED matters (live-tuned)
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
@@ -701,6 +702,9 @@ namespace ProceduralWorld.Life
             if (grip > gripThreshold) grip = gripThreshold;
             return grip;
         }
+        // Carnivory-scaled seize (Task 1, byte-neutral behind seizeCarnBlend): super-linear so only committed
+        // carnivores subdue prey quickly -- matches the mean-field carnivory-squared hunt gate elsewhere.
+        internal static float SeizeScale(float carnivory) => carnivory * carnivory;
         // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
         internal static float BodyRadius(Ent e) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, e.mBodyEval), 1f / 3f);
 
@@ -721,7 +725,9 @@ namespace ProceduralWorld.Life
                 if (tgt == null || tgt.body == null) { c.preyTargetId = -1; c.grip = 0f; continue; }
                 float dist = Mathf.Sqrt(Dist2XZ(c.body.Center, tgt.body.Center));
                 float sr = BodyRadius(c) + BodyRadius(tgt) + strikeReach;
-                c.grip = GripStep(c.grip, dist, sr, gripRate, releaseRate, gripThreshold, dt);
+                // Task 1: seizeCarnBlend=0 -> Lerp(1, SeizeScale(c.carnivory), 0) == 1 -> seizeRate == gripRate (byte-identical).
+                float seizeRate = gripRate * Mathf.Lerp(1f, SeizeScale(c.carnivory), seizeCarnBlend);
+                c.grip = GripStep(c.grip, dist, sr, seizeRate, releaseRate, gripThreshold, dt);
                 if (c.grip >= gripThreshold) { _captures.Add((c, tgt)); c.grip = 0f; c.preyTargetId = -1; }
             }
             for (int k = 0; k < _captures.Count; k++)
