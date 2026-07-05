@@ -21,6 +21,7 @@ namespace ProceduralWorld.Life
         public const float grazeHalfSat   = 0.1f;    // Holling half-saturation concentration.
         public const float grazeDeplete   = 0.3f;    // fraction of the local concentration one grazer removes (filtered-volume / cell-volume). Small -> one grazer can't strip a cell; N grazers regulate.
         public const float assimGraze     = 0.35f;   // assimilation efficiency (<1); the rest egests as snow.
+        public const float grazeStockCouple = 0f;    // Task 2 (byte-neutral default): 0 = today's grazeDeplete fraction (byte-identical). 1 = the field loses the FULL ingested biomass, coupling energy banked <-> biomass removed.
 
         // --- Detritivory (marine snow) ---
         public const float snowGrazeRate  = 3.0f;    // detritus caloric density (< plankton's 15 -> a lean deep subsidy, not richer than sunlight).
@@ -42,6 +43,7 @@ namespace ProceduralWorld.Life
             c.grazeHalfSat   = grazeHalfSat;
             c.grazeDeplete   = grazeDeplete;
             c.assimGraze     = assimGraze;
+            c.grazeStockCouple = grazeStockCouple;
             c.snowGrazeRate  = snowGrazeRate;
             c.snowMaxIngest  = snowMaxIngest;
             c.snowHalfSat    = snowHalfSat;
