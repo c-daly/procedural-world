@@ -930,7 +930,11 @@ namespace ProceduralWorld.Life
                 float tReact = ReactiveThrust(_mt, Vt, U, s);
                 float Wt = Crossflow(Vt, U, s);                                    // crossflow shed at the tail (work ledger)
                 float pWake = WakePower(_mt, Mathf.Max(0f, U), Wt);               // irrecoverable shed-wake power (mirrors Step)
-                Vector3 fThrustW = tReact * fwdWorld;                              // thrust vector, applied at the tail tip
+                // Circulatory foil LIFT channel (Task 8; mirror one-shot Step :720-724): tReact already carries the fin's
+                // added-mass half via m_t; this adds the bound-circulation lift -> additive physics, Surface caudal fin only.
+                float tFin = 0f, pFin = 0f;
+                if (_finActive) tFin = CirculatoryLiftThrust(_finAL, _finAR, _finS, U, Vt, s, out pFin);
+                Vector3 fThrustW = (tReact + tFin) * fwdWorld;                              // thrust vector, applied at the tail tip
 
                 // ---- ONE segment loop: world drag (§3.3) + M_eff (existing) + drag torque (§3.5) + I_yaw (§3.6) ----
                 Vector3 fDrag = Vector3.zero;
@@ -1005,7 +1009,7 @@ namespace ProceduralWorld.Life
                 if (!IsFinite(_Lyaw)) _Lyaw = 0f;
                 if (!IsFinite(_xCom)) _xCom = _lastGoodXCom; else _lastGoodXCom = _xCom;
 
-                if (IsFinite(pWake) && IsFinite(wDrag)) LiveWork += (pWake + wDrag) * Dt;   // live mechanical-work ledger (SP2 consumes this)
+                if (IsFinite(pWake) && IsFinite(pFin) && IsFinite(wDrag)) LiveWork += (pWake + pFin + wDrag) * Dt;   // live mechanical-work ledger (SP2 consumes this)
             }
         }
 
