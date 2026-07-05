@@ -60,8 +60,9 @@ namespace ProceduralWorld.Life
 
         public Vector2 CurrentAt(float x, float z)
         {
-            int i = Mathf.FloorToInt(Mathf.Repeat(x / worldSize * N, N));
-            int j = Mathf.FloorToInt(Mathf.Repeat(z / worldSize * N, N));
+            // Mathf.Repeat can return exactly N at a float boundary -> FloorToInt(N)=N -> OOB. Clamp like GridMath.CellOf.
+            int i = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(x / worldSize * N, N)), 0, N - 1);
+            int j = Mathf.Clamp(Mathf.FloorToInt(Mathf.Repeat(z / worldSize * N, N)), 0, N - 1);
             return current[j * N + i];
         }
     }
