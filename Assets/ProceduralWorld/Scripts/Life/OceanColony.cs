@@ -65,7 +65,17 @@ namespace ProceduralWorld.Life
         public float releaseRate   = 2.5f; // grip decayed per second out of strike range (>> gripRate so a prey that breaks contact ESCAPES fast: net grip only rises while in-range >71% of the time)
         public float gripThreshold = 2.5f; // grip needed to convert (~ seconds of HELD contact): capture now demands sustained pursuit -> SPEED decides (live-tuned)
         public float seizeCarnBlend = 0f;  // 0 = flat seize (byte-identical). 1 = grip rate scaled by SeizeScale(carnivory) so only committed carnivores subdue prey.
+        // Task 10 (byte-neutral behind gapeLimitGain): 0 = no prey rejected on size (gate skipped). >0 = a predator can
+        // only acquire/hold prey whose body radius fits its gape (mouth*BodyRadius(pred)); an over-gape LOCK is dropped.
+        public float gapeLimitGain = 0f;
         public float transferFrac  = 0.6f; // fraction of victim energy delivered to the predator on capture (economy knob, NOT the N anchor)
+        // Task 9 (byte-neutral behind bodyEnergyBlend): 0 = take == transferFrac*prey.energy (today's reserve-based yield);
+        // 1 = take == transferFrac*tissueEnergyDensity*prey.mBodyEval (yield tracks prey BODY size, not its momentary reserve).
+        public float bodyEnergyBlend = 0f;
+        // FROZEN tissue-energy measurement (code-edit recalibration only, like SimUnits.EtaMuscle): wet tissue ~6 kJ/g =
+        // 6e6 J/kg; * KgPerSimMass(250 kg/simmass) / JoulesPerSimEnergy(mr=0.25)=300 J/simenergy = 5e6 sim-energy per
+        // sim-mass. prey.mBodyEval is in SIM-MASS units (SwimEval.BodyMass, deflated ~250x by the density gene), so pair here.
+        internal const float tissueEnergyDensity = 5_000_000f;
         public float strikeReach   = 0.8f; // extra strike range beyond summed body radii (m): must stay close -> closing SPEED matters (live-tuned)
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
         [Range(0f, 1f)] public float densityBrake = 1f;   // ARTIFICIAL density brake strength. 1 = full (reproduction -> 0 as a guild fills its carryingCap share); 0 = REMOVED -> reproduction is purely energy/food-gated and the colony self-limits at the NATURAL food carrying capacity (no artificial governor; maxCount stays only as a hard perf safety ceiling).
@@ -648,6 +658,7 @@ namespace ProceduralWorld.Life
                 var p = pop[_predBuf[k]];
                 if (p.id == c.id || p.body == null || p.carnivory >= 0.5f) continue;   // only NON-carnivore biomass is prey
                 if (DetectGate(c, p) <= 0f) continue;
+                if (OverGape(c.mouth, c.mBodyEval, p.mBodyEval, gapeLimitGain)) continue;   // Task 10: prey too big for this predator's gape (skipped at gapeLimitGain=0 -> byte-identical)
                 float d2 = Dist2XZ(c.body.Center, p.body.Center);
                 if (d2 < bestD2) { bestD2 = d2; best = p.id; }
             }
@@ -669,7 +680,8 @@ namespace ProceduralWorld.Life
                 float sr = SenseRadiusOf(c);   // keep the lock only while the prey is within THIS predator's sense-scaled range
                 bool ok = tgt != null && tgt.body != null && tgt.carnivory < 0.5f
                           && Dist2XZ(c.body.Center, tgt.body.Center) <= sr * sr
-                          && DetectGate(c, tgt) > 0f;
+                          && DetectGate(c, tgt) > 0f
+                          && !OverGape(c.mouth, c.mBodyEval, tgt.mBodyEval, gapeLimitGain);   // Task 10: drop an over-gape lock (false at gapeLimitGain=0 -> !false -> byte-identical)
                 if (!ok) c.preyTargetId = AcquireNearestPrey(c);
             }
         }
@@ -742,10 +754,26 @@ namespace ProceduralWorld.Life
         internal static float CorpseSnowDepthWeight(float cy, float seaY, float lightDepth, float corpseSnowDepthGain) =>
             Mathf.Lerp(1f, Mathf.Clamp01(1f - (seaY - cy) / lightDepth), corpseSnowDepthGain);
         // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
-        internal static float BodyRadius(Ent e) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, e.mBodyEval), 1f / 3f);
+        internal static float BodyRadius(float mBodyEval) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, mBodyEval), 1f / 3f);
+        internal static float BodyRadius(Ent e) => BodyRadius(e.mBodyEval);   // Ent overload delegates -> byte-identical
+        // Task 10 gape-limited prey-size gate (pure/testable). GapeCap = predator gape (mouth == Morpho.intake) * its own
+        // body radius, so a bigger / wider-mouthed predator can take bigger prey; PreySize = the prey's body radius.
+        // OverGape is guarded by gapeLimitGain>0 at both call sites -> at the default 0 it returns false -> byte-identical.
+        internal static float GapeCap(float predMouth, float predMBodyEval) => predMouth * BodyRadius(predMBodyEval);
+        internal static bool OverGape(float predMouth, float predMBodyEval, float preyMBodyEval, float gapeLimitGain) =>
+            gapeLimitGain > 0f && BodyRadius(preyMBodyEval) > GapeCap(predMouth, predMBodyEval);
 
+        // Task 9 predation transfer (byte-neutral behind bodyEnergyBlend): at 0 -> transferFrac*preyEnergy (reserve-based,
+        // today). At 1 -> transferFrac*tissueEnergyDensity*preyMass, so a big-bodied prey with a starved reserve is still
+        // worth its tissue (restores the size-refuge). transferFrac doubles as AE. Pure/testable; preyMass = prey.mBodyEval.
+        internal static float PredTake(float transferFrac, float preyEnergy, float tissueEnergyDensity, float preyMass, float bodyEnergyBlend) =>
+            Mathf.Lerp(transferFrac * preyEnergy, transferFrac * tissueEnergyDensity * preyMass, bodyEnergyBlend);
         readonly System.Collections.Generic.List<(Ent pred, Ent prey)> _captures = new System.Collections.Generic.List<(Ent, Ent)>(64);
         int _capturesSinceLog;   // SP3 telemetry (observation-only): captures per log window, reset in the census
+        // Task 4 mean-field HUNT gate (pure/testable): the legacy free-mint crowd bite is ACTIVE only when NOT
+        // (smallWorld with contact-encounters on). Under the committed config (smallWorld=true, EncounterGain>0) it
+        // returns false, so that block never runs, huntTake stays 0, and ResolveCaptures is the SOLE predation transfer.
+        internal static bool MeanFieldHuntActive(bool smallWorld, float encounterGain) => !(smallWorld && encounterGain > 0f);
         // SP3 P3: for each locked carnivore, integrate grip on the POST-move distance to its target; convert at threshold.
         // Deterministic id-order; captures collected then applied (never mutate pop mid-iteration). No RNG. On capture the
         // victim's energy transfers (transferFrac) to the predator -> the SINGLE removal channel (legacy bite/mortality
@@ -770,7 +798,7 @@ namespace ProceduralWorld.Life
             {
                 var (pred, prey) = _captures[k];
                 if (prey.energy <= 0f) continue;                       // already dead this tick (double-claim guard)
-                float take = transferFrac * prey.energy;
+                float take = PredTake(transferFrac, prey.energy, tissueEnergyDensity, prey.mBodyEval, bodyEnergyBlend);
                 pred.energy += take; pred.intakeThisTick += take;
                 if (pred.inSrc != null) pred.inSrc[(int)Src.Hunt] += take;   // OBSERVATION-ONLY
                 if (pred.energy > energyCap) pred.energy = energyCap;
@@ -1243,6 +1271,13 @@ namespace ProceduralWorld.Life
                     {
                         PredStats(out int nP, out float pS, out int nQ, out float qS, out int nL, out float mG);
                         Debug.Log($"[PRED] pred n={nP} netCruise={pS:F2} | prey n={nQ} netCruise={qS:F2} | speed-gap {(pS - qS):F2} m/s (+=pred faster) | locked {nL} meanGrip {mG:F2} | captures/8s {_capturesSinceLog}");
+                        // [CONS] Task 4 conservation audit (observational, byte-neutral): huntTake is written ONLY inside the
+                        // mean-field HUNT block, which MeanFieldHuntActive gates OFF under the committed config -> both huntTake
+                        // copies must sum to ~0, so ResolveCaptures is the SOLE transfer. transferFrac<1 with bodyEnergyBlend=0
+                        // => a capture yields <= prey.energy (no mint). All reads are log-only; no sim state is touched.
+                        float mfHuntTake = 0f;
+                        if (huntTake != null) for (int hi = 0; hi < huntTake.Length; hi++) mfHuntTake += huntTake[hi] + prevHuntTake[hi];
+                        Debug.Log($"[CONS] meanfieldHuntTake {mfHuntTake:E2} (expect 0) | meanFieldActive {MeanFieldHuntActive(smallWorld, EncounterGain)} | captures/8s {_capturesSinceLog} | transferFrac {transferFrac:F2} bodyEnergyBlend {bodyEnergyBlend:F2} (frac<1 & blend=0 => yield<=prey.energy, conservative)");
                         _capturesSinceLog = 0;
                     }
                 }
@@ -1497,7 +1532,7 @@ namespace ProceduralWorld.Life
                 }
 
                 // HUNT: a carnivore eats meat from its cell, competing with the other hunters there.
-                if (c.carnivory > 0.01f && preyMass != null && !(smallWorld && EncounterGain > 0f))   // SP3: capture-on-contact replaces the free-mint bite under EncounterGain>0
+                if (c.carnivory > 0.01f && preyMass != null && MeanFieldHuntActive(smallWorld, EncounterGain))   // SP3: capture-on-contact replaces the free-mint bite under EncounterGain>0 (Task 4: gate extracted, byte-identical)
                 {
                     float avail = preyMass[cCell];   // cCell/cAcuity cached post-Move (audit #13)
                     float huntStr = cAcuity + huntAgility * c.agility;   // A4: agile predators hunt better (huntAgility=0 → huntStr==cAcuity, identity)
