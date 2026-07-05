@@ -1,0 +1,76 @@
+using NUnit.Framework;
+
+namespace ProceduralWorld.Life.Tests
+{
+    // Task 3: flux-bounds the chemo (vent-mat) grazing energy behind ventFluxCouple. Today's chemo intake
+    // (ventGrazeRate * B) is decoupled from the biomass actually removed from the mat (ventGrazeImpact * B) --
+    // a caloric-mismatch mint (~600x at the live defaults). ChemoIntake is the pure blend curve: at 0 it
+    // reproduces today's mint exactly (byte-identical); at 1 it credits assimChemo * ventCaloric * removed,
+    // where removed is the SAME quantity depleted from the mat (conservation -- bounded by the caloric
+    // content of what's actually taken).
+    public class VentMatTests
+    {
+        // Representative per-tick inputs (arbitrary positive stand-ins, mirroring live magnitudes).
+        const float ventGrazeRate = 60f;
+        const float B = 1.2f;
+        const float share = 0.4f;
+        const float palat = 0.8f;
+        const float fe = 0.9f;
+        const float herb = 0.7f;
+        const float cDt = 0.02f;
+        const float assimChemo = 0.3f;
+        const float ventCaloric = 60f;
+        const float ventGrazeImpact = 0.1f;
+
+        [Test]
+        public void ChemoIntake_at_zero_couple_is_byte_identical_to_todays_expression()
+        {
+            float expected = ventGrazeRate * B * share * palat * fe * herb * cDt;
+            float actual = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                     assimChemo, ventCaloric, ventGrazeImpact, 0f);
+            Assert.AreEqual(expected, actual, 0f,
+                "ventFluxCouple=0 must reproduce today's ventGrazeRate*B*share*palat*fe*herb*cDt exactly (bit-identical default)");
+        }
+
+        [Test]
+        public void ChemoIntake_at_full_couple_is_assim_times_caloric_times_removed_biomass()
+        {
+            float removed = ventGrazeImpact * B * share * palat * cDt;   // the SAME quantity ventMat.Deplete() removes
+            float expected = assimChemo * ventCaloric * removed;
+            float actual = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                     assimChemo, ventCaloric, ventGrazeImpact, 1f);
+            Assert.AreEqual(expected, actual, 1e-6f,
+                "ventFluxCouple=1 must couple energy credited to assimChemo * ventCaloric * (biomass removed)");
+        }
+
+        // Conservation invariant: at gain 1, energy credited per tick is bounded by the caloric content of the
+        // biomass actually removed (assimChemo < 1 keeps it strictly under, unlike gain 0's decoupled ~600x mint).
+        [Test]
+        public void ChemoIntake_at_full_couple_is_bounded_by_the_caloric_content_of_the_removed_biomass()
+        {
+            float removed = ventGrazeImpact * B * share * palat * cDt;
+            float boundedIntake = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                            assimChemo, ventCaloric, ventGrazeImpact, 1f);
+            Assert.LessOrEqual(boundedIntake, ventCaloric * removed,
+                "gain=1 energy must not exceed the full caloric content of the removed biomass (assimChemo<1)");
+
+            float mintedIntake = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                           assimChemo, ventCaloric, ventGrazeImpact, 0f);
+            Assert.Greater(mintedIntake, ventCaloric * removed,
+                "sanity: today's decoupled gain=0 path mints far more energy than the biomass removed could supply");
+        }
+
+        [Test]
+        public void ChemoIntake_interpolates_monotonically_between_the_endpoints()
+        {
+            float gain0 = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                    assimChemo, ventCaloric, ventGrazeImpact, 0f);
+            float half = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                   assimChemo, ventCaloric, ventGrazeImpact, 0.5f);
+            float gain1 = OceanColony.ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt,
+                                                    assimChemo, ventCaloric, ventGrazeImpact, 1f);
+            Assert.Less(half, gain0, "ramping the couple must fall away from today's larger mint toward the bounded value");
+            Assert.Greater(half, gain1, "a partial couple must sit strictly between the two endpoints (gain1 < gain0 at these defaults)");
+        }
+    }
+}

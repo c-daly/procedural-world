@@ -79,6 +79,9 @@ namespace ProceduralWorld.Life
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
         public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
         public float ventGrazeRate = 60f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent yield high enough that a vent feeds a small COLONY (the share-split keeps total depletion constant regardless of grazer count, so no boom-bust)
+        public float ventFluxCouple = 0f;   // Task 3 (byte-neutral behind this blend): 0 = today's ventGrazeRate*B chemo energy (byte-identical). 1 = flux-bounded conserved: assim * caloric * (biomass removed).
+        public float assimChemo = 0.3f;     // chemo grazer assimilation efficiency (NONE existed before; only used when ventFluxCouple>0).
+        public float ventCaloric = 60f;     // caloric density of grazed mat biomass (only used when ventFluxCouple>0).
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f, assimRate = 0f;   // efficiency payoff per point, upkeep per point, mutation
         // assimRate: per-birth Baldwin pull of the child's trophy alleles toward the parent's realized diet (c.inSrc). 0 = byte-identical pure jitter. Live regime 0.05-0.15, hard ceiling 0.25.
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
@@ -710,6 +713,17 @@ namespace ProceduralWorld.Life
         // biomass removed from the field. At 0 -> grazeDeplete (today's small concentration-fraction, byte-identical).
         // At 1 -> the full ingest (biomass removed == biomass whose energy was banked -> conservation).
         internal static float GrazeDepleteFrac(float grazeDeplete, float grazeStockCouple) => Mathf.Lerp(grazeDeplete, 1f, grazeStockCouple);
+        // Chemo (vent-mat) intake, flux-bounded (Task 3, byte-neutral behind ventFluxCouple): at 0 -> today's
+        // ventGrazeRate*B chemo energy (byte-identical, decoupled from the biomass actually removed -- the mint).
+        // At 1 -> assimChemo * ventCaloric * removed, where removed is the SAME quantity depleted from the mat
+        // (ventGrazeImpact * B * share * palat * cDt) -> energy is bounded by the caloric content of what's taken.
+        internal static float ChemoIntake(float ventGrazeRate, float B, float share, float palat, float fe, float herb, float cDt,
+                                           float assimChemo, float ventCaloric, float ventGrazeImpact, float ventFluxCouple)
+        {
+            float removed = ventGrazeImpact * B * share * palat * cDt;   // == the mat-depletion quantity (Deplete's argument), left untouched at the call site
+            return Mathf.Lerp(ventGrazeRate * B * share * palat * fe * herb * cDt,
+                               assimChemo * ventCaloric * removed, ventFluxCouple);
+        }
         // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
         internal static float BodyRadius(Ent e) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, e.mBodyEval), 1f / 3f);
 
@@ -1421,7 +1435,9 @@ namespace ProceduralWorld.Life
                     float palat = Palatability(Mathf.Clamp01(c.eff[F_Crack]), Mathf.Clamp01(c.eff[F_Detox]),
                                                ventMat.ToughAt(v), ventMat.ToxicAt(v));
                     float share = (c.prox * c.area * chemo) / sumProx[v];   // the mat's yield is SPLIT among its grazers -> smooth density-dependence, no boom-bust
-                    float chemoIntake = ventGrazeRate * B * share * palat * fe * herb * cDt;
+                    // Task 3: ventFluxCouple=0 -> ChemoIntake == today's ventGrazeRate*B*share*palat*fe*herb*cDt
+                    // (byte-identical). Ramped toward 1, energy is bounded by assimChemo*ventCaloric*(biomass removed).
+                    float chemoIntake = ChemoIntake(ventGrazeRate, B, share, palat, fe, herb, cDt, assimChemo, ventCaloric, ventGrazeImpact, ventFluxCouple);
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
                     c.inSrc[(int)Src.Bacteria] += chemoIntake;   // OBSERVATION-ONLY: mat-grazing = eating bacteria (Src.Bacteria)
