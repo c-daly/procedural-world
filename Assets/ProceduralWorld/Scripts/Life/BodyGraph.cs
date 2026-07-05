@@ -205,6 +205,22 @@ namespace ProceduralWorld.Life
         const float finK    = 1f;
         const float muscleK = 0.6f;
 
+        // Task 18a (byte-neutral behind fineUcurveGain): fineness -> streamline response, SHARED by BOTH this
+        // Measure() (swimProxy) and OceanColony.StreamlineOf (agility). At gain 0 it reproduces today's MONOTONE
+        // Lerp(0.7,1.3) over fineness [1.5,8] EXACTLY. Ramped to 1 it becomes a drag U-curve PEAKED at finenessOpt
+        // ~= 4.5 (the classic minimum-drag fineness ratio): streamline falls off for BOTH too-slender (skin-friction
+        // dominated) and too-stubby (form-drag dominated) bodies. BodyGraph is Unity-light with no OceanColony access,
+        // so the knob is a const here and both duplicate Lerps route through this one helper.
+        internal const float fineUcurveGain = 0f;
+        const float finenessOpt = 4.5f;
+        internal static float StreamlineFineness(float fineness, float gain)
+        {
+            float monotone = Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, fineness));
+            float d = (fineness - finenessOpt) / finenessOpt;
+            float uCurve = Mathf.Max(0.5f, 1.3f - 0.6f * d * d);
+            return Mathf.Lerp(monotone, uCurve, gain);
+        }
+
         // Single-pass measurement: one recursive DFS accumulating all five aggregates PLUS the new shape
         // descriptors. The five base aggregates are accumulated EXACTLY as before (byte-identical lines);
         // the descriptors are ADDED on top in the same walk. propArea + the propulsive depth span are walked
@@ -256,7 +272,7 @@ namespace ProceduralWorld.Life
             float thrust = (finK * propArea + muscleK * mass) * swimFreq * waveCoherence;
             float drag   = girth * girth * (1f + dragFromAsym * asymmetry);
             float hydro  = Mathf.Sqrt(thrust / (drag + 1e-3f));
-            float streamline = Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, fineness));
+            float streamline = StreamlineFineness(fineness, fineUcurveGain);   // Task 18a: gain 0 == the monotone Lerp (byte-identical)
             float swimProxy = streamline * hydro;
 
             return new Morpho

@@ -459,6 +459,72 @@ namespace ProceduralWorld.Life.Tests
                 $"SI mechanical cost-of-transport must be physical (pre-fix over-scale ~10^3, excluded by >150x); got {cotSI:F4} J/(kg*m)");
         }
 
+        // =====================================================================================
+        // TASK 18 -- latent morphology heuristics (byte-neutral at each gain=0 default)
+        // =====================================================================================
+
+        [Test]
+        public void Task18a_streamline_fineness_identity_at_gain0_and_Ucurve_at_gain1()
+        {
+            // (a) gain 0 reproduces today's monotone Lerp(0.7,1.3) over fineness [1.5,8] EXACTLY.
+            foreach (float f in new[] { 1f, 2f, 4.5f, 6f, 8f, 12f })
+            {
+                float monotone = Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, f));
+                Assert.That(BodyGenome.StreamlineFineness(f, 0f), Is.EqualTo(monotone).Within(1e-6f),
+                    $"gain 0 must reproduce the monotone streamline exactly (f={f})");
+            }
+            Assert.That(BodyGenome.fineUcurveGain, Is.EqualTo(0f), "the shipped default knob must be byte-neutral");
+
+            // (b) gain 1 is a U-curve PEAKED at ~4.5: the optimum beats BOTH a stubbier and a much slenderer body,
+            // inverting the monotone verdict (which rated fineness 12 highest).
+            float atOpt = BodyGenome.StreamlineFineness(4.5f, 1f);
+            float atStubby = BodyGenome.StreamlineFineness(1.5f, 1f);
+            float atSlender = BodyGenome.StreamlineFineness(12f, 1f);
+            Assert.That(atOpt, Is.GreaterThan(atStubby), "U-curve peaks above the stubby end");
+            Assert.That(atOpt, Is.GreaterThan(atSlender), "U-curve peaks above the over-slender end (monotone did the opposite)");
+        }
+
+        [Test]
+        public void Task18b_agility_fineness_identity_at_gain0_and_inverted_sign_at_gain1()
+        {
+            // (a) gain 0 -> the blended factor IS the streamline factor (byte-identical).
+            Assert.That(OceanColony.AgilityFinenessFactor(0.9f, 5f, 0f), Is.EqualTo(0.9f).Within(1e-6f));
+
+            // (b) gain 1 -> agility DECREASES with fineness (slender = sluggish), the OPPOSITE sign to swim-speed's
+            // streamline response -- proving speed and agility use split fineness responses.
+            float agilStubby = OceanColony.AgilityFinenessFactor(0.9f, 1.5f, 1f);
+            float agilSlender = OceanColony.AgilityFinenessFactor(0.9f, 8f, 1f);
+            Assert.That(agilStubby, Is.GreaterThan(agilSlender), "agility must fall as fineness rises at gain 1");
+
+            // swim-speed streamline RISES from fineness 1.5->8 while agility FALLS -> opposite signs (the split).
+            float speedStubby = BodyGenome.StreamlineFineness(1.5f, 0f);
+            float speedSlender = BodyGenome.StreamlineFineness(8f, 0f);
+            Assert.That(speedSlender, Is.GreaterThan(speedStubby), "swim-speed streamline rises with fineness");
+        }
+
+        [Test]
+        public void Task18d_segment_ellipsoid_mass_identity_at_gain0_and_pi6_at_gain1()
+        {
+            float box = 2.5f;
+            Assert.That(SwimEval.SegmentMass(box, 0f), Is.EqualTo(box).Within(1e-6f), "gain 0 == box mass (byte-identical)");
+            Assert.That(SwimEval.SegmentMass(box, 1f), Is.EqualTo(box * Mathf.PI / 6f).Within(1e-5f), "gain 1 == (pi/6) ellipsoid mass");
+            Assert.That(SwimEval.ellipMassGain, Is.EqualTo(0f), "shipped default byte-neutral");
+        }
+
+        [Test]
+        public void Task18d_body_radius_identity_at_gain0_and_geometry_at_gain1()
+        {
+            float mBody = 0.5f, girth = 0.3f, length = 2.4f;   // slender body
+            float cube = 0.5f * Mathf.Pow(mBody, 1f / 3f);
+            Assert.That(OceanColony.BodyRadiusOf(mBody, girth, length, 0f), Is.EqualTo(cube).Within(1e-6f),
+                "gain 0 == today's unit-density-cube half-side (byte-identical)");
+
+            float geom = 0.5f * Mathf.Pow(girth * girth * length, 1f / 3f);
+            Assert.That(OceanColony.BodyRadiusOf(mBody, girth, length, 1f), Is.EqualTo(geom).Within(1e-6f),
+                "gain 1 == spheroid equivalent-sphere radius from girth+length");
+            Assert.That(geom, Is.Not.EqualTo(cube).Within(1e-3f), "a slender body's geometry radius differs from the cube estimate -- the mis-sizing the fix targets");
+        }
+
         // ---------- comparers ----------
         static System.Collections.Generic.IEqualityComparer<Vector3> Vec() => new VecCmp();
         sealed class VecCmp : System.Collections.Generic.IEqualityComparer<Vector3>

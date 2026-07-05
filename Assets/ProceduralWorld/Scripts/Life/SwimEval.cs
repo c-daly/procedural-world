@@ -80,6 +80,13 @@ namespace ProceduralWorld.Life
                                     // regardless of genes, blocking efficient-gait evolution. jAmp now maps DIRECTLY to
                                     // ampDeg so amplitude + head->tail taper can evolve under the loco cost (form-is-function).
 
+        // Task 18d (byte-neutral behind ellipMassGain): segment INERTIAL mass model. At gain 0 -> the box mass
+        // (scx*scy*scz*density, == live rb.mass) EXACTLY. Ramped to 1, scale by pi/6 so the SAME segment is an
+        // ELLIPSOID for BOTH inertia and hydrodynamics (volEllipsoid already uses pi/6), removing the pi/6~=0.5236
+        // box-vs-ellipsoid mismatch. SwimEval is a standalone file, so the knob is an internal const here.
+        internal const float ellipMassGain = 0f;
+        internal static float SegmentMass(float boxMass, float gain) => boxMass * Mathf.Lerp(1f, Mathf.PI / 6f, gain);
+
         /// One reconstructed body part: a scaled unit sphere = ellipsoid, with its rest pose in body frame,
         /// its ellipsoid volume, its box inertial mass (matching live rb.mass), and its diagonal added-mass
         /// tensor (Lamb k-factors * rho * V). Pure data -- no Unity object behind it.
@@ -162,7 +169,7 @@ namespace ProceduralWorld.Life
 
             float a = scx * 0.5f, b = scy * 0.5f, c = scz * 0.5f;
             float volEllipsoid = (Mathf.PI / 6f) * scx * scy * scz;             // (pi/6)(2a)(2b)(2c)
-            float massBox = Mathf.Max(0.1f, scx * scy * scz * p.density);       // live rb.mass (SwimmerBuilder.cs:116)
+            float massBox = SegmentMass(Mathf.Max(0.1f, scx * scy * scz * p.density), ellipMassGain);   // live rb.mass (SwimmerBuilder.cs:116); Task 18d: ellipMassGain=0 -> box mass (byte-identical)
 
             // anisotropic drag reference areas (local frame): area perpendicular to each local axis.
             float areaX = scy * scz;   // lateral (broadside on local x)

@@ -85,6 +85,7 @@ namespace ProceduralWorld.Life
         // sim-mass. prey.mBodyEval is in SIM-MASS units (SwimEval.BodyMass, deflated ~250x by the density gene), so pair here.
         internal const float tissueEnergyDensity = 5_000_000f;
         public float strikeReach   = 0.8f; // extra strike range beyond summed body radii (m): must stay close -> closing SPEED matters (live-tuned)
+        public float bodyRadiusGeomGain = 0f;  // Task 18d: 0 == BodyRadius is the unit-density-cube half-side (byte-identical). 1 -> a geometry radius from girth+length so slender bodies aren't sized as compact cubes for strike reach.
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
         [Range(0f, 1f)] public float densityBrake = 1f;   // ARTIFICIAL density brake strength. 1 = full (reproduction -> 0 as a guild fills its carryingCap share); 0 = REMOVED -> reproduction is purely energy/food-gated and the colony self-limits at the NATURAL food carrying capacity (no artificial governor; maxCount stays only as a hard perf safety ceiling).
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
@@ -137,6 +138,7 @@ namespace ProceduralWorld.Life
         public float agilK = 0.5f;        // compactness contribution to agility
         public float swimGainMax = 1f;    // ramp denominator; swimGain01 = clamp01(swimGain / swimGainMax)
         public float massAgilK = 0.15f;   // mass (inertia) penalty on agility: heavier bodies turn slower
+        public float agilFineSignGain = 0f;  // Task 18b: 0 == agility uses StreamlineOf (byte-identical). 1 -> agility DECREASES with fineness (AgilityFromFineness): slender bodies carry more longitudinal inertia + smaller control surfaces -> turn slower. Split from swim-speed's fineness response (which wants +fineness).
         // Leg A FarTick form-fitness dials (Task 12). ALL default to 0 = identity (byte-identical to pre-Task-12 behavior).
         public float swimCostK = 0f;       // A2: niche-gated propulsion drag-tax multiplier (sessile guilds gated to ≈0)
         public float escapeAgility = 0f;   // A3: agile-escape factor; multiplies (1+sizeDefense*bulk) -- armored OR fast
@@ -605,12 +607,17 @@ namespace ProceduralWorld.Life
             // Leg A form cache: copy Morpho shape descriptors (Task 11); consumed by FarTick form-fitness terms (Tasks 12+)
             e.fineness    = m.fineness;
             e.girth       = m.girth;
+            e.length      = m.length;   // Task 18d: cache axial length for geometry BodyRadius (byte-neutral at bodyRadiusGeomGain=0; unread there)
             e.propArea    = m.propArea;
             e.asymmetry   = m.asymmetry;
             e.compactness = m.compactness;
             e.swimProxy   = m.swimProxy;
             // agility: compact + streamlined = agile; heavy = slow to turn (mass ~ inertia)
-            e.agility     = (1f + agilK * m.compactness) * StreamlineOf(m) / (1f + massAgilK * m.mass);
+            // Task 18b: at agilFineSignGain=0 -> streamAgil == StreamlineOf(m) (byte-identical). Ramped to 1, agility
+            // uses AgilityFromFineness (DECREASES with fineness) -- the correct sign for turning inertia, split from
+            // swim-speed's fineness response which wants +fineness.
+            float streamAgil = AgilityFinenessFactor(StreamlineOf(m), m.fineness, agilFineSignGain);
+            e.agility     = (1f + agilK * m.compactness) * streamAgil / (1f + massAgilK * m.mass);
             // Ramped form-speed: at swimGain=0 → locoCoef=effBenefit, formSpeed=1, clamp disabled
             // → e.speed == (vent?riftSpeed:driftSpeed)*(1+effBenefit*eff[F_Loco]) == today exactly.
             float swimGain01 = Mathf.Clamp01(swimGain / Mathf.Max(1e-3f, swimGainMax));
@@ -818,7 +825,15 @@ namespace ProceduralWorld.Life
             aerobicScopeMax > 0f ? Mathf.Min(burn, aerobicScopeMax * metabolicRate * mass * cDt) : burn;
         // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
         internal static float BodyRadius(float mBodyEval) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, mBodyEval), 1f / 3f);
-        internal static float BodyRadius(Ent e) => BodyRadius(e.mBodyEval);   // Ent overload delegates -> byte-identical
+        // Task 18d (byte-neutral behind bodyRadiusGeomGain): at gain 0 -> today's unit-density-cube half-side
+        // (0.5*mBodyEval^(1/3)) EXACTLY. Ramped to 1 -> the equivalent-sphere radius of a spheroid with transverse
+        // scale `girth` and axial `length` (volume ~ girth^2*length), so slender bodies stop being sized as compact
+        // cubes for strike-range / encounter reach. BodyRadiusOf is pure (float args) for unit testing.
+        internal static float BodyRadiusOf(float mBodyEval, float girth, float length, float bodyRadiusGeomGain) =>
+            Mathf.Lerp(0.5f * Mathf.Pow(Mathf.Max(1e-3f, mBodyEval), 1f / 3f),
+                       0.5f * Mathf.Pow(Mathf.Max(1e-3f, girth * girth * length), 1f / 3f),
+                       bodyRadiusGeomGain);
+        float BodyRadius(Ent e) => BodyRadiusOf(e.mBodyEval, e.girth, e.length, bodyRadiusGeomGain);
         // Task 10 gape-limited prey-size gate (pure/testable). GapeCap = predator gape (mouth == Morpho.intake) * its own
         // body radius, so a bigger / wider-mouthed predator can take bigger prey; PreySize = the prey's body radius.
         // OverGape is guarded by gapeLimitGain>0 at both call sites -> at the default 0 it returns false -> byte-identical.
@@ -1082,9 +1097,17 @@ namespace ProceduralWorld.Life
         static float Palatability(float crack, float detox, float tough, float toxic)
             => (1f - tough * (1f - crack)) * (1f - toxic * (1f - detox));
 
+        // Task 18b: agility-vs-fineness response, OPPOSITE sign to StreamlineOf/swim-speed. Slender (high fineness)
+        // bodies carry more longitudinal inertia + smaller control surfaces relative to length -> turn SLOWER. Maps
+        // fineness [1.5,8] -> [1.3,0.7] (stubby=agile, slender=sluggish); same range as StreamlineOf so it is a clean
+        // swap. AgilityFinenessFactor blends it in behind agilFineSignGain (gain 0 == the streamline factor exactly).
+        internal static float AgilityFromFineness(float fineness) => Mathf.Lerp(1.3f, 0.7f, Mathf.InverseLerp(1.5f, 8f, fineness));
+        internal static float AgilityFinenessFactor(float streamlineFactor, float fineness, float agilFineSignGain)
+            => Mathf.Lerp(streamlineFactor, AgilityFromFineness(fineness), agilFineSignGain);
+
         // Streamline multiplier: slender bodies (high fineness) cruise faster; stubby ones pay drag.
         // Maps fineness [1.5, 8] → [0.7, 1.3]. Used by ResetEnt to set e.agility at birth.
-        float StreamlineOf(Morpho m) => Mathf.Lerp(0.7f, 1.3f, Mathf.InverseLerp(1.5f, 8f, m.fineness));
+        float StreamlineOf(Morpho m) => BodyGenome.StreamlineFineness(m.fineness, BodyGenome.fineUcurveGain);   // Task 18a: shared U-curve helper (gain 0 == the old monotone Lerp, byte-identical)
 
         // Leg C cosine speciation helpers ---
         // 7-D body-plan vector built from cached Ent form fields.
