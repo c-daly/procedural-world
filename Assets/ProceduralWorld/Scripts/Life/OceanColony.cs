@@ -23,6 +23,9 @@ namespace ProceduralWorld.Life
         public float startEnergy = 6f, reproEnergy = 13f;
         public float carryingCap = 3000f;   // density-dependent reproduction brake: reproduction chance falls to 0 as pop -> carryingCap, so births can't run to maxCount no matter how weak/escaped predation is (route-independent fix for the population explosion). maxCount stays the hard safety ceiling.
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
+        // Task 13 (byte-neutral at these defaults): Kleiber sub-linear basal MASS exponent with a magnitude-preserving pivot.
+        public float kleiberExp = 1f;         // basal mass exponent. 1 -> linear (byte-identical); ~0.75-0.9 -> sub-linear (Kleiber) allometry.
+        public float kleiberRefMass = 1f;     // pivot mass for the Pow; at exp=1 & refMass=1, Pow(mass/1,1)==mass exactly -> magnitude preserved.
         // larvalScatter: fraction of offspring that broadcast-scatter to a RANDOM vent column at a RANDOM depth (sampling
         // ANY niche) instead of their trophy zone. Makes the spatially-isolated vent niche reachable for live-crossing
         // (most scattered larvae die in the wrong zone; a seed-carrier that lands where a new food is abundant survives
@@ -81,7 +84,11 @@ namespace ProceduralWorld.Life
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
         [Range(0f, 1f)] public float densityBrake = 1f;   // ARTIFICIAL density brake strength. 1 = full (reproduction -> 0 as a guild fills its carryingCap share); 0 = REMOVED -> reproduction is purely energy/food-gated and the colony self-limits at the NATURAL food carrying capacity (no artificial governor; maxCount stays only as a hard perf safety ceiling).
         public float carnUpkeep = 0.6f;   // hunting apparatus + activity: predation is metabolically expensive -> a trophic pyramid, not all-apex
+        // Metabolism fidelity (Task 11; byte-neutral at these defaults):
+        public float metBaseFloor = 0f;      // Max floor on metBase=1/(1+0.5*F_Met). 0 -> Max(0,x)=x (byte-identical); >0 stops high F_Met driving basal to 0.
+        public float aerobicScopeMax = 0f;   // ceiling on the FINAL burn = aerobicScopeMax*metabolicRate*mass*cDt. 0 -> disabled (byte-identical); e.g. 5 caps sustained burn at ~5x SMR.
         public float sizeDefense = 2.5f;   // how strongly mass protects against predation -- size is a BIG help, not an absolute shield
+        public float carnCostLinearBlend = 0f;   // Task 12 (byte-neutral): 0 -> carnivory^2 upkeep (today's super-linear quadratic); 1 -> linear carnivory upkeep so dabblers pay proportionally more.
         public float crushMargin = 0.15f, crushRate = 2f, crushHeal = 0.4f;   // pressure CRUSH: structural damage past tolerance+margin, heals in safe water
         public float electroKill = 0.6f, lateralEvade = 0.7f;   // electroreception -> hunting bonus (pinpoint kill); lateral line -> evade the strike
         public float huntBase = 0.3f;   // hunt-acuity FLOOR (was a hardcoded 0.8): keep LOW so Perception/senses dominate acuity -- a near-blind carnivore hunts poorly, so senses get SELECTED and the blanket predation pressure falls (prey get room to evolve evasion). The detect-vs-evade arms race lives in this number.
@@ -724,6 +731,11 @@ namespace ProceduralWorld.Life
         // Carnivory-scaled seize (Task 1, byte-neutral behind seizeCarnBlend): super-linear so only committed
         // carnivores subdue prey quickly -- matches the mean-field carnivory-squared hunt gate elsewhere.
         internal static float SeizeScale(float carnivory) => carnivory * carnivory;
+        // Sub-linear (Kleiber) basal mass scaling (Task 13, byte-neutral behind kleiberExp/kleiberRefMass). At the
+        // defaults kleiberRefMass=1 & kleiberExp=1 -> 1*Mathf.Pow(mass/1,1)==mass exactly (mass/1 is exact and
+        // Math.Pow special-cases y==1 to return x), so it drops straight back into the linear metabolicRate*mass.
+        // kleiberExp<1 with a pivot gives allometric basal ~ mass^exp; the ref pivot preserves magnitude at exponent 1.
+        internal static float BasalMass(float mass, float kleiberRefMass, float kleiberExp) => kleiberRefMass * Mathf.Pow(mass / kleiberRefMass, kleiberExp);
         // Graze-deplete/energy coupling (Task 2, byte-neutral behind grazeStockCouple): the FRACTION of ingested
         // biomass removed from the field. At 0 -> grazeDeplete (today's small concentration-fraction, byte-identical).
         // At 1 -> the full ingest (biomass removed == biomass whose energy was banked -> conservation).
@@ -765,6 +777,15 @@ namespace ProceduralWorld.Life
         // into the surface-sourced snow field.
         internal static float CorpseSnowDepthWeight(float cy, float seaY, float lightDepth, float corpseSnowDepthGain) =>
             Mathf.Lerp(1f, Mathf.Clamp01(1f - (seaY - cy) / lightDepth), corpseSnowDepthGain);
+        // Metabolic-efficiency basal fraction with a floor (Task 11, byte-neutral behind metBaseFloor). metBase =
+        // 1/(1+0.5*F_Met) is already bounded to (0,1] for the non-negative efficiency trait; metBaseFloor default 0 ->
+        // Mathf.Max(0f, positive)==positive bit-for-bit, so high F_Met can no longer drive basal metabolism to 0.
+        internal static float MetBaseFloored(float effMet, float metBaseFloor) => Mathf.Max(metBaseFloor, 1f / (1f + 0.5f * effMet));
+        // Aerobic-scope ceiling on the FINAL total burn (Task 11, byte-neutral behind aerobicScopeMax). Default 0 ->
+        // the guard short-circuits and burn is returned untouched (no FP op runs). >0 -> burn is capped at
+        // aerobicScopeMax multiples of the neutral (linear) basal metabolicRate*mass*cDt, bounding the uncapped dELoco.
+        internal static float AerobicCeil(float burn, float aerobicScopeMax, float metabolicRate, float mass, float cDt) =>
+            aerobicScopeMax > 0f ? Mathf.Min(burn, aerobicScopeMax * metabolicRate * mass * cDt) : burn;
         // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
         internal static float BodyRadius(float mBodyEval) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, mBodyEval), 1f / 3f);
         internal static float BodyRadius(Ent e) => BodyRadius(e.mBodyEval);   // Ent overload delegates -> byte-identical
@@ -774,6 +795,13 @@ namespace ProceduralWorld.Life
         internal static float GapeCap(float predMouth, float predMBodyEval) => predMouth * BodyRadius(predMBodyEval);
         internal static bool OverGape(float predMouth, float predMBodyEval, float preyMBodyEval, float gapeLimitGain) =>
             gapeLimitGain > 0f && BodyRadius(preyMBodyEval) > GapeCap(predMouth, predMBodyEval);
+        // Carnivory metabolic upkeep term (Task 12, byte-neutral behind carnCostLinearBlend). The Lerp sits BETWEEN
+        // the two carnivory factors so at blend 0 (Lerp(carnivory,1,0)==carnivory exact) the expression collapses to
+        // 1 + ((carnUpkeep*carnivory)*carnivory), reproducing today's 1+carnUpkeep*c*c with the SAME left-to-right
+        // grouping (float multiply is non-associative, so this ordering — not carnUpkeep*(c*c) — is what preserves
+        // byte-identity). At blend 1 the middle factor is 1 -> linear 1+carnUpkeep*carnivory.
+        internal static float CarnCost(float carnivory, float carnUpkeep, float carnCostLinearBlend) =>
+            1f + carnUpkeep * Mathf.Lerp(carnivory, 1f, carnCostLinearBlend) * carnivory;
 
         // Task 9 predation transfer (byte-neutral behind bodyEnergyBlend): at 0 -> transferFrac*preyEnergy (reserve-based,
         // today). At 1 -> transferFrac*tissueEnergyDensity*preyMass, so a big-bodied prey with a starved reserve is still
@@ -1570,10 +1598,10 @@ namespace ProceduralWorld.Life
                 }
 
                 float invest = c.invSum;   // perf: == InvestSum(c.eff); eff is immutable post-birth, cached in ResetEnt
-                float metBase = 1f / (1f + 0.5f * c.eff[F_Met]);                                  // metabolic efficiency lowers the burn
+                float metBase = MetBaseFloored(c.eff[F_Met], metBaseFloor);                      // metabolic efficiency lowers the burn (floored at metBaseFloor, Task 11)
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
-                float carnCost = 1f + carnUpkeep * c.carnivory * c.carnivory;   // sub-linear: dabbler pays tiny upkeep; committed hunter still pays full carnUpkeep at carnivory=1
+                float carnCost = CarnCost(c.carnivory, carnUpkeep, carnCostLinearBlend);   // Task 12: quadratic (blend 0, byte-identical) -> linear (blend 1) carnivory upkeep; feeds BOTH burn branches
                 // (Task 7) The A2 niche-gated dragTax proxy is retired: it was computed here but consumed ONLY by the
                 // LocoCostGain==0 else-branch, which is inert in the committed scene (LocoCostGain=0.05 -> the honest
                 // physical-debit if-branch runs). Removed at the source so a future LocoCostGain=0 cannot resurrect a
@@ -1587,7 +1615,7 @@ namespace ProceduralWorld.Life
                     // sessile/gait-gated like the proxy. Every eval-derived value is sanitized to finite before use;
                     // a species with no cached SwimPerf yet contributes ΔE_loco = 0. NOTE: ΔE_loco is computed ONLY on
                     // this branch -- a non-swimmer's ΔE_loco can be Inf and Lerp(x, Inf, 0) would be NaN.
-                    float burnBase = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;   // burn WITHOUT the dragTax factor
+                    float burnBase = metabolicRate * BasalMass(c.mass, kleiberRefMass, kleiberExp) * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;   // burn WITHOUT the dragTax factor (Kleiber mass exponent, Task 13)
                     float dELoco = 0f;
                     if (c.body != null)
                     {
@@ -1634,7 +1662,7 @@ namespace ProceduralWorld.Life
                 {
                     // HARD BRANCH gain 0 (legacy; INERT in the committed scene where LocoCostGain=0.05). Burn WITHOUT the
                     // retired dragTax proxy (Task 7) -- if gain is ever set to 0, loco cost is simply absent here.
-                    burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;
+                    burn = metabolicRate * BasalMass(c.mass, kleiberRefMass, kleiberExp) * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;
                     // [LOCO] REALIZED-cost census (OBSERVATIONAL). gain==0 so the burn above is byte-identical and we
                     // CHARGE NOTHING here. When logLoco is on, compute the SAME un-scaled water-relative dELoco the
                     // gain>0 path would and fold its loco/basal into the window accumulator -- to populate the [LOCO]
@@ -1659,6 +1687,9 @@ namespace ProceduralWorld.Life
                 // READ only on LocoCostGain>0 -> byte-identical at the gain-0 default. Decoupled from the swim-cache
                 // hit so dist is always exactly one tick of movement (no spawn-to-first-hit jump when gain is raised).
                 c.posLoco = c.pos;
+                // Aerobic-scope ceiling (Task 11): cap the FINAL burn (basal + loco) here, AFTER the if/else, so it
+                // governs BOTH the live LocoCostGain Lerp branch and the inert else branch. Default 0 -> unchanged.
+                burn = AerobicCeil(burn, aerobicScopeMax, metabolicRate, c.mass, cDt);
                 c.burnThisTick = burn;
                 c.energy -= burn;
                 if (c.energy > energyCap) c.energy = energyCap;
