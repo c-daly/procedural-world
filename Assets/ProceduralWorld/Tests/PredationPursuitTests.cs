@@ -28,20 +28,21 @@ namespace ProceduralWorld.Life.Tests
         [Test]
         public void PredTake_is_reserve_based_at_gain_0()
         {
-            Assert.AreEqual(0.6f * 5f, OceanColony.PredTake(0.6f, 5f, 5_000_000f, 0.001f, 0f), 1e-4f,
-                "bodyEnergyBlend=0 -> yield == transferFrac*prey.energy (byte-identical)");
+            Assert.AreEqual(0.6f * 5f, OceanColony.PredTake(0.6f, 5f, OceanColony.bodyEnergyPerMass, 0.001f, 0f), 1e-4f,
+                "bodyEnergyBlend=0 -> yield == transferFrac*prey.energy (byte-identical, density Lerp'd out)");
         }
 
-        // Task 9: at gain 1 a big-bodied prey with a nearly-empty reserve is worth its tissue, not its reserve.
+        // Task 9: at gain 1 a big-bodied prey with a nearly-empty reserve is worth its BODY, not its reserve.
         [Test]
-        public void PredTake_tracks_body_tissue_at_gain_1()
+        public void PredTake_tracks_body_energy_at_gain_1()
         {
-            float reserveYield = OceanColony.PredTake(0.6f, 0.01f, 5_000_000f, 0.001f, 0f);
-            float tissueYield  = OceanColony.PredTake(0.6f, 0.01f, 5_000_000f, 0.001f, 1f);
-            Assert.AreEqual(0.6f * 5_000_000f * 0.001f, tissueYield, 1e-1f,
-                "gain 1 -> transferFrac*tissueEnergyDensity*mBodyEval");
-            Assert.Greater(tissueYield, reserveYield,
-                "a starved big-bodied prey yields far more tissue energy than its reserve");
+            const float tf = 0.6f, starvedReserve = 0.01f, preyMass = 0.3f;
+            float reserveYield = OceanColony.PredTake(tf, starvedReserve, OceanColony.bodyEnergyPerMass, preyMass, 0f);
+            float bodyYield    = OceanColony.PredTake(tf, starvedReserve, OceanColony.bodyEnergyPerMass, preyMass, 1f);
+            Assert.AreEqual(tf * OceanColony.bodyEnergyPerMass * preyMass, bodyYield, 1e-4f,
+                "gain 1 -> transferFrac*bodyEnergyPerMass*mBodyEval");
+            Assert.Greater(bodyYield, reserveYield,
+                "a starved big-bodied prey yields far more body-energy than its momentary reserve");
         }
 
         // Task 1: SeizeScale is the pure carnivory->seize-rate curve (super-linear: carnivory^2). A near-herbivore
@@ -53,8 +54,8 @@ namespace ProceduralWorld.Life.Tests
             Assert.Greater(OceanColony.SeizeScale(0.9f), 0.5f, "apex carnivore seizes fast");
         }
 
-        // Task 10: OverGape rejects prey whose body radius exceeds the predator's gape (mouth * predator body radius).
-        // Guarded by gapeLimitGain>0, so at 0 it never rejects (byte-identical).
+        // Task 10 (Fix P2): OverGape rejects prey whose body radius exceeds the predator's gape LENGTH
+        // (GapeRatio * gape-area / predator-radius = L^2/L = L). Guarded by gapeLimitGain>0 -> at 0 never rejects.
         [Test]
         public void OverGape_is_disabled_at_gain_0()
         {
@@ -62,14 +63,42 @@ namespace ProceduralWorld.Life.Tests
                 "gapeLimitGain=0 -> no prey rejected on size (byte-identical)");
         }
 
-        // Task 10: at gain 1 a big prey overwhelms a small predator's gape while a small prey fits a big wide-mouthed one.
+        // Task 10: at gain 1 a big prey overwhelms a small predator's gape while a small prey fits. Inputs are
+        // PHYSICALLY CONSISTENT (mouth is a gape AREA ~ L^2, so a small body carries a small mouth).
         [Test]
         public void OverGape_rejects_oversize_and_admits_fitting_prey_at_gain_1()
         {
-            Assert.IsTrue(OceanColony.OverGape(predMouth: 1f, predMBodyEval: 0.001f, preyMBodyEval: 1f, gapeLimitGain: 1f),
+            Assert.IsTrue(OceanColony.OverGape(predMouth: 0.1f, predMBodyEval: 0.1f, preyMBodyEval: 1f, gapeLimitGain: 1f),
                 "a big prey exceeds a small predator's gape -> rejected");
-            Assert.IsFalse(OceanColony.OverGape(predMouth: 2f, predMBodyEval: 1f, preyMBodyEval: 0.001f, gapeLimitGain: 1f),
+            Assert.IsFalse(OceanColony.OverGape(predMouth: 0.1f, predMBodyEval: 0.1f, preyMBodyEval: 0.01f, gapeLimitGain: 1f),
+                "a small prey fits the same predator's gape -> admitted");
+            Assert.IsFalse(OceanColony.OverGape(predMouth: 1f, predMBodyEval: 1f, preyMBodyEval: 0.01f, gapeLimitGain: 1f),
                 "a small prey fits a big wide-mouthed predator -> admitted");
+        }
+
+        // LAW (Fix P2): gape is a LENGTH that scales LINEARLY with predator size (Werner 1974; Mittelbach 1981).
+        // Isometrically doubling the predator (all linear dims x2 -> gape AREA x4, body volume/mBodyEval x8) must
+        // scale the gape cap x2 (a length), NOT x8 (its mass). Distinguishes the L^2/L=L fix from the prior L^2*L=L^3.
+        [Test]
+        public void GapeCap_scales_linearly_with_predator_size()
+        {
+            float baseCap    = OceanColony.GapeCap(predMouth: 0.2f,      predMBodyEval: 0.1f);
+            float doubledCap = OceanColony.GapeCap(predMouth: 0.2f * 4f, predMBodyEval: 0.1f * 8f);
+            Assert.AreEqual(2f, doubledCap / baseCap, 1e-4f,
+                "gape scales with predator LENGTH (x2), not its mass (x8) -> dimension-correct L^2/L");
+        }
+
+        // LAW (Fix P1): capture yield tracks prey BODY MASS (the size refuge) at a scale the reserve can represent.
+        // Bigger prey yields strictly more, and a typical prey lands BELOW energyCap (16) so the size gradient survives
+        // the clamp -- the physical 5e6 density saturated every capture flat, erasing the very signal Task 9 exists for.
+        [Test]
+        public void PredTake_yield_is_size_graded_below_the_reserve_cap()
+        {
+            const float tf = 0.6f, blend = 1f, energyCap = 16f;
+            float small = OceanColony.PredTake(tf, 0f, OceanColony.bodyEnergyPerMass, 0.1f, blend);
+            float large = OceanColony.PredTake(tf, 0f, OceanColony.bodyEnergyPerMass, 0.5f, blend);
+            Assert.Greater(large, small, "yield increases with prey body mass -> size refuge");
+            Assert.Less(large, energyCap, "a typical prey's yield stays below energyCap so the clamp preserves the size gradient");
         }
 
         // Task 1: with seizeCarnBlend fully ramped to 1 (rate = gripRate * SeizeScale(carnivory)) and the COMMITTED

@@ -109,5 +109,30 @@ namespace ProceduralWorld.Life.Tests
             float largePerMass = OceanColony.BasalMass(64f, 1f, 0.75f) / 64f;
             Assert.Greater(smallPerMass, largePerMass, "exponent<1 gives large bodies a lower basal-per-mass");
         }
+
+        // LAW (Kleiber 1932): basal metabolic rate ∝ M^exponent. The scaling RATIO is a pure invariant, independent
+        // of the pivot: BasalMass(k*M)/BasalMass(M) == k^exponent. This enshrines the exponent itself.
+        [Test]
+        public void BasalMass_obeys_the_Kleiber_scaling_ratio()
+        {
+            foreach (float refM in new[] { 1f, 4f })
+            {
+                float lo = OceanColony.BasalMass(2f, refM, 0.75f);
+                float hi = OceanColony.BasalMass(8f, refM, 0.75f);   // 4x the mass
+                Assert.AreEqual(Mathf.Pow(4f, 0.75f), hi / lo, 1e-4f,
+                    "M^0.75: quadrupling mass multiplies basal by 4^0.75 (pivot-independent Kleiber invariant)");
+            }
+        }
+
+        // LAW (Fix M1): the magnitude-preserving pivot. BasalMass(refMass, refMass, exp) == refMass for ANY exponent,
+        // so anchoring refMass at the population's characteristic mass keeps the N=300 basal magnitude where it was
+        // calibrated (the old refMass=1 preserved it only at mass==1, mis-scaling every real body when exp<1).
+        [Test]
+        public void BasalMass_preserves_the_anchor_at_the_characteristic_pivot()
+        {
+            foreach (float exp in new[] { 0.7f, 0.75f, 0.9f, 1f })
+                Assert.AreEqual(4f, OceanColony.BasalMass(4f, 4f, exp), 1e-4f,
+                    "at mass==refMass the pivot preserves magnitude for any exponent -> anchor held at the characteristic mass");
+        }
     }
 }

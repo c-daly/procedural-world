@@ -24,8 +24,14 @@ namespace ProceduralWorld.Life
         public float carryingCap = 3000f;   // density-dependent reproduction brake: reproduction chance falls to 0 as pop -> carryingCap, so births can't run to maxCount no matter how weak/escaped predation is (route-independent fix for the population explosion). maxCount stays the hard safety ceiling.
         public float metabolicRate = 0.25f, mutationRate = 0.12f, energyCap = 16f, disperseBase = 0.12f, disperseCostPerM = 0.002f;
         // Task 13 (byte-neutral at these defaults): Kleiber sub-linear basal MASS exponent with a magnitude-preserving pivot.
-        public float kleiberExp = 1f;         // basal mass exponent. 1 -> linear (byte-identical); ~0.75-0.9 -> sub-linear (Kleiber) allometry.
-        public float kleiberRefMass = 1f;     // pivot mass for the Pow; at exp=1 & refMass=1, Pow(mass/1,1)==mass exactly -> magnitude preserved.
+        public float kleiberExp = 1f;         // basal MASS exponent (Kleiber 1932: metabolic rate ∝ M^0.75; fish 0.7-0.9). 1 -> linear (byte-identical); set ~0.75-0.9 to activate sub-linear allometry (giants pay less per kg -> size refuge).
+        // FIX M1 (2026-07-05): kleiberRefMass is the magnitude-PRESERVING pivot and MUST equal the population's
+        // characteristic body mass so the N=300 anchor (0.30 W/kg) is preserved WHERE it was calibrated. BasalMass =
+        // refMass*(mass/refMass)^exp preserves magnitude only AT mass==refMass; the old refMass=1 (arbitrary) rescaled a
+        // typical creature's basal by mass^(exp-1) the moment exp<1 was set (census mean c.mass ≈ 4 at seed 20260621),
+        // drifting the whole budget off the anchor. Default now the characteristic mass. Byte-neutral: at exp=1,
+        // refMass*(mass/refMass)==mass, and refMass=4 is a power of 2 so the /4,*4 scalings are bit-exact.
+        public float kleiberRefMass = 4f;
         // larvalScatter: fraction of offspring that broadcast-scatter to a RANDOM vent column at a RANDOM depth (sampling
         // ANY niche) instead of their trophy zone. Makes the spatially-isolated vent niche reachable for live-crossing
         // (most scattered larvae die in the wrong zone; a seed-carrier that lands where a new food is abundant survives
@@ -78,12 +84,18 @@ namespace ProceduralWorld.Life
         public float gapeLimitGain = 0f;
         public float transferFrac  = 0.6f; // fraction of victim energy delivered to the predator on capture (economy knob, NOT the N anchor)
         // Task 9 (byte-neutral behind bodyEnergyBlend): 0 = take == transferFrac*prey.energy (today's reserve-based yield);
-        // 1 = take == transferFrac*tissueEnergyDensity*prey.mBodyEval (yield tracks prey BODY size, not its momentary reserve).
+        // 1 = take == transferFrac*bodyEnergyPerMass*prey.mBodyEval (yield tracks prey BODY size, not its momentary reserve).
         public float bodyEnergyBlend = 0f;
-        // FROZEN tissue-energy measurement (code-edit recalibration only, like SimUnits.EtaMuscle): wet tissue ~6 kJ/g =
-        // 6e6 J/kg; * KgPerSimMass(250 kg/simmass) / JoulesPerSimEnergy(mr=0.25)=300 J/simenergy = 5e6 sim-energy per
-        // sim-mass. prey.mBodyEval is in SIM-MASS units (SwimEval.BodyMass, deflated ~250x by the density gene), so pair here.
-        internal const float tissueEnergyDensity = 5_000_000f;
+        // bodyEnergyPerMass: capture yield per unit prey body-mass. LAW: predation yield = AE * body tissue calories,
+        // which scale with structural mass (Lindeman 1942 trophic transfer; wet tissue ~6 kJ/g, Schmidt-Nielsen 1997).
+        // FIX P1 (2026-07-05): the physically-exact density is 6e6 J/kg * KgPerSimMass(250) / JoulesPerSimEnergy(300)
+        // = 5e6 sim-energy/sim-mass, but the sim's reserve currency is ABSTRACT (energyCap=16 is an avowedly-abstract
+        // reservoir constant per SimUnits, NOT N-anchored), so 5e6*preyMass (>>16) made EVERY capture saturate the cap
+        // -> the size-refuge signal Task 9 exists to create was ERASED by the energyCap clamp. APPROX: until Task 8
+        // anchors reserves in real joules ∝ M, express body-energy in the reserve currency: ~energyCap/transferFrac so a
+        // ~unit-mass prey just saturates the reserve and smaller (typical) prey yield a SIZE-GRADED amount BELOW the cap
+        // (the refuge survives). Restore 5_000_000f once Task 8 lands. Byte-neutral: only the bodyEnergyBlend>0 path reads it.
+        internal const float bodyEnergyPerMass = 30f;   // ≈ energyCap(16)/transferFrac(0.6) = 26.7, rounded up
         public float strikeReach   = 0.8f; // extra strike range beyond summed body radii (m): must stay close -> closing SPEED matters (live-tuned)
         public float bodyRadiusGeomGain = 0f;  // Task 18d: 0 == BodyRadius is the unit-density-cube half-side (byte-identical). 1 -> a geometry radius from girth+length so slender bodies aren't sized as compact cubes for strike reach.
         public float[] nicheCapFrac = { 0.60f, 0.12f, 0.30f };   // PER-GUILD carrying-cap fractions of carryingCap, by trophy [0=photo/drifters, 1=chemo/rifters, 2=detritus/snow]. The density brake is per-GUILD so the dominant guild can't crowd the small guilds out of one shared cap (each is bounded by its own resource share).
@@ -834,10 +846,17 @@ namespace ProceduralWorld.Life
                        0.5f * Mathf.Pow(Mathf.Max(1e-3f, girth * girth * length), 1f / 3f),
                        bodyRadiusGeomGain);
         float BodyRadius(Ent e) => BodyRadiusOf(e.mBodyEval, e.girth, e.length, bodyRadiusGeomGain);
-        // Task 10 gape-limited prey-size gate (pure/testable). GapeCap = predator gape (mouth == Morpho.intake) * its own
-        // body radius, so a bigger / wider-mouthed predator can take bigger prey; PreySize = the prey's body radius.
+        // Task 10 gape-limited prey-size gate (pure/testable). LAW: gape-limited piscivory — a predator ingests prey up
+        // to a body radius set by its GAPE, and gape scales with predator LENGTH (Werner 1974; Mittelbach 1981).
+        // FIX P2 (2026-07-05): mouth == Morpho.intake is a summed gape AREA (Σ size.x*size.z ∝ L², BodyGraph MeasureWalk).
+        // The prior GapeCap = mouth*BodyRadius was AREA*LENGTH = L³ compared to the prey's radius (L): dimensionally
+        // inconsistent, and it made a predator's admissible prey grow as its MASS not its LENGTH (2x the predator -> 8x
+        // the allowed prey radius). Dividing the gape AREA by the predator body radius gives a gape LENGTH (L²/L = L)
+        // that scales LINEARLY with predator size — the faithful allometry. GapeRatio is the dimensionless gape-to-body
+        // ratio (calibrated at activation). BodyRadius floors mBodyEval at 1e-3 so the divisor never -> 0.
         // OverGape is guarded by gapeLimitGain>0 at both call sites -> at the default 0 it returns false -> byte-identical.
-        internal static float GapeCap(float predMouth, float predMBodyEval) => predMouth * BodyRadius(predMBodyEval);
+        internal const float GapeRatio = 0.5f;
+        internal static float GapeCap(float predMouth, float predMBodyEval) => GapeRatio * predMouth / BodyRadius(predMBodyEval);
         internal static bool OverGape(float predMouth, float predMBodyEval, float preyMBodyEval, float gapeLimitGain) =>
             gapeLimitGain > 0f && BodyRadius(preyMBodyEval) > GapeCap(predMouth, predMBodyEval);
         // Carnivory metabolic upkeep term (Task 12, byte-neutral behind carnCostLinearBlend). The Lerp sits BETWEEN
@@ -849,10 +868,11 @@ namespace ProceduralWorld.Life
             1f + carnUpkeep * Mathf.Lerp(carnivory, 1f, carnCostLinearBlend) * carnivory;
 
         // Task 9 predation transfer (byte-neutral behind bodyEnergyBlend): at 0 -> transferFrac*preyEnergy (reserve-based,
-        // today). At 1 -> transferFrac*tissueEnergyDensity*preyMass, so a big-bodied prey with a starved reserve is still
-        // worth its tissue (restores the size-refuge). transferFrac doubles as AE. Pure/testable; preyMass = prey.mBodyEval.
-        internal static float PredTake(float transferFrac, float preyEnergy, float tissueEnergyDensity, float preyMass, float bodyEnergyBlend) =>
-            Mathf.Lerp(transferFrac * preyEnergy, transferFrac * tissueEnergyDensity * preyMass, bodyEnergyBlend);
+        // today). At 1 -> transferFrac*bodyEnergyPerMass*preyMass, so a big-bodied prey with a starved reserve is still
+        // worth its tissue -> restores the size-refuge (yield increases with prey body mass). transferFrac doubles as AE
+        // (Lindeman 1942). Pure/testable; preyMass = prey.mBodyEval. See bodyEnergyPerMass (Fix P1) for the reserve-scale.
+        internal static float PredTake(float transferFrac, float preyEnergy, float bodyEnergyPerMass, float preyMass, float bodyEnergyBlend) =>
+            Mathf.Lerp(transferFrac * preyEnergy, transferFrac * bodyEnergyPerMass * preyMass, bodyEnergyBlend);
         readonly System.Collections.Generic.List<(Ent pred, Ent prey)> _captures = new System.Collections.Generic.List<(Ent, Ent)>(64);
         int _capturesSinceLog;   // SP3 telemetry (observation-only): captures per log window, reset in the census
         // Task 4 mean-field HUNT gate (pure/testable): the legacy free-mint crowd bite is ACTIVE only when NOT
@@ -883,7 +903,7 @@ namespace ProceduralWorld.Life
             {
                 var (pred, prey) = _captures[k];
                 if (prey.energy <= 0f) continue;                       // already dead this tick (double-claim guard)
-                float take = PredTake(transferFrac, prey.energy, tissueEnergyDensity, prey.mBodyEval, bodyEnergyBlend);
+                float take = PredTake(transferFrac, prey.energy, bodyEnergyPerMass, prey.mBodyEval, bodyEnergyBlend);
                 pred.energy += take; pred.intakeThisTick += take;
                 if (pred.inSrc != null) pred.inSrc[(int)Src.Hunt] += take;   // OBSERVATION-ONLY
                 if (pred.energy > energyCap) pred.energy = energyCap;
