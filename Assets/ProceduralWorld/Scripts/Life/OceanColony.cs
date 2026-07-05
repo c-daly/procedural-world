@@ -44,6 +44,7 @@ namespace ProceduralWorld.Life
         public float filterGain = 0f;
         public int plantBands = 3;   // depth bands per plankton column (surface / mid / deep) -- the plant kingdom's vertical structure
         public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
+        public float corpseSnowDepthGain = 0f;   // Task 4b (byte-neutral at 0 -> ungated, today's SinkCorpse behavior exactly). Ramped toward 1, corpse-sink snow is depth-gated to the photic zone (CorpseSnowDepthWeight) so deep corpses stop leaking a bottom source into the surface-column snow field; faithful target 1.
         public float fecalToSnow = 0.12f;   // BIOLOGICAL PUMP: fraction of a grazer's ASSIMILATED intake egested as fecal detritus -> marine snow at its own column (sinks to the deep detritivores). Photo + chemo grazers only -- detritivores excluded (no same-trophic self-loop). Strictly lossy: a sub-1 fraction of already-eaten matter, added AFTER energy is banked so it is NEVER debited from the grazer -> D/R economics unchanged. Auto-scales with TOTAL consumption, so a healthy drifter colony genuinely feeds the snow guild.
         public float snowGrazeRate = 3.0f;   // detritivory CALORIC DENSITY: energy per unit marine-snow biomass (kept below plankton's -> detritus is a scarcity subsidy, not richer than sunlight)
         public float assimSnow = 0.3f;   // detritivore assimilation efficiency (<1): energy credited = assimSnow * snowGrazeRate * snow biomass INGESTED (Holling functional response below)
@@ -82,6 +83,7 @@ namespace ProceduralWorld.Life
         public float ventFluxCouple = 0f;   // Task 3 (byte-neutral behind this blend): 0 = today's ventGrazeRate*B chemo energy (byte-identical). 1 = flux-bounded conserved: assim * caloric * (biomass removed).
         public float assimChemo = 0.3f;     // chemo grazer assimilation efficiency (NONE existed before; only used when ventFluxCouple>0).
         public float ventCaloric = 60f;     // caloric density of grazed mat biomass (only used when ventFluxCouple>0).
+        public float ventFecalSnowGain = 1f;   // Task 4b (byte-neutral at 1 -> today's rifter fecal->snow pump retained exactly). Ramped toward 0, this bottom-source leak into the surface-column snow field is cut (the vent chemo shock stops cascading into the detritus web); faithful target 0.
         public float effBenefit = 0.7f, effUpkeep = 0.12f, effMut = 0.04f, assimRate = 0f;   // efficiency payoff per point, upkeep per point, mutation
         // assimRate: per-birth Baldwin pull of the child's trophy alleles toward the parent's realized diet (c.inSrc). 0 = byte-identical pure jitter. Live regime 0.05-0.15, hard ceiling 0.25.
         public float pressDepth = 180f, pressPenalty = 1.5f;                 // depth->pressure; metabolic tax for living below your tolerance
@@ -724,6 +726,17 @@ namespace ProceduralWorld.Life
             return Mathf.Lerp(ventGrazeRate * B * share * palat * fe * herb * cDt,
                                assimChemo * ventCaloric * removed, ventFluxCouple);
         }
+        // Rifter fecal->snow pump, gain-scaled (Task 4b, byte-neutral behind ventFecalSnowGain): at 1 -> today's
+        // chemoIntake*fecalToSnow pump into the surface-column snow field (byte-identical). At 0 -> the bottom
+        // leak is cut (this vent-column fecal source no longer mints snow at all).
+        internal static float VentFecalSnow(float chemoIntake, float fecalToSnow, float ventFecalSnowGain) =>
+            chemoIntake * fecalToSnow * ventFecalSnowGain;
+        // Photic-zone depth gate on the corpse->snow sink (Task 4b, byte-neutral behind corpseSnowDepthGain): at 0 ->
+        // weight is always 1 (today's ungated SinkCorpse, byte-identical). At 1 -> 1 at the surface (cy==seaY),
+        // falling linearly to 0 at/below lightDepth metres down, so a deep corpse no longer leaks a bottom source
+        // into the surface-sourced snow field.
+        internal static float CorpseSnowDepthWeight(float cy, float seaY, float lightDepth, float corpseSnowDepthGain) =>
+            Mathf.Lerp(1f, Mathf.Clamp01(1f - (seaY - cy) / lightDepth), corpseSnowDepthGain);
         // Body radius from the reconstructed mass (isometric length scale); strike range = summed radii + strikeReach.
         internal static float BodyRadius(Ent e) => 0.5f * Mathf.Pow(Mathf.Max(1e-3f, e.mBodyEval), 1f / 3f);
 
@@ -1441,7 +1454,7 @@ namespace ProceduralWorld.Life
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
                     c.inSrc[(int)Src.Bacteria] += chemoIntake;   // OBSERVATION-ONLY: mat-grazing = eating bacteria (Src.Bacteria)
-                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, chemoIntake * fecalToSnow);   // fecal pump: rifters egest near their vent column too
+                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, VentFecalSnow(chemoIntake, fecalToSnow, ventFecalSnowGain));   // fecal pump: rifters egest near their vent column too (Task 4b: ventFecalSnowGain-scaled bottom-source cut)
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * cDt);
                     // Direct symbiotic chemosynthesis: creature hosts endosymbionts drawing its proximity share of
                     // the vent's direct-flux allocation. ventDirectShare=0 (default) -> no energy added (safe default).
@@ -1848,7 +1861,9 @@ namespace ProceduralWorld.Life
         {
             if (marineSnow == null) return;
             float loop = (c.troph == 2) ? 0.05f : 1f;   // perf: c.troph == TrophyOf(c). a detritivore's own corpse barely re-seeds snow -> the guild is bounded by EXTERNAL input (plankton senescence + surface/vent corpses), never self-amplifying
-            marineSnow.Produce(c.pos.x, c.pos.z, c.mass * snowFromDeath * eaten * loop);
+            // Task 4b: photic-zone depth gate (byte-neutral at corpseSnowDepthGain=0 -> weight==1 always) so a corpse
+            // sinking below the photic zone stops leaking a bottom source into the surface-column snow field.
+            marineSnow.Produce(c.pos.x, c.pos.z, c.mass * snowFromDeath * eaten * loop * CorpseSnowDepthWeight(c.pos.y, seaY, lightDepth, corpseSnowDepthGain));
         }
 
         // The dominant energy base: 0 photo (sunlit plankton), 1 chemo (vent mat), 2 detritus (marine snow).
