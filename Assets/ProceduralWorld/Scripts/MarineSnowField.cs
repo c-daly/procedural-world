@@ -58,6 +58,9 @@ namespace ProceduralWorld
 
         public void Produce(float x, float z, float amount) { if (float.IsNaN(amount) || float.IsInfinity(amount) || amount <= 0f) return; int i = Idx(x, z); snow[i] = Mathf.Min(cap, snow[i] + amount); }   // guard: never inject NaN/Inf into the shared snow field
         public float ConcentrationAt(float x, float z) => snow[Idx(x, z)];
+        // Task 14: smooth sub-cell FORAGING read (bilinear across the 4 neighbouring columns, wrap-torus). The
+        // cell-quantized ConcentrationAt above stays the graze/deplete path (conservation); this is sensing-only.
+        public float ConcentrationBilinearAt(float x, float z) => GridMath.BilinearAt(snow, x, z, worldSize, cell, n);
         public float ConcentrationAtCell(int ci) => snow[ci];   // index-aligned read (for PlanktonField's organic resource column)
         public void Deplete(float x, float z, float amount) { if (float.IsNaN(amount) || float.IsInfinity(amount) || amount <= 0f) return; int i = Idx(x, z); snow[i] = Mathf.Max(0f, snow[i] - amount); }   // guard: never inject NaN/Inf into the shared snow field
         public int Cells => n * n;

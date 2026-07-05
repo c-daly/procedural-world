@@ -64,7 +64,11 @@ namespace ProceduralWorld.Life
         [Header("SP3 — persistent-pursuit predation (default 0 = byte-identical; smallWorld only)")]
         public float EncounterGain = 0f;   // 0 = legacy mean-field predation (bite + predPressure roll). >0 = contact-based pursuit/capture (Task 4).
         public float senseRadius   = 35f;  // MAX prey-detection / predator-alarm radius (XZ), reached only by a keen sensor; light-gated (live-tuned)
+        public float senseRadiusPerModality = 0f;   // Task 17: 0 = detection reach uses the aggregate Perception=max(vision,smell) (byte-identical). >0 blends a per-modality reach (each modality scaled by its own reach multiplier).
+        public float senseSightMul = 1f, senseSmellMul = 1f;   // Task 17 per-modality reach multipliers. Defaults 1 -> per-modality reduces EXACTLY to max(vision,smell).
+        public float senseLateralMul = 0f, senseElectroMul = 0f;   // Task 17: lateral line / electroreception are SHORT-range: excluded from reach by default (0). Clamp01 (in SenseRadiusOf) keeps reach <= senseRadius == the hash cell for any multiplier.
         public float senseRangeFloor = 0.25f; // FAITHFUL detection coupling: effective range = senseRadius*(floor + (1-floor)*clamp01(Perception)). A near-blind creature detects at only floor*senseRadius; senses now EXTEND range (not just flip a binary gate) -> the sensory gene finally PAYS, on both sides (predator finds prey, prey flees sooner) -> the sensory + speed arms race can ignite. Capped at senseRadius so query radius <= hash cell (no candidate-set blowup).
+        public float senseBilinear = 0f;   // Task 14: 0 = cell-quantized prey/snow sensing (byte-identical). >0 blends a smooth bilinear forage read so a sub-cell probe climbs a real gradient. Graze/deplete stays cell-quantized.
         public float gripRate      = 1f;   // grip gained per second while in strike range (live-tuned)
         public float releaseRate   = 2.5f; // grip decayed per second out of strike range (>> gripRate so a prey that breaks contact ESCAPES fast: net grip only rises while in-range >71% of the time)
         public float gripThreshold = 2.5f; // grip needed to convert (~ seconds of HELD contact): capture now demands sustained pursuit -> SPEED decides (live-tuned)
@@ -97,6 +101,7 @@ namespace ProceduralWorld.Life
         public float baroWobble = 18f;   // pressure SENSE: poor baroreception -> you can't hold your depth (drift off-layer, toward the crush)
         public float neutralDensity = 4f, buoyancyForce = 2.5f, densityCrushScale = 0.06f;   // density: buoyancy (gas floats, solid sinks) + crush resistance
         public float lightDepth = 80f;   // sunlight fades to dark by this depth -> vision dies below it, the deep must use other senses
+        public float visionLux = 0f;   // Task 16: 0 = linear light ramp (byte-identical). >0 blends a Beer-Lambert exp(-depth/lightDepth) attenuation into LightAt so deep vision fades faster and Perception tilts toward smell.
         public float ventGrazeRate = 60f, ventGrazeImpact = 0.1f, matCap = 2.5f, matGrowth = 0.7f;   // vent yield high enough that a vent feeds a small COLONY (the share-split keeps total depletion constant regardless of grazer count, so no boom-bust)
         public float ventFluxCouple = 0f;   // Task 3 (byte-neutral behind this blend): 0 = today's ventGrazeRate*B chemo energy (byte-identical). 1 = flux-bounded conserved: assim * caloric * (biomass removed).
         public float assimChemo = 0.3f;     // chemo grazer assimilation efficiency (NONE existed before; only used when ventFluxCouple>0).
@@ -648,15 +653,40 @@ namespace ProceduralWorld.Life
         readonly System.Collections.Generic.Dictionary<int, Ent> _byId = new System.Collections.Generic.Dictionary<int, Ent>(1024);
         Ent LiveTarget(int id) => id >= 0 && _byId.TryGetValue(id, out var e) ? e : null;
         static float Dist2XZ(Vector3 a, Vector3 b) { float dx = a.x - b.x, dz = a.z - b.z; return dx * dx + dz * dz; }
+        // Task 16: pure light curve shared by all 5 vision sites (Perception / SeesBy / DetectGate / predPressure /
+        // cAcuity) so ONE knob governs the channel. visionLux=0 -> the original linear ramp (1 at surface, 0 at
+        // lightDepth = byte-identical); >0 blends a Beer-Lambert exp(-depth/lightDepth) attenuation.
+        internal static float LightCurve(float depth, float lightDepth, float visionLux)
+        {
+            float linear = Mathf.Clamp01(1f - depth / lightDepth);
+            return visionLux > 0f ? Mathf.Lerp(linear, Mathf.Clamp01(Mathf.Exp(-depth / lightDepth)), visionLux) : linear;
+        }
+        float LightAt(float y) => LightCurve(seaY - y, lightDepth, visionLux);
         // light-gated detection (deep = refuge unless smell/electro), mirrors cAcuity's gate shape
         float DetectGate(Ent pred, Ent prey)
         {
-            float light = Mathf.Clamp01(1f - (seaY - pred.pos.y) / lightDepth);
+            float light = LightAt(pred.pos.y);
             return huntBase * light + Perception(pred) + electroKill * pred.eff[F_Electro];
         }
         // Effective detection radius: senses EXTEND range (not just open a binary gate). floor*senseRadius when blind,
         // rising to senseRadius for a keen sensor -> the sensory gene confers a continuous, selectable advantage.
-        float SenseRadiusOf(Ent c) => senseRadius * (senseRangeFloor + (1f - senseRangeFloor) * Mathf.Clamp01(Perception(c)));
+        // Task 17: pure, EditMode-testable blend of the aggregate Perception (gain 0 = byte-identical) toward a
+        // per-modality reach (each modality scaled by its own reach multiplier). The caller's Clamp01 keeps reach
+        // <= senseRadius == the SpatialHash cell, so any multiplier > 1 still cannot blow up the candidate set.
+        internal static float DetectReach(float aggregate, float sight, float smell, float lateral, float electro,
+                                          float sightMul, float smellMul, float lateralMul, float electroMul, float perModalityGain)
+        {
+            if (perModalityGain <= 0f) return aggregate;
+            float per = Mathf.Max(Mathf.Max(sight * sightMul, smell * smellMul), Mathf.Max(lateral * lateralMul, electro * electroMul));
+            return Mathf.Lerp(aggregate, per, perModalityGain);
+        }
+        float SenseRadiusOf(Ent c)
+        {
+            float light = LightAt(c.pos.y);
+            float p = DetectReach(Perception(c), c.eff[F_Sense] * light, c.eff[F_Smell], c.eff[F_Lateral], c.eff[F_Electro],
+                                  senseSightMul, senseSmellMul, senseLateralMul, senseElectroMul, senseRadiusPerModality);
+            return senseRadius * (senseRangeFloor + (1f - senseRangeFloor) * Mathf.Clamp01(p));
+        }
         int AcquireNearestPrey(Ent c)
         {
             int cnt = _predHash.Query(c.body.Center, SenseRadiusOf(c), _predBuf);   // detection range scales with THIS predator's senses
@@ -1416,7 +1446,7 @@ namespace ProceduralWorld.Life
                         if (pe0 > 1e-4f)
                             c.energy -= predConserve * prevHuntTake[cell] * (c.energy / pe0);   // each prey loses its energy-share of what hunters extracted last tick; shares sum to 1 over the cell -> total removed == predConserve*prevHuntTake[cell] (exact conservation). Drained-to-<=0 prey die via the EXISTING starvation path.
                     }
-                    predPressure[cell] += c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory^2 (only committed carnivores hunt); huntBase floor now LIGHT-GATED so the innate hunt fails in the dark -> only smell/electro predators threaten prey in the deep -> the dark is a prey REFUGE. + A4 agility (huntAgility=0 -> identity)
+                    predPressure[cell] += c.carnivory * c.carnivory * (huntBase * LightAt(c.pos.y) + Perception(c) + electroKill * c.eff[F_Electro]) + huntAgility * c.agility;   // carnivory^2 (only committed carnivores hunt); huntBase floor now LIGHT-GATED so the innate hunt fails in the dark -> only smell/electro predators threaten prey in the deep -> the dark is a prey REFUGE. + A4 agility (huntAgility=0 -> identity)
                     // Fused host-identity accumulation (byte-neutral: only when avActive).
                     if (avActive)
                     {
@@ -1446,7 +1476,7 @@ namespace ProceduralWorld.Life
                 // audit #13: cache post-move cell + perception + acuity ONCE per creature (positions are now final for this tick)
                 int cCell = plankton.CellOf(c.pos.x, c.pos.z);
                 float cPerc = Perception(c);
-                float cAcuity = c.carnivory * c.carnivory * (huntBase * Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth) + cPerc + electroKill * c.eff[F_Electro]);   // carnivory^2 + LIGHT-GATED huntBase floor (matches predPressure): the innate hunt fails in the dark, so the deep is a prey refuge; smell/electro still hunt there
+                float cAcuity = c.carnivory * c.carnivory * (huntBase * LightAt(c.pos.y) + cPerc + electroKill * c.eff[F_Electro]);   // carnivory^2 + LIGHT-GATED huntBase floor (matches predPressure): the innate hunt fails in the dark, so the deep is a prey refuge; smell/electro still hunt there
                 c.intakeThisTick = 0f;   // reset per-tick intake accumulator (Task 5 [CAP] log)
                 if (c.inSrc != null) System.Array.Clear(c.inSrc, 0, c.inSrc.Length);   // OBSERVATION-ONLY: reset per-source intake (realized-diet instrumentation; byte-neutral)
 
@@ -1928,7 +1958,13 @@ namespace ProceduralWorld.Life
             return dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector3.zero;
         }
 
-        float SnowAt(float x, float z) => marineSnow != null ? marineSnow.ConcentrationAt(x, z) : 0f;
+        float SnowAt(float x, float z)
+        {
+            if (marineSnow == null) return 0f;
+            float cellRead = marineSnow.ConcentrationAt(x, z);
+            if (senseBilinear <= 0f) return cellRead;
+            return Mathf.Lerp(cellRead, marineSnow.ConcentrationBilinearAt(x, z), senseBilinear);
+        }
 
         // Microbivory weight: how strongly a creature grazes co-located PLANKTON (microbes) via the photo branch.
         // A surface phototroph grazes by F_Photo as today; a deep F_Detritus microbe-grazer additionally eats the
@@ -2009,13 +2045,22 @@ namespace ProceduralWorld.Life
         // still climb toward richer water; grazing/depletion still read the cell-quantized DensityAt. (Prey/snow
         // remain cell-quantized -- same latent issue, fix alongside if hunters/detritivores show the symptom.)
         float Sense3(int mode, float x, float z, int band) => mode == 1 ? PreyAt(x, z) : mode == 2 ? SnowAt(x, z) : plankton.DensityBilinearAt(x, z, band);
-        float PreyAt(float x, float z) => (preyMass != null) ? preyMass[plankton.CellOf(x, z)] : 0f;
+        // Task 14: blend the cell-quantized read (byte-identical at senseBilinear=0) toward a smooth bilinear read so
+        // a sub-cell forage probe reads a real prey gradient. The graze/capture path (preyMass[cCell]) stays quantized.
+        float PreyAt(float x, float z)
+        {
+            if (preyMass == null) return 0f;
+            float cellRead = preyMass[plankton.CellOf(x, z)];
+            if (senseBilinear <= 0f) return cellRead;
+            float bilinear = GridMath.BilinearAt(preyMass, x, z, _worldSize, _worldSize / plankton.Rows, plankton.Rows);
+            return Mathf.Lerp(cellRead, bilinear, senseBilinear);
+        }
 
         // What you can FIND at range -- only the long-range finders: sight (needs light) or smell (dark-ok).
         // Lateral line + electroreception are short-range and earn their keep elsewhere (evasion / the kill).
         float Perception(Ent c)
         {
-            float light = Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth);
+            float light = LightAt(c.pos.y);
             float vision = c.eff[F_Sense] * light;   // eyes, long range, but only in the light
             float smell = c.eff[F_Smell] * 1.0f;     // chemoreception, dark-ok -- the deep's finder (un-penalized 0.8->1.0: the deep guilds need a sense that beats F_Feed in the dark, else they're selected against senses and drag the average to 0)
             return Mathf.Max(vision, smell);
@@ -2023,7 +2068,7 @@ namespace ProceduralWorld.Life
 
         string SeesBy(Ent c)
         {
-            float light = Mathf.Clamp01(1f - (seaY - c.pos.y) / lightDepth);
+            float light = LightAt(c.pos.y);
             float[] s = { c.eff[F_Sense] * light, c.eff[F_Smell], c.eff[F_Lateral], c.eff[F_Electro] };
             string[] w = { "sight", "smell", "lateral line", "electroreception" };
             int b = 0; for (int i = 1; i < s.Length; i++) if (s[i] > s[b]) b = i;
