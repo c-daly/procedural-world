@@ -1527,9 +1527,10 @@ namespace ProceduralWorld.Life
                 float pressure = Mathf.Clamp01((seaY - c.pos.y) / pressDepth);                    // deep water crushes
                 float pressTax = 1f + pressPenalty * Mathf.Max(0f, pressure - Mathf.Clamp01(c.eff[F_Press]));   // pay until you tolerate the depth
                 float carnCost = 1f + carnUpkeep * c.carnivory * c.carnivory;   // sub-linear: dabbler pays tiny upkeep; committed hunter still pays full carnUpkeep at carnivory=1
-                // A2 niche-gated drag-tax: propulsive fins cost upkeep only for niches that actively use them.
-                // swimCostK=0 → dragTax=1 → byte-identical to pre-Task-12 burn. (fix C3: sessile guilds gate≈0.)
-                float dragTax = 1f + swimCostK * SessileGate(c) * c.propArea * c.genome.swimFreq / Mathf.Max(c.mass, 0.2f);
+                // (Task 7) The A2 niche-gated dragTax proxy is retired: it was computed here but consumed ONLY by the
+                // LocoCostGain==0 else-branch, which is inert in the committed scene (LocoCostGain=0.05 -> the honest
+                // physical-debit if-branch runs). Removed at the source so a future LocoCostGain=0 cannot resurrect a
+                // non-unity dragTax (swimCostK=0.3 would make it != 1). The SP2 live loco debit is the cost path now.
                 // ENERGY-ANCHOR HARD BRANCH (Phase 0). LocoCostGain default 0 -> the byte-identical live path.
                 float burn;
                 if (LocoCostGain > 0f)
@@ -1584,8 +1585,9 @@ namespace ProceduralWorld.Life
                 }
                 else
                 {
-                    // HARD BRANCH gain 0 (= live, swimCostK=0.3): the EXACT current burn float ops, byte-for-byte.
-                    burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * dragTax * cDt;
+                    // HARD BRANCH gain 0 (legacy; INERT in the committed scene where LocoCostGain=0.05). Burn WITHOUT the
+                    // retired dragTax proxy (Task 7) -- if gain is ever set to 0, loco cost is simply absent here.
+                    burn = metabolicRate * c.mass * (metBase + effUpkeep * invest) * pressTax * carnCost * cDt;
                     // [LOCO] REALIZED-cost census (OBSERVATIONAL). gain==0 so the burn above is byte-identical and we
                     // CHARGE NOTHING here. When logLoco is on, compute the SAME un-scaled water-relative dELoco the
                     // gain>0 path would and fold its loco/basal into the window accumulator -- to populate the [LOCO]
