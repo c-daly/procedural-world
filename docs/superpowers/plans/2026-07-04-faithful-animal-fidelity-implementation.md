@@ -191,6 +191,27 @@ Because `EncounterGain=1` gates the mean-field HUNT block off, `huntTake` stays 
 
 > **NEEDS-A-CLOSER-READ:** a *predation-kill egestion* (route `(1−AE)·take` to snow on a capture) is **not** in the verified findings. The death→snow pump already exists (`SinkCorpse`, `OceanColony.cs:1822`, mass-denominated). If the owner wants kill-egestion beyond corpse-sinking, trace `ResolveCaptures :731-736` fresh before adding.
 
+### Task 4b: Marine-snow surface-sourcing fidelity (cut two bottom leaks — byte-neutral, AHEAD of the Task 5 re-cal)
+
+**Why (traced + measured 2026-07-05, spec open-Q #9):** the snow field is a 2-D surface-column stock whose intended sources (plankton senescence + surface death) are correctly implemented, but two spurious *bottom* sources leak into it — the rifter fecal pump (`:1444`) and the un-depth-gated corpse sink (`:1851`). These transmit the chemo-mint shock into the detritus web; killing the mint in isolation extinct-ed drifters/snow-feeders *because of this coupling*. Fix them, then the chemo re-cal (Task 5) stops cascading.
+
+**Files:** `OceanColony.cs` (two call sites + two knobs + two pure helpers), `MarineSnowField.cs` untouched. Test: `Assets/ProceduralWorld/Tests/MarineSnowSourcingTests.cs` (new) + golden (owner).
+
+**Interfaces / Produces:**
+- `public float ventFecalSnowGain = 1f;` — fraction of the rifter fecal→snow pump retained. Byte-neutral at **1** (today); faithful target **0**.
+- `public float corpseSnowDepthGain = 0f;` — blend of the photic-zone depth-gate on `SinkCorpse`. Byte-neutral at **0** (ungated, today); faithful target **1**.
+- `internal static float VentFecalSnow(float chemoIntake, float fecalToSnow, float ventFecalSnowGain) => chemoIntake * fecalToSnow * ventFecalSnowGain;`
+- `internal static float CorpseSnowDepthWeight(float cy, float seaY, float lightDepth, float corpseSnowDepthGain)` → `Mathf.Lerp(1f, Mathf.Clamp01(1f - (seaY - cy) / lightDepth), corpseSnowDepthGain)` (photic=1 at surface, 0 below `lightDepth`).
+
+- [ ] **Step 1:** Add the two knobs + two `internal static` helpers next to `ChemoIntake`/`GrazeDepleteFrac`/`SeizeScale`.
+- [ ] **Step 2:** Call site `:1444` → `marineSnow.Produce(c.pos.x, c.pos.z, VentFecalSnow(chemoIntake, fecalToSnow, ventFecalSnowGain));`
+- [ ] **Step 3:** Call site `:1851` (`SinkCorpse`) → multiply the produced amount by `CorpseSnowDepthWeight(c.pos.y, seaY, lightDepth, corpseSnowDepthGain)`.
+- [ ] **Step 4:** `MarineSnowSourcingTests`: `VentFecalSnow` byte-neutral at gain 1 (== `chemoIntake*fecalToSnow`), 0 at gain 0; `CorpseSnowDepthWeight` byte-neutral at gain 0 (==1 for any depth), photic-surface=1 / deep=0 at gain 1, monotonic in depth.
+- [ ] **Step 5:** Compile-clean (Coplay `check_compile_errors`) + live byte-neutral smoke (defaults → committed baseline census) + golden (owner).
+- [ ] **Step 6: Commit** (`OceanColony.cs` + `MarineSnowSourcingTests.cs` only).
+
+> **Gate 4b:** at default knobs the census is byte-identical (golden green). Ramped (`ventFecalSnowGain→0`, `corpseSnowDepthGain→1`) the snow field draws only from surface senescence + photic death — verified live, and the decoupling hypothesis re-tested (kill the mint under the fix → drifters do NOT collapse).
+
 ### Task 5: Tier-1 coupled world re-calibration + gate
 
 - [ ] **Step 1:** Ramp `seizeCarnBlend`, `grazeStockCouple`, `ventFluxCouple` (+ Task 15 `egestCouple`) together — one coupled re-tune.
@@ -255,9 +276,9 @@ float dragTax = 1f + swimCostK * SessileGate(c) * c.propArea * c.genome.swimFreq
 - [ ] **Step 2:** Remove `* dragTax` from `:1542` + the `:1486` computation. Byte-neutral at the live config.
 - [ ] **Step 3: Golden — PASS unchanged.** **Step 4: Commit** `OceanColony.cs` — `refactor(loco): retire inert dragTax proxy from the else-branch burn`.
 
-### Task 8: Port the circulatory fin-lift channel into `StepLive` + ramp movement
+### Task 8: Port the circulatory fin-lift channel into `StepLive` (mirror `Step`, oracle re-baseline, no scalar)
 
-**Files:** `SwimEval.cs` `StepLive` (`:902-1009`). Tests: `SwimFinLiftTests` (extend), `EmbodiedOracleTests` (re-baseline), golden (re-baseline).
+**Files:** `SwimEval.cs` `StepLive`. Tests: `SwimFinLiftTests` (extend), `EmbodiedOracleTests` (re-baseline). NOT the LIFE-census golden -- it never runs `StepLive` (`smallWorld=false` + `maxAvatars=0`), so this change cannot touch it.
 
 **Verified current code:**
 ```csharp
@@ -277,26 +298,36 @@ Vector3 fThrustW = tReact * fwdWorld;                 // thrust at the tail tip
 
 **Mechanism (verified):** `StepLive` (embodied) has **no** `_finActive`/`tFin`/`pFin`/`CirculatoryLiftThrust` reference — thrust is `tReact`-only and the ledger is `pWake+wDrag`-only. Embodied bodies get self-start reactive thrust but no aspect-ratio foil-lift, and their `WorkDone/LiveWork` omits the fin's induced/profile wake. Fin geometry is already populated on the live path (no new plumbing to READ it).
 
-**Fix (verified insertion, mirrors Step exactly):**
+**Fix (mirrors the one-shot `Step` 1:1, using the EXISTING `_finActive` fin fields -- no new variable, no scalar, no threading):**
 ```csharp
-// after pWake at :932
+// after pWake at :932  -- call the SAME channel Step (:723-724) already calls
 float tFin = 0f, pFin = 0f;
-if (_finActive) tFin = FinLiftGain * CirculatoryLiftThrust(_finAL, _finAR, _finS, U, Vt, s, out pFin);
-// change :933
-Vector3 fThrustW = (tReact + tFin) * fwdWorld;   // tauYaw (:940) then credits the fin thrust automatically
-// change :1008
-LiveWork += (pWake + FinLiftGain * pFin + wDrag) * Dt;
+if (_finActive) tFin = CirculatoryLiftThrust(_finAL, _finAR, _finS, U, Vt, s, out pFin);
+// change :933  -- fin thrust joins the tail-tip thrust; tauYaw (:940) then credits it automatically
+Vector3 fThrustW = (tReact + tFin) * fwdWorld;
+// change :1008  -- add pFin to the work ledger; extend the finite-guard to pFin (mirror Step :772)
+if (IsFinite(pWake) && IsFinite(pFin) && IsFinite(wDrag)) LiveWork += (pWake + pFin + wDrag) * Dt;
 ```
 
-**Knob:** `FinLiftGain` (NEW — grep = 0 hits). Default `0.0` → `tFin=0`, `pFin` drops out → byte-identical. **`_finActive` alone cannot be the gate** (already true for every Surface-tail body via the ctor). Place as a SwimEval-internal const (keeps the file standalone) or thread through `CreateLive`. This changes BOTH cruise speed AND the metabolic loco cost (`WorkDone→LiveWork`), not render-only.
+**Why no `FinLiftGain` scalar (design change 2026-07-05):** the earlier byte-neutral-knob version threaded a global staging scalar through per-body construction (`OceanColony.finLiftGain` -> `CreateLive` -> `readonly` on `Sim`) purely to keep the embodied oracle bit-identical until a later flip. But `StepLive` is not in the determinism (LIFE-census) golden at all, and `EmbodiedOracleTests` is re-baselined on activation either way -- so the scalar bought nothing but plumbing. Port the channel directly (gated on the existing `_finActive`, exactly like `Step`) and re-baseline the oracle in the SAME commit with a fin-only diff check. A mutable `static` on `SwimEval` was never an option -- `OceanColony.cs:794` relies on SwimEval having NO mutable statics for `StepBodies` thread-safety.
 
-- [ ] **Step 1: Failing test** — extend `SwimFinLiftTests`: an embodied Surface-caudal-fin body driven via `StepLive` gains circulatory thrust at `FinLiftGain=1` (LiveWork/displacement matches the `Step` channel within tolerance); a Segment-only body's `StepLive` is bit-identical.
-- [ ] **Steps 2-4: FAIL → implement → PASS.**
-- [ ] **Step 5: `EmbodiedOracleTests` re-baseline** — Surface-fin bodies move differently; confirm the diff is fin-only (Segment bodies unchanged).
-- [ ] **Step 6: Coupled live ramp** — set `LocoCostGain=1`, `EtaMuscle=0.20`, `FinLiftGain=1` (dragTax already retired). Seed sweep, read `[LOCO]`: **acceptance = loco/basal cruise ~2–5× SMR** and mean cost-of-transport DECLINES under selection. If far off, re-calibrate world food productivity, NOT N/η.
-- [ ] **Step 7: Golden + oracle re-baseline + commit** `SwimEval.cs` + `SwimFinLiftTests.cs` + goldens.
+- [ ] **Step 1: Extend `SwimFinLiftTests`** -- an embodied Surface-caudal-fin body driven via `StepLive` gains circulatory thrust (its `LiveWork` / net displacement matches the one-shot `Step` fin channel within tolerance). A Segment-tail body's `StepLive` is BIT-IDENTICAL before/after (its `_finActive` is false, so its path is untouched) -- assert that explicitly.
+- [ ] **Step 2: Implement** the three-line port above.
+- [ ] **Step 3:** Run `SwimFinLiftTests` -- fin-body gains thrust PASSES, Segment-body identity PASSES.
+- [ ] **Step 4: Re-baseline `EmbodiedOracleTests`, verifying the diff is FIN-ONLY** -- Segment-tail oracle bit-identical; Surface-fin oracle changed AND physically plausible (faster and/or lower cost-of-transport from the added lift, not a blow-up). This fin-only check IS the safety net the dropped byte-neutral default stood in for. Sanity-check that folding `tFin` into `fThrustW` (hence into `tauYaw` at :940) does not destabilize yaw on a fin body.
+- [ ] **Step 5: Commit** `SwimEval.cs` + `SwimFinLiftTests.cs` + the re-baselined `EmbodiedOracleTests` golden. (Owner-run: the controller cannot execute the oracle to re-baseline it.)
 
-> **Gate 2:** `[LOCO]` loco/basal ∈ ~2–5× SMR at cruise across seeds; mean COT declines under selection; Segment-body oracle bit-identical, fin-body oracle re-baselined; golden re-baselined.
+> **Gate 8:** `StepLive` fin channel matches `Step`; Segment-tail bodies bit-identical (oracle + unit test); Surface-fin oracle re-baselined with a verified fin-only, physically-plausible diff. LIFE-census golden untouched (StepLive not exercised there).
+
+### Task 8b: Tier-2 coupled activation + movement-into-fitness gate
+
+The Tier-2 CODE is byte-neutral / oracle-only until the locomotion cost is switched on: Task 6 (eta divisor, `EtaMuscle=1`), Task 7 (dragTax retired), Task 8 (fin channel now live in `StepLive`). This is the ONE coupled live re-tune for the movement bundle -- the Tier-2 analogue of Task 5.
+
+- [ ] **Step 1: Activate the loco cost.** `LocoCostGain` 0.05 -> 1 (live/serialized `set_property`) AND `SimUnits.EtaMuscle` 1.0 -> faithful ~0.20 (a `const` edit + recompile -- the frozen-anchor way, NOT a live knob). Fin channel is already on from Task 8. Seed sweep.
+- [ ] **Step 2:** Read `[LOCO]`: acceptance = loco/basal ~2-5x SMR at cruise, and mean cost-of-transport DECLINES under selection over generations. If far off, re-calibrate WORLD food productivity, never `N` or `eta` (both frozen).
+- [ ] **Step 3:** Re-baseline the LIFE-census golden at the committed activated config (owner sign-off).
+
+> **Gate 2:** `[LOCO]` loco/basal in ~2-5x SMR at cruise across the seed sweep; mean COT declines under selection; LIFE-census golden re-baselined at the activated config.
 
 ---
 
