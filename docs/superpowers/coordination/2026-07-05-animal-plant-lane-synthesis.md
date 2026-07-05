@@ -48,9 +48,12 @@ these aren't one designer's taste; they're what the problem keeps forcing. Build
    the *ramped* behaviour obeys its law, so "byte-neutral success" can never mask a dead or wrong activation. It doesn't
    replace their live-verify loop; it backstops it where the logic is pure.
 2. **Representation-agnostic perception (the big one for coordination).** My animals perceive food via a `Sense` *query*,
-   not a field read — so the plant lane can freely **demote the plankton grid and add plant-organisms without touching
-   the animal.** Only `Sense.SenseFood`'s backing tracks the change. This de-risks their P3 grazer-adapter and P8
-   land-food: they reshape the substrate; the animal above the query is unchanged.
+   not a field read — so the animal is decoupled from how food is **represented**, not from whether it **exists**. When
+   they demote the plankton **strain grid's role** (macroscopic plants → organisms; strains → *microscopic-plankton
+   only*) and add plant-organisms, the animal's foraging doesn't break — only `Sense.SenseFood`'s backing re-points.
+   **`PlanktonField` stays the authoritative food-web base (their own plan); the query just needs a food surface to
+   read.** This de-risks their P3 grazer-adapter and P8 land-food: they change the *representation*, not the food's
+   existence; the animal above the query is unchanged.
 3. **Provenance discipline for equations** (cite the law; justify approximations) — already an owner rule; worth applying
    to the plant growth/variance ODEs too.
 
@@ -63,8 +66,9 @@ these aren't one designer's taste; they're what the problem keeps forcing. Build
   question "ARS vs detect-and-pursue" into "**both** — haze → ARS, organisms → pursue," and makes detect-and-pursue
   load-bearing (discrete organisms are trivially legible via the spatial hash — the coarse grid is a non-issue for them).
   I'm folding this into the drive design doc.
-- **My perception-query makes THEIR change safe.** They don't have to worry about breaking foraging when they reshape the
-  field — the animal only ever asks "what food is here."
+- **My perception-query makes THEIR change safe.** They don't have to worry about breaking foraging when they change how
+  food is *represented* (the strain-grid role demotion + plant-organisms; `PlanktonField` stays the base) — the animal
+  only ever asks "what food is here."
 
 ---
 
