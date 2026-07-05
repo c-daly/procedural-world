@@ -50,5 +50,40 @@ namespace ProceduralWorld.Life.Tests
                 }
             }
         }
+
+        // Task 15: egestion = (1-AE) of the INGESTED BIOMASS routed to snow, replacing the lossy 0.12-of-ASSIMILATED-ENERGY
+        // add. PhotoEgest at egestCouple=0 must reproduce today's photoIntake*fecalToSnow exactly (byte-identical default).
+        [Test]
+        public void PhotoEgest_at_zero_is_byte_identical_to_todays_energy_fraction_pump()
+        {
+            const float photoIntake = 1.4f, fecalToSnow = 0.12f, assimGraze = 0.35f, ingest = 2.5f;
+            Assert.AreEqual(photoIntake * fecalToSnow, OceanColony.PhotoEgest(photoIntake, fecalToSnow, assimGraze, ingest, 0f), 0f,
+                "egestCouple=0 must reproduce today's photoIntake*fecalToSnow egest exactly (bit-identical default)");
+        }
+
+        [Test]
+        public void PhotoEgest_at_one_is_the_faithful_one_minus_AE_of_the_ingested_biomass()
+        {
+            const float photoIntake = 1.4f, fecalToSnow = 0.12f, assimGraze = 0.35f, ingest = 2.5f;
+            Assert.AreEqual((1f - assimGraze) * ingest, OceanColony.PhotoEgest(photoIntake, fecalToSnow, assimGraze, ingest, 1f), 1e-6f,
+                "egestCouple=1 must egest (1-assimGraze) of the INGESTED BIOMASS, not a fraction of assimilated energy");
+        }
+
+        // ChemoEgest mirrors PhotoEgest on the vent path (removed == the mat-Deplete quantity). Byte-identical at 0.
+        [Test]
+        public void ChemoEgest_at_zero_is_byte_identical_to_todays_energy_fraction_pump()
+        {
+            const float chemoIntake = 0.9f, fecalToSnow = 0.12f, assimChemo = 0.3f, removed = 0.4f;
+            Assert.AreEqual(chemoIntake * fecalToSnow, OceanColony.ChemoEgest(chemoIntake, fecalToSnow, assimChemo, removed, 0f), 0f,
+                "egestCouple=0 must reproduce today's chemoIntake*fecalToSnow egest exactly (bit-identical default)");
+        }
+
+        [Test]
+        public void ChemoEgest_at_one_is_the_faithful_one_minus_AE_of_the_removed_biomass()
+        {
+            const float chemoIntake = 0.9f, fecalToSnow = 0.12f, assimChemo = 0.3f, removed = 0.4f;
+            Assert.AreEqual((1f - assimChemo) * removed, OceanColony.ChemoEgest(chemoIntake, fecalToSnow, assimChemo, removed, 1f), 1e-6f,
+                "egestCouple=1 must egest (1-assimChemo) of the mat biomass REMOVED (the Deplete quantity)");
+        }
     }
 }

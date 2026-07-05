@@ -32,6 +32,7 @@ namespace ProceduralWorld.Life
         public const float snowCap        = 1.5f;    // max standing marine snow per column (scarce -> detritivores food-limited to a lean guild, not an abundant food).
         public const float snowStart      = 0.5f;    // background standing snow at t=0 so the detritivore guild can bootstrap (a real ocean already holds accumulated detritus; a pristine empty t=0 starved the founders).
         public const float fecalToSnow    = 0.12f;   // biological-pump export: fraction of a grazer's assimilated intake egested as fecal snow.
+        public const float egestCouple    = 0f;      // Task 15 (byte-neutral default): 0 = today's lossy fecal pump. 1 = faithful (1-AE) of INGESTED/REMOVED BIOMASS routed to snow (fixes quantity + energy-vs-biomass unit bug).
         public const float snowFromDeath  = 0.05f;   // fraction of a corpse's mass that sinks as snow (kept LOW so the corpse->snow->detritivore loop is strongly lossy).
 
         // Copy the authoritative values onto a live colony. Called from OceanColony.Awake().
@@ -52,6 +53,7 @@ namespace ProceduralWorld.Life
             c.snowCap        = snowCap;
             c.snowStart      = snowStart;
             c.fecalToSnow    = fecalToSnow;
+            c.egestCouple    = egestCouple;
             c.snowFromDeath  = snowFromDeath;
         }
     }

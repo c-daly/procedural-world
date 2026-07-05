@@ -46,6 +46,7 @@ namespace ProceduralWorld.Life
         public float snowFromDeath = 0.05f;   // fraction of a corpse's mass that sinks as marine snow -- kept LOW so the corpse->snow->detritivore loop is strongly lossy (no sun-independent runaway); the real pump is plankton fallout
         public float corpseSnowDepthGain = 0f;   // Task 4b (byte-neutral at 0 -> ungated, today's SinkCorpse behavior exactly). Ramped toward 1, corpse-sink snow is depth-gated to the photic zone (CorpseSnowDepthWeight) so deep corpses stop leaking a bottom source into the surface-column snow field; faithful target 1.
         public float fecalToSnow = 0.12f;   // BIOLOGICAL PUMP: fraction of a grazer's ASSIMILATED intake egested as fecal detritus -> marine snow at its own column (sinks to the deep detritivores). Photo + chemo grazers only -- detritivores excluded (no same-trophic self-loop). Strictly lossy: a sub-1 fraction of already-eaten matter, added AFTER energy is banked so it is NEVER debited from the grazer -> D/R economics unchanged. Auto-scales with TOTAL consumption, so a healthy drifter colony genuinely feeds the snow guild.
+        public float egestCouple = 0f;   // Task 15 (byte-neutral behind this blend): 0 = today's lossy fecal pump (0.12 of ASSIMILATED ENERGY, byte-identical). 1 = faithful egestion (1-AE) of the INGESTED/REMOVED BIOMASS routed to snow (fixes the wrong-quantity + energy-vs-biomass unit bug). Mirrored in LifeEconomyConfig.Apply alongside fecalToSnow.
         public float snowGrazeRate = 3.0f;   // detritivory CALORIC DENSITY: energy per unit marine-snow biomass (kept below plankton's -> detritus is a scarcity subsidy, not richer than sunlight)
         public float assimSnow = 0.3f;   // detritivore assimilation efficiency (<1): energy credited = assimSnow * snowGrazeRate * snow biomass INGESTED (Holling functional response below)
         public float snowMaxIngest = 1.0f, snowHalfSat = 0.1f, snowDeplete = 0.3f;   // CONCENTRATION MODEL (2026-07-03), mirroring plankton: detritivores filter the marine-snow CONCENTRATION (Holling intake, gut-limited, dark-gated) but clear only a small VOLUME -> snowDeplete = the small fraction of the concentration one grazer removes. One grazer can't strip a cell; N grazers collectively draw it down; depletion vanishes as snow -> 0 (never stripped to zero).
@@ -743,6 +744,17 @@ namespace ProceduralWorld.Life
         // leak is cut (this vent-column fecal source no longer mints snow at all).
         internal static float VentFecalSnow(float chemoIntake, float fecalToSnow, float ventFecalSnowGain) =>
             chemoIntake * fecalToSnow * ventFecalSnowGain;
+        // Photic fecal egestion (Task 15, byte-neutral behind egestCouple): at 0 -> today's lossy pump
+        // (photoIntake*fecalToSnow, 0.12 of ASSIMILATED ENERGY, byte-identical). At 1 -> the faithful (1-AE)
+        // of the INGESTED BIOMASS (ingest) -> fixes both the wrong quantity AND the energy-vs-biomass unit bug
+        // (the snow field is biomass-denominated). The call site multiplies by the unchanged photic share.
+        internal static float PhotoEgest(float photoIntake, float fecalToSnow, float assimGraze, float ingest, float egestCouple) =>
+            Mathf.Lerp(photoIntake * fecalToSnow, (1f - assimGraze) * ingest, egestCouple);
+        // Chemo fecal egestion (Task 15, byte-neutral behind egestCouple; depends on Task 3's removed-biomass term):
+        // at 0 -> today's chemoIntake*fecalToSnow (byte-identical; the call site still multiplies by ventFecalSnowGain).
+        // At 1 -> the faithful (1-assimChemo) of the mat biomass REMOVED (== the Deplete quantity), a true (1-AE) egest.
+        internal static float ChemoEgest(float chemoIntake, float fecalToSnow, float assimChemo, float removed, float egestCouple) =>
+            Mathf.Lerp(chemoIntake * fecalToSnow, (1f - assimChemo) * removed, egestCouple);
         // Locomotion energy debit (Task 6): SI mechanical work dW -> sim-energy via the frozen N=JoulesPerSimEnergy(mr),
         // divided by muscle efficiency etaMuscle. At etaMuscle=1 byte-identical to the pre-Task-6 dW/N (x/(1*N)==x/N exact);
         // faithful etaMuscle<1 raises the debit ~1/eta. Call-site guards (dW<=0, NaN/Inf sanitize) are unchanged.
@@ -1447,7 +1459,7 @@ namespace ProceduralWorld.Life
                     c.inSrc[(int)Src.DeepMicrobe] += photoIntake * (1f - surfShare);
                     // fecal pump scaled by the PHOTIC share so a pure surface phototroph egests as before, but a deep
                     // microbe-grazer (F_Detritus-driven micro) mints ~0 fresh snow -> no sun-independent snow runaway.
-                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, photoIntake * fecalToSnow * (c.eff[F_Photo] / Mathf.Max(1e-4f, micro)));   // fecal pump: egest a lossy share of assimilated plankton as snow into this column -> sinks to the deep detritivores
+                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, PhotoEgest(photoIntake, fecalToSnow, assimGraze, ingest, egestCouple) * (c.eff[F_Photo] / Mathf.Max(1e-4f, micro)));   // fecal pump (Task 15): egestCouple=0 -> today's lossy energy-fraction (byte-identical); ramped -> faithful (1-assimGraze)*ingest biomass. Photic-share factor unchanged.
                     // DEPLETION (concentration): the grazer clears only a small VOLUME of the ~375m cell -> it removes a
                     // small FRACTION (grazeDeplete) of the concentration. One grazer can't strip the cell; N grazers
                     // collectively draw it down (emergent regulation); depletion is proportional to ingest and to dens, so
@@ -1493,7 +1505,7 @@ namespace ProceduralWorld.Life
                     c.energy += chemoIntake;
                     c.intakeThisTick += chemoIntake;
                     c.inSrc[(int)Src.Bacteria] += chemoIntake;   // OBSERVATION-ONLY: mat-grazing = eating bacteria (Src.Bacteria)
-                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, VentFecalSnow(chemoIntake, fecalToSnow, ventFecalSnowGain));   // fecal pump: rifters egest near their vent column too (Task 4b: ventFecalSnowGain-scaled bottom-source cut)
+                    if (marineSnow != null && fecalToSnow > 0f) marineSnow.Produce(c.pos.x, c.pos.z, ChemoEgest(chemoIntake, fecalToSnow, assimChemo, ventGrazeImpact * B * share * palat * cDt, egestCouple) * ventFecalSnowGain);   // fecal pump (Task 15 composed with Task 4b): egestCouple=0 -> today's chemoIntake*fecalToSnow*ventFecalSnowGain (byte-identical). Ramped -> (1-assimChemo)*removed, where removed == the mat-Deplete arg below.
                     ventMat.Deplete(v, ventGrazeImpact * B * share * palat * cDt);
                     // Direct symbiotic chemosynthesis: creature hosts endosymbionts drawing its proximity share of
                     // the vent's direct-flux allocation. ventDirectShare=0 (default) -> no energy added (safe default).
