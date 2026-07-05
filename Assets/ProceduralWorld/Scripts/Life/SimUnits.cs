@@ -33,6 +33,7 @@ namespace ProceduralWorld.Life
         public const float KgPerSimMass = RhoWater / RhoNeutral;          // = 250 kg per sim-mass unit
         public const float BasalWPerKg  = 0.30f;   // DERIVED ANCHOR: small marine ectotherm standard metabolic rate
                                                    // (~0.76 W/kg routine; basal ~2.5x lower; band 0.1-1.0). FROZEN; do NOT tune.
+        public const float EtaMuscle    = 1.0f;    // Task 6: striated-muscle mechanical efficiency divisor on the loco debit. 1.0 = byte-identical (implicit eta=1 today: raw fluid work banked 1:1); faithful eta ~0.20-0.25 raises true metabolic loco cost ~4-5x. Frozen like N; activation (<1) rides the Task 8 LocoCostGain ramp + golden re-baseline, NOT a live knob.
         // N [J per sim-energy] = (kg/sim-mass) / (sim-energy·kg⁻¹·s⁻¹ basal) · (W/kg) — auto-syncs with metabolicRate;
         // = 300 at metabolicRate=0.25.  DERIVED, never tuned to a target.
         public static float JoulesPerSimEnergy(float metabolicRate) => KgPerSimMass / metabolicRate * BasalWPerKg;

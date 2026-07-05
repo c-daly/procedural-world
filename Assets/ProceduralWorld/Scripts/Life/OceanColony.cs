@@ -731,6 +731,10 @@ namespace ProceduralWorld.Life
         // leak is cut (this vent-column fecal source no longer mints snow at all).
         internal static float VentFecalSnow(float chemoIntake, float fecalToSnow, float ventFecalSnowGain) =>
             chemoIntake * fecalToSnow * ventFecalSnowGain;
+        // Locomotion energy debit (Task 6): SI mechanical work dW -> sim-energy via the frozen N=JoulesPerSimEnergy(mr),
+        // divided by muscle efficiency etaMuscle. At etaMuscle=1 byte-identical to the pre-Task-6 dW/N (x/(1*N)==x/N exact);
+        // faithful etaMuscle<1 raises the debit ~1/eta. Call-site guards (dW<=0, NaN/Inf sanitize) are unchanged.
+        internal static float LocoDebit(float dW, float etaMuscle, float mr) => dW / (etaMuscle * SimUnits.JoulesPerSimEnergy(mr));
         // Photic-zone depth gate on the corpse->snow sink (Task 4b, byte-neutral behind corpseSnowDepthGain): at 0 ->
         // weight is always 1 (today's ungated SinkCorpse, byte-identical). At 1 -> 1 at the surface (cy==seaY),
         // falling linearly to 0 at/below lightDepth metres down, so a deep corpse no longer leaks a bottom source
@@ -1547,7 +1551,7 @@ namespace ProceduralWorld.Life
                         c.workPrev = wLive;
                         if (dW > 0f)
                         {
-                            dELoco = dW / SimUnits.JoulesPerSimEnergy(metabolicRate);
+                            dELoco = LocoDebit(dW, SimUnits.EtaMuscle, metabolicRate);
                             if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;
                             float basalLive = metabolicRate * c.mass;
                             if (basalLive > 1e-6f) { _locoRealRatioSum += (dELoco / cDt) / basalLive; _locoRealCount++; }
@@ -1564,7 +1568,7 @@ namespace ProceduralWorld.Life
                             Vector3 swimDelta = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;
                             float dist = swimDelta.magnitude;
                             float work = perf.costOfTransport * c.mBodyEval * dist;   // SI mechanical work [J] (abstract density cancels)
-                            dELoco = work / SimUnits.JoulesPerSimEnergy(metabolicRate);               // -> sim-energy
+                            dELoco = LocoDebit(work, SimUnits.EtaMuscle, metabolicRate);               // -> sim-energy
                             if (float.IsNaN(dELoco) || float.IsInfinity(dELoco)) dELoco = 0f;   // sanitize eval-derived value
                             float basalPerSec = metabolicRate * c.mass;
                             if (basalPerSec > 1e-6f) { _locoRealRatioSum += (dELoco / cDt) / basalPerSec; _locoRealCount++; }
@@ -1594,7 +1598,7 @@ namespace ProceduralWorld.Life
                         {
                             Vector3 swimDeltaLog = (c.pos - c.posLoco) - CurrentVel(c.pos) * cDt;   // same water-relative delta as the gain>0 path
                             float workLog = perfLog.costOfTransport * c.mBodyEval * swimDeltaLog.magnitude;
-                            float dELocoLog = workLog / SimUnits.JoulesPerSimEnergy(metabolicRate);
+                            float dELocoLog = LocoDebit(workLog, SimUnits.EtaMuscle, metabolicRate);
                             if (float.IsNaN(dELocoLog) || float.IsInfinity(dELocoLog)) dELocoLog = 0f;
                             float basalPerSecLog = metabolicRate * c.mass;
                             if (basalPerSecLog > 1e-6f) { _locoRealRatioSum += (dELocoLog / cDt) / basalPerSecLog; _locoRealCount++; }
